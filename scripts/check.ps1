@@ -1,0 +1,25 @@
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+$tempDir = Join-Path $root '.studio/test-temp'
+New-Item -Force -ItemType Directory $tempDir | Out-Null
+$env:TEMP = $tempDir
+$env:TMP = $tempDir
+$env:GOMAXPROCS = '2'
+$env:Path += ';' + [Environment]::GetEnvironmentVariable('Path','User')
+# Run the build and speech tests sequentially on the development workstation.
+Push-Location frontend
+try {
+    foreach ($task in 'lint','typecheck','test','build') {
+        npm.cmd run $task
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    }
+} finally { Pop-Location }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'make-media.ps1')
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& ./.venv/Scripts/python.exe -m pip check
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& ./.venv/Scripts/ruff.exe check backend
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& ./.venv/Scripts/python.exe -m pytest -q -rs
+exit $LASTEXITCODE

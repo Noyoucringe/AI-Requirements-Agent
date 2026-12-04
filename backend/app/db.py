@@ -1,0 +1,169 @@
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from pymongo import ASCENDING, AsyncMongoClient, ReturnDocument
+
+from .models import Problem
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def uid(prefix):
+    return prefix + "-" + uuid4().hex
+
+
+class Store:
+    def __init__(self, cfg):
+        self.client = AsyncMongoClient(
+            cfg.mongodb_uri.get_secret_value(), tz_aware=True, serverSelectionTimeoutMS=3500
+        )
+        self.db = self.client[cfg.mongodb_database]
+        self.cfg = cfg
+
+    async def setup(self):
+        db = self.db
+        await db.command("ping")
+        for collection, key in [
+            ("requirements", "requirement_id"),
+            ("analysis_sessions", "session_id"),
+            ("sources", "source_id"),
+            ("source_segments", "segment_id"),
+        ]:
+            await db[collection].create_index(
+                key, unique=True, partialFilterExpression={key: {"$type": "string"}}
+            )
+        for name in ["session_id", "status", "category"]:
+            await db.requirements.create_index(name)
+        await db.analysis_sessions.create_index("created_at")
+        await db.sources.create_index("session_id")
+        await db.source_segments.create_index("session_id")
+        await db.requirement_revisions.create_index(
+            [("requirement_id", ASCENDING), ("sequence", ASCENDING)], unique=True
+        )
+        await db.requirements.create_index(
+            [("session_id", 1), ("session_number", 1)],
+            unique=True,
+            partialFilterExpression={"session_number": {"$type": "number"}},
+        )
+        async for session in db.analysis_sessions.find({}, {"session_id": 1, "session_title": 1}):
+            sid = session["session_id"]
+            query = {"session_id": sid}
+            title = session.get("session_title")
+            if not title:
+                first = await db.requirements.find_one(
+                    query, {"title": 1}, sort=[("created_at", 1), ("_id", 1)]
+                )
+                source = await db.sources.find_one(query, {"filename": 1}, sort=[("position", 1)])
+                title = (first or {}).get("title") or (source or {}).get("filename") or "Untitled analysis"
+                await db.analysis_sessions.update_one(
+                    {"_id": session["_id"]}, {"$set": {"session_title": title}}
+                )
+            last = await db.requirements.find_one(query, {"session_number": 1}, sort=[("session_number", -1)])
+            number = (last or {}).get("session_number", 0)
+            async for row in db.requirements.find(
+                dict(query, session_number={"$exists": False}), {"_id": 1}
+            ).sort([("created_at", 1), ("_id", 1)]):
+                number += 1
+                await db.requirements.update_one(
+                    {"_id": row["_id"]}, {"$set": {"session_number": number, "session_title": title}}
+                )
+        high = 0
+        async for row in db.requirements.find(
+            {"requirement_id": {"$regex": r"^REQ-[0-9]+$"}}, {"requirement_id": 1}
+        ):
+            high = max(high, int(row["requirement_id"][4:]))
+        await db.counters.update_one({"_id": "requirements"}, {"$max": {"value": high}}, upsert=True)
+
+    async def prefs(self):
+        return await self.db.preferences.find_one({"_id": "active"}, {"_id": 0}) or {
+            "model": self.cfg.llm_model,
+            "beam_size": self.cfg.whisper_beam_size,
+            "vad_filter": self.cfg.whisper_vad_filter,
+        }
+
+    async def add(self, session, content, sources, number, title):
+        count = await self.db.counters.find_one_and_update(
+            {"_id": "requirements"}, {"$inc": {"value": 1}}, upsert=True, return_document=ReturnDocument.AFTER
+        )
+        t = now()
+        record = dict(
+            content,
+            requirement_id=f"REQ-{count['value']:06d}",
+            session_id=session,
+            session_number=number,
+            session_title=title,
+            sources=sources,
+            status="pending",
+            version=1,
+            sequence=1,
+            created_at=t,
+            updated_at=t,
+            approved_at=None,
+            clarification_required=bool(content["clarification_notes"]),
+        )
+        event = dict(sequence=1, version=1, action="extracted", at=t, content=content)
+        await self.db.requirements.insert_one(dict(record, history=[event]))
+        await self.mirror(record["requirement_id"], event)
+
+    async def mirror(self, rid, event):
+        key = {"requirement_id": rid, "sequence": event["sequence"]}
+        await self.db.requirement_revisions.update_one(
+            key,
+            {"$setOnInsert": dict(key, **{k: v for k, v in event.items() if k != "sequence"})},
+            upsert=True,
+        )
+
+    async def get(self, rid, history=False):
+        item = await self.db.requirements.find_one(
+            {"requirement_id": rid}, {"_id": 0} if history else {"_id": 0, "history": 0}
+        )
+        if not item:
+            raise Problem("Requirement was not found.", 404)
+        return item
+
+    async def change(self, rid, guard, status, content=None):
+        old = await self.get(rid)
+        if old["version"] != guard.version:
+            raise Problem("A newer revision exists. Refresh and review again.", 409)
+        if not content and old["status"] == status:
+            return old
+        if old["status"] != guard.expected_status or old["sequence"] != guard.sequence:
+            raise Problem("Review status changed. Refresh and review again.", 409)
+        t = now()
+        updates = dict(status=status, updated_at=t, approved_at=t if status == "approved" else None)
+        version = old["version"]
+        if content:
+            version += 1
+            updates.update(
+                **content, version=version, clarification_required=bool(content["clarification_notes"])
+            )
+        event = dict(
+            sequence=old["sequence"] + 1, version=version, action="revised" if content else status, at=t
+        )
+        if content:
+            event["content"] = content
+        query = dict(
+            requirement_id=rid, version=guard.version, status=guard.expected_status, sequence=guard.sequence
+        )
+        result = await self.db.requirements.find_one_and_update(
+            query,
+            {"$set": updates, "$inc": {"sequence": 1}, "$push": {"history": event}},
+            projection={"_id": 0, "history": 0},
+            return_document=ReturnDocument.AFTER,
+        )
+        if result is None:
+            latest = await self.get(rid)
+            if not content and latest["status"] == status and latest["version"] == guard.version:
+                return latest
+            raise Problem("Another reviewer changed this record. Refresh and review again.", 409)
+        await self.mirror(rid, event)
+        return result
+
+    async def reconcile(self):
+        async for row in self.db.requirements.find(
+            {"history": {"$exists": True}}, {"requirement_id": 1, "history": 1}
+        ):
+            for event in row["history"]:
+                await self.mirror(row["requirement_id"], event)

@@ -1,0 +1,125 @@
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { Generate } from "./Generate";
+import { Review } from "./Review";
+import type { RecordItem } from "./api";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+it("queues text alongside files, validates extensions and removes sources", () => {
+  const { container } = render(<Generate prefs={null} onReview={() => {}} />);
+  const submit = screen.getByRole("button", { name: "Generate Requirements" });
+  expect((submit as HTMLButtonElement).disabled).toBe(true);
+  const file = container.querySelector("input[type=file]")!;
+  fireEvent.change(file, { target: { files: [new File(["x"], "bad.csv")] } });
+  expect(screen.getByRole("alert").textContent).toMatch(/supported/);
+  fireEvent.change(file, {
+    target: { files: [new File(["document"], "meeting.docx")] },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Additional text context" }),
+  );
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "Additional text context" }),
+    { target: { value: "Renew loans online." } },
+  );
+  expect(screen.getByText("meeting.docx")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove text" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove meeting.docx" }));
+  expect(screen.queryByText("meeting.docx")).toBeNull();
+  expect((submit as HTMLButtonElement).disabled).toBe(false);
+});
+it("sends one multipart session and exposes backend failures", async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValue(
+      Response.json({ detail: "Local queue is full." }, { status: 429 }),
+    );
+  vi.stubGlobal("fetch", fetcher);
+  render(<Generate prefs={null} onReview={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Text" }));
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Track overdue loans." },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Generate Requirements" }),
+  );
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /queue is full/,
+  );
+  expect(fetcher.mock.calls[0][1].body.get("context")).toBe(
+    "Track overdue loans.",
+  );
+});
+it("shows approval only after server confirmation and retains evidence on rejection errors", async () => {
+  const row: RecordItem = {
+    requirement_id: "REQ-000001",
+    session_id: "s",
+    title: "Renew loans",
+    category: "Functional",
+    description: "Renew online.",
+    status: "pending",
+    version: 1,
+    sequence: 1,
+    session_number: 1,
+    session_title:"Library Management System",
+    approved_at: null,
+    clarification_required: false,
+    acceptance_criteria: [],
+    clarification_notes: [],
+    sources: [
+      {
+        segment_id: "s.1",
+        filename: "sample",
+        reference: { paragraph: 1 },
+        original_text: "Renew a loan.",
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("decision"))
+        return Response.json(
+          { detail: "Another reviewer changed this record." },
+          { status: 409 },
+        );
+      if (path.includes("/requirements?")) return Response.json([row]);
+      const s = {
+        session_id: "s",
+        session_title: "Library Management System",
+        count: 1,
+        status: "completed",
+        summary: "Lending",
+        sources: [],
+        created_at: new Date().toISOString(),
+        source_count: 1,
+      };
+      return Response.json(path.endsWith("/analyses") ? [s] : s);
+    }),
+  );
+  render(<Review approved={false} sid="s" setSid={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toMatch(/Another reviewer/),
+  );
+  expect(screen.getByRole("option", {name:/Library Management System · 1 source · Completed/})).toBeTruthy();
+  expect(screen.getByText("REQ-001")).toBeTruthy();
+  expect(screen.getByText("Renew a loan.")).toBeTruthy();
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Approve",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+});

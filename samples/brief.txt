@@ -1,0 +1,3 @@
+Library members need to renew borrowed books online. Each renewal must be recorded in the borrowing history.
+
+Staff must see a list of overdue loans. The lending team has not decided how often to send reminders.

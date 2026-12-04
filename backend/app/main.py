@@ -1,0 +1,382 @@
+import asyncio
+import re
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from filelock import FileLock, Timeout
+from pymongo.errors import PyMongoError
+from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .ai import Provider
+from .config import STATE, settings
+from .db import Store, now, uid
+from .jobs import Jobs
+from .models import Content, Decision, Instruction, Preferences, Problem, Revision, Summary
+from .processors import FORMATS
+
+
+class LocalRequests:
+    def __init__(self, app, cfg):
+        self.app = app
+        self.cfg = cfg
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = dict(scope["headers"])
+
+        async def error(code, message):
+            await JSONResponse({"detail": message}, status_code=code)(scope, receive, send)
+
+        origin = headers.get(b"origin", b"").decode("latin1")
+        if (
+            origin
+            and origin not in self.cfg.origins
+            and origin not in {f"http://{h}:{self.cfg.backend_port}" for h in ("localhost", "127.0.0.1")}
+        ):
+            return await error(403, "This origin is not allowed.")
+        limit = self.cfg.max_total_upload_size_mb * 1024**2 + 1024**2
+        if int(headers.get(b"content-length", 0)) > limit:
+            return await error(413, "Request exceeds the total upload limit.")
+        size = 0
+
+        async def limited():
+            nonlocal size
+            message = await receive()
+            size += len(message.get("body", b""))
+            if size > limit:
+                raise HTTPException(413, "Request exceeds the total upload limit.")
+            return message
+
+        await self.app(scope, limited, send)
+
+
+def make_app(cfg=None, provider=None):
+    cfg = cfg or settings()
+    provider = provider or Provider(cfg)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        STATE.mkdir(exist_ok=True)
+        lock = FileLock(STATE / (cfg.mongodb_database + ".lock"))
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            raise RuntimeError(
+                "Requirements Studio already has an active worker for this database."
+            ) from None
+        store = Store(cfg)
+        jobs = Jobs(store, provider)
+        app.state.store = store
+        app.state.jobs = jobs
+        try:
+            await store.setup()
+            await store.reconcile()
+            await jobs.start()
+            yield
+        finally:
+            await jobs.stop()
+            await store.client.close()
+            lock.release()
+
+    app = FastAPI(title="Requirements Studio", version="1.0", lifespan=lifespan)
+    app.add_middleware(LocalRequests, cfg=cfg)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.origins,
+        allow_methods=["GET", "POST", "PUT"],
+        allow_headers=["Content-Type"],
+    )
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+    @app.exception_handler(Problem)
+    async def problem(request, exc):
+        return JSONResponse({"detail": exc.message}, status_code=exc.code)
+
+    @app.exception_handler(PyMongoError)
+    async def database_error(request, exc):
+        return JSONResponse(
+            {"detail": "Database operation failed. Check the native MongoDB service."}, status_code=503
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        return JSONResponse(
+            {"detail": "Invalid fields. Check the submitted values and version."}, status_code=422
+        )
+
+    @app.get("/api/health")
+    async def health():
+        return {"status": "ok"}
+
+    @app.get("/api/health/database")
+    async def db_health():
+        await app.state.store.db.command("ping")
+        return {"status": "connected", "database": cfg.mongodb_database}
+
+    @app.get("/api/settings")
+    async def config():
+        return {
+            **await app.state.store.prefs(),
+            "provider": cfg.llm_provider,
+            "local": cfg.local_inference,
+            "configured": bool(cfg.llm_api_key.get_secret_value()) or cfg.local_inference,
+            "speech_model": cfg.whisper_model,
+            "device": cfg.whisper_device,
+            "compute": cfg.whisper_compute_type,
+            "max_files": cfg.max_files_per_analysis,
+            "max_file_mb": cfg.max_upload_size_mb,
+            "max_total_mb": cfg.max_total_upload_size_mb,
+        }
+
+    @app.put("/api/settings")
+    async def update(body: Preferences):
+        await app.state.store.db.preferences.update_one(
+            {"_id": "active"}, {"$set": body.model_dump()}, upsert=True
+        )
+        return await config()
+
+    @app.post("/api/settings/test")
+    async def connection():
+        prefs = await app.state.store.prefs()
+        await provider.ask(
+            prefs["model"],
+            "Return a one-sentence JSON summary.",
+            {"text": "Synthetic connection check."},
+            Summary,
+        )
+        return {"status": "connected", "model": prefs["model"]}
+
+    @app.post(
+        "/api/analyses",
+        status_code=202,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "multipart/form-data": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "context": {"type": "string"},
+                                "files": {"type": "array", "items": {"type": "string", "format": "binary"}},
+                                "kinds": {"type": "array", "items": {"type": "string"}},
+                            },
+                        }
+                    }
+                },
+            }
+        },
+    )
+    async def create(request: Request):
+        if not cfg.local_inference and not cfg.llm_api_key.get_secret_value():
+            raise Problem("Set LLM_API_KEY in the local .env file and restart the backend.", 503)
+        jobs = app.state.jobs
+        store = app.state.store
+        if jobs.uploads + jobs.queue.qsize() >= jobs.queue.maxsize:
+            raise Problem("Local processing queue is full. Try again after an analysis finishes.", 429)
+        jobs.uploads += 1
+        sid = uid("SESSION")
+        directory = jobs.base / sid
+        keep = False
+        try:
+            directory.mkdir()
+            async with request.form(
+                max_files=cfg.max_files_per_analysis,
+                max_fields=cfg.max_files_per_analysis + 2,
+                max_part_size=512 * 1024,
+            ) as form:
+                files = form.getlist("files")
+                kinds = form.getlist("kinds")
+                context = form.get("context", "")
+                if not isinstance(context, str) or len(context) > 120000:
+                    raise Problem("Text context is limited to 120,000 characters.", 422)
+                if not context.strip() and not files:
+                    raise Problem("Add text or at least one file.", 422)
+                if len(kinds) != len(files):
+                    raise Problem("Supply one source kind for each file.", 422)
+                sources = []
+                total = 0
+
+                def add(kind, name, ext):
+                    src = dict(
+                        source_id=uid("SOURCE"),
+                        session_id=sid,
+                        source_type=kind,
+                        filename=name,
+                        extension=ext,
+                        position=len(sources),
+                        status="queued",
+                        size=0,
+                    )
+                    sources.append(src)
+                    return src, directory / (src["source_id"] + ext)
+
+                if context.strip():
+                    src, path = add("text", "Text context", ".txt")
+                    src["size"] = path.write_bytes(context.encode("utf8"))
+                    total += src["size"]
+                for file, kind in zip(files, kinds, strict=True):
+                    if not isinstance(file, UploadFile) or not isinstance(kind, str) or kind not in FORMATS:
+                        raise Problem("Unknown file source type.", 422)
+                    name = file.filename or ""
+                    if (
+                        len(name) > 240
+                        or not name
+                        or any(c in name for c in "/\\:")
+                        or any(ord(c) < 32 for c in name)
+                    ):
+                        raise Problem("Invalid filename.", 422)
+                    ext = Path(name).suffix.lower()
+                    if ext not in FORMATS[kind]:
+                        raise Problem(f"Unsupported {kind} file extension.", 415)
+                    src, path = add(kind, name, ext)
+                    with path.open("xb") as output:
+                        while block := await file.read(1024 * 1024):
+                            total += len(block)
+                            src["size"] += len(block)
+                            if (
+                                src["size"] > cfg.max_upload_size_mb * 1024**2
+                                or total > cfg.max_total_upload_size_mb * 1024**2
+                            ):
+                                raise Problem("Upload size limit exceeded.", 413)
+                            await asyncio.to_thread(output.write, block)
+                    if not src["size"]:
+                        raise Problem("Empty file received.", 422)
+            t = now()
+            session = dict(
+                session_id=sid,
+                created_at=t,
+                updated_at=t,
+                status="queued",
+                stage="Queued",
+                summary="",
+                count=0,
+                source_count=len(sources),
+                configuration=await store.prefs(),
+                provider=cfg.llm_provider,
+            )
+            await store.db.analysis_sessions.insert_one(session.copy())
+            try:
+                await store.db.sources.insert_many(sources)
+                jobs.queue.put_nowait(sid)
+                keep = True
+            except Exception:
+                await jobs.fail(sid, "Could not stage the uploaded sources. Submit again.")
+                raise
+            return session
+        finally:
+            jobs.uploads -= 1
+            if not keep:
+                shutil.rmtree(directory, ignore_errors=True)
+
+    @app.get("/api/analyses")
+    async def history():
+        return (
+            await app.state.store.db.analysis_sessions.find({}, {"_id": 0}).sort("created_at", -1).to_list()
+        )
+
+    @app.get("/api/analyses/{sid}")
+    async def session(sid: str):
+        db = app.state.store.db
+        item = await db.analysis_sessions.find_one({"session_id": sid}, {"_id": 0})
+        if not item:
+            raise Problem("Analysis was not found.", 404)
+        item["sources"] = (
+            await db.sources.find({"session_id": sid}, {"_id": 0, "extension": 0})
+            .sort("position", 1)
+            .to_list()
+        )
+        return item
+
+    @app.get("/api/requirements")
+    async def requirements(
+        session_id: str | None = None,
+        approved: bool = False,
+        category: str | None = None,
+        q: Annotated[str, Query(max_length=240)] = "",
+    ):
+        if not approved and not session_id:
+            raise Problem("Select an analysis session.", 422)
+        query = {}
+        if session_id:
+            item = await app.state.store.db.analysis_sessions.find_one(
+                {"session_id": session_id, "status": "completed"}
+            )
+            if not item:
+                return []
+            query["session_id"] = session_id
+        if approved:
+            query["status"] = "approved"
+        if category:
+            query["category"] = category
+        if q:
+            query["$or"] = [
+                {field: {"$regex": re.escape(q), "$options": "i"}}
+                for field in ("requirement_id", "title", "description")
+            ]
+        return (
+            await app.state.store.db.requirements.find(query, {"_id": 0, "history": 0})
+            .sort("updated_at", -1)
+            .to_list()
+        )
+
+    async def ready(rid):
+        item = await app.state.store.get(rid)
+        if not await app.state.store.db.analysis_sessions.find_one(
+            {"session_id": item["session_id"], "status": "completed"}, {"_id": 1}
+        ):
+            raise Problem("Analysis is not ready for review.", 409)
+        return item
+
+    @app.get("/api/requirements/{rid}")
+    async def record(rid: str):
+        return await ready(rid)
+
+    @app.get("/api/requirements/{rid}/history")
+    async def revisions(rid: str):
+        return (await app.state.store.get(rid, True))["history"]
+
+    @app.post("/api/requirements/{rid}/decision")
+    async def decision(rid: str, body: Decision):
+        await ready(rid)
+        return await app.state.store.change(rid, body, body.status)
+
+    @app.post("/api/requirements/{rid}/proposal")
+    async def proposal(rid: str, body: Instruction):
+        item = await ready(rid)
+        if (
+            item["version"] != body.version
+            or item["status"] != body.expected_status
+            or item["sequence"] != body.sequence
+        ):
+            raise Problem("Requirement changed. Refresh and try again.", 409)
+        prefs = await app.state.store.prefs()
+        return await provider.template(
+            prefs["model"],
+            "rewrite",
+            {
+                "original": {k: item[k] for k in Content.model_fields},
+                "sources": item["sources"],
+                "instructions": body.instructions,
+            },
+            Content,
+        )
+
+    @app.post("/api/requirements/{rid}/revision")
+    async def revision(rid: str, body: Revision):
+        await ready(rid)
+        return await app.state.store.change(rid, body, "pending", body.content.model_dump())
+
+    return app
+
+
+app = make_app()

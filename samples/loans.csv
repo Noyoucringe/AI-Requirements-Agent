@@ -1,0 +1,3 @@
+Actor,Requested capability,Acceptance condition
+Library member,Renew a borrowed book online,The new due date is visible after renewal
+Librarian,View overdue loans,Show the member and due date for each overdue loan
