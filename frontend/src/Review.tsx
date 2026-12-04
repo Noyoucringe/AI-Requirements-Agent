@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Trash2,
   Search,
   Sparkles,
   X,
@@ -380,6 +381,17 @@ export function Review({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
+  const [deleting,setDeleting]=useState(false);
+  async function remove(path:string,label:string,isSession=false){
+    if(!window.confirm('Permanently delete '+label+'?'))return;
+    setDeleting(true);setError('');
+    try{
+      await api(path,{method:'DELETE'});
+      setSelected('');
+      if(isSession){setSid('');setSession(null);setRows([]);}
+      setTick(t=>t+1);
+    }catch(e){setError(errorMessage(e));}finally{setDeleting(false);}
+  }
   useEffect(() => {
     let live = true;
     async function load() {
@@ -394,6 +406,7 @@ export function Review({
         const all = await api<Session[]>("/analyses");
         if (!live) return;
         setSessions(all);
+        if(!all.length){setSession(null);setRows([]);setSid("");return;}
         if (!sid && all[0]) {
           setSid(all[0].session_id);
           return;
@@ -456,7 +469,7 @@ export function Review({
         </button>
       </div>
       {!approved && sessions.length > 0 && (
-        <label className="analysis-picker">
+        <div className="session-controls"><label className="analysis-picker">
           Analysis session
           <select
             value={sid}
@@ -471,7 +484,7 @@ export function Review({
               </option>
             ))}
           </select>
-        </label>
+        </label><button className="icon" aria-label="Delete analysis session" disabled={busy||deleting||!session||['queued','processing','failing'].includes(session.status)} onClick={()=>void remove('/analyses/'+sid,session?.session_title||'Untitled analysis',true)}><Trash2/></button></div>
       )}
       {!approved && session && !busy && (
         <section className="panel summary">
@@ -549,7 +562,7 @@ export function Review({
         <div className="review-layout">
           <div className="panel record-list">
             {filtered.map((r) => (
-              <button
+              <div className="requirement-card" key={r.requirement_id}><button
                 key={r.requirement_id}
                 className={
                   current.requirement_id === r.requirement_id ? "active" : ""
@@ -561,7 +574,7 @@ export function Review({
                 </small>
                 <strong>{r.title}</strong>
                 <span>{r.category}</span>
-              </button>
+              </button><button className="icon delete-record" aria-label={'Delete '+visibleNumber(r)+' '+r.title} disabled={deleting} onClick={()=>void remove('/requirements/'+r.requirement_id,visibleNumber(r)+' '+r.title)}><Trash2/></button></div>
             ))}
           </div>
           <Detail

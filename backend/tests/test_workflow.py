@@ -177,3 +177,30 @@ def test_legacy_backfill(cfg):
                 assert client.get("/api/analyses/old").json()["session_title"] == "Legacy project"
                 for i in [1, 2]:
                     assert client.get(f"/api/requirements/REQ-{i:06d}").json()["session_number"] == i
+
+
+def test_deletion_cleanup_and_isolation(cfg):
+    with TestClient(make_app(cfg), base_url="http://localhost") as c:
+        ids = []
+        for _ in range(2):
+            sid = c.post("/api/analyses", data={"context": "Renew library books online."}).json()[
+                "session_id"
+            ]
+            assert wait(c, sid)["status"] == "completed"
+            ids.append(sid)
+        rows = [c.get("/api/requirements", params={"session_id": sid}).json()[0] for sid in ids]
+        rid = rows[0]["requirement_id"]
+        assert c.delete("/api/requirements/" + rid).status_code == 200
+        assert c.delete("/api/requirements/" + rid).status_code == 200
+        assert c.get("/api/analyses/" + ids[0]).json()["count"] == 0
+        assert c.get("/api/requirements/" + rows[1]["requirement_id"]).json() == rows[1]
+        assert c.delete("/api/analyses/" + ids[0]).status_code == 200
+        assert c.delete("/api/analyses/" + ids[0]).status_code == 200
+        with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
+            db = mongo[cfg.mongodb_database]
+            for name in ("analysis_sessions", "requirements", "sources", "source_segments"):
+                assert db[name].count_documents({"session_id": ids[0]}) == 0
+            assert db.requirement_revisions.count_documents({"requirement_id": rid}) == 0
+            db.analysis_sessions.insert_one({"session_id": "active", "status": "processing"})
+        assert c.delete("/api/analyses/active").status_code == 409
+        assert c.delete("/api/analyses/" + ids[1]).status_code == 200

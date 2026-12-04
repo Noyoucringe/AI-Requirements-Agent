@@ -37,3 +37,5 @@ Set the private LLM_API_KEY in the ignored root .env, restart the backend, then 
 MongoDB initially declined test index creation because the service volume had less than 500 MiB free. Project installation cache entries were relocated to the ignored .studio/npm-cache directory on E:. The final run succeeded. New setup runs use checkout-local package caches. Keep sufficient free space on the MongoDB data volume for index creation and stored records.
 
 A terminated analysis is marked failed and can be resubmitted with its original sources. Inputs are limited to the documented formats and limits in the README. Cross-chunk comparisons can increase inference time and provider usage for long sessions.
+
+Session and requirement deletion added. Confirmed operations clean dependent MongoDB records, serialize review mutations, and retain recovery jobs until cleanup completes. Focused verification passed six backend workflow tests, three frontend tests, TypeScript and the production build.

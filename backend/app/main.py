@@ -79,6 +79,7 @@ def make_app(cfg=None, provider=None):
         app.state.jobs = jobs
         try:
             await store.setup()
+            await store.recover_deletions()
             await store.reconcile()
             await jobs.start()
             yield
@@ -92,7 +93,7 @@ def make_app(cfg=None, provider=None):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.origins,
-        allow_methods=["GET", "POST", "PUT"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type"],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -328,6 +329,30 @@ def make_app(cfg=None, provider=None):
             .sort("updated_at", -1)
             .to_list()
         )
+
+    mutation_lock = asyncio.Lock()
+
+    @app.middleware("http")
+    async def serialize_review(request, call_next):
+        if request.method in {"POST", "DELETE"} and (
+            request.url.path.startswith("/api/requirements/") or request.method == "DELETE"
+        ):
+            async with mutation_lock:
+                return await call_next(request)
+        return await call_next(request)
+
+    @app.delete("/api/analyses/{sid}")
+    async def delete_session(sid: str):
+        await app.state.store.delete_session(sid)
+        return {"status": "deleted"}
+
+    @app.delete("/api/requirements/{rid}")
+    async def delete_requirement(rid: str):
+        row = await app.state.store.db.requirements.find_one({"requirement_id": rid})
+        if row:
+            await ready(rid)
+        await app.state.store.delete_requirement(rid)
+        return {"status": "deleted"}
 
     async def ready(rid):
         item = await app.state.store.get(rid)

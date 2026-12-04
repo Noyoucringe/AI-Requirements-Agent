@@ -167,3 +167,47 @@ class Store:
         ):
             for event in row["history"]:
                 await self.mirror(row["requirement_id"], event)
+
+    async def delete_requirement(self, rid):
+        row = await self.db.requirements.find_one({"requirement_id": rid})
+        await self.db.deletions.update_one(
+            {"_id": "requirement:" + rid},
+            {"$setOnInsert": {"kind": "requirement", "target": rid, "session_id": (row or {}).get("session_id")}},
+            upsert=True,
+        )
+        await self.db.requirement_revisions.delete_many({"requirement_id": rid})
+        await self.db.requirements.delete_one({"requirement_id": rid})
+        job = await self.db.deletions.find_one({"_id": "requirement:" + rid})
+        if job.get("session_id"):
+            count = await self.db.requirements.count_documents({"session_id": job["session_id"]})
+            await self.db.analysis_sessions.update_one(
+                {"session_id": job["session_id"]}, {"$set": {"count": count}}
+            )
+        await self.db.deletions.delete_one({"_id": "requirement:" + rid})
+
+    async def delete_session(self, sid):
+        row = await self.db.analysis_sessions.find_one({"session_id": sid})
+        if row and row["status"] in {"queued", "processing", "failing"}:
+            raise Problem("Wait for processing to finish before deleting this session.", 409)
+        await self.db.deletions.update_one(
+            {"_id": "session:" + sid}, {"$set": {"kind": "session", "target": sid}}, upsert=True
+        )
+        async for req in self.db.requirements.find({"session_id": sid}, {"requirement_id": 1}):
+            await self.delete_requirement(req["requirement_id"])
+        for name in ("sources", "source_segments"):
+            await self.db[name].delete_many({"session_id": sid})
+        await self.db.analysis_sessions.delete_one({"session_id": sid})
+        await self.db.deletions.delete_one({"_id": "session:" + sid})
+
+    async def recover_deletions(self):
+        async for job in self.db.deletions.find():
+            if job["kind"] == "session":
+                await self.delete_session(job["target"])
+            else:
+                await self.delete_requirement(job["target"])
+                if job.get("session_id"):
+                    sid = job["session_id"]
+                    await self.db.analysis_sessions.update_one(
+                        {"session_id": sid},
+                        {"$set": {"count": await self.db.requirements.count_documents({"session_id": sid})}},
+                    )

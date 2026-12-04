@@ -680,3 +680,7 @@ dialog .panel-title .icon {
     max-width: 100%;
   }
 }
+
+.session-controls{display:flex;align-items:end;gap:.5rem}.session-controls label{flex:1}
+.requirement-card{position:relative}.record-list .requirement-card>button:first-child{padding-right:2.5rem}
+.record-list .requirement-card>.delete-record{position:absolute;right:.25rem;top:.25rem;width:auto;padding:.4rem}
