@@ -73,12 +73,25 @@ class Provider:
                         "Cannot reach the configured provider. Check the server endpoint.", 503
                     ) from None
                 except APIStatusError as exc:
+                    print("HTTP STATUS:", exc.status_code, flush=True)
+                    print("PROVIDER:", cfg.llm_provider, flush=True)
+                    print("BASE URL:", cfg.llm_base_url, flush=True)
+                    print("REQUEST URL:", exc.request.url, flush=True)
+                    print("MODEL:", repr(model), flush=True)
+
+                    detail = str(exc.body)
+                    if key:
+                        detail = detail.replace(key, "[REDACTED]")
+
+                    print("PROVIDER ERROR:", detail, flush=True)
+
                     labels = {
                         401: "Provider authentication failed.",
                         403: "Provider denied access.",
                         404: "Configured model or endpoint is unavailable.",
                         429: "Provider quota or rate limit reached.",
                     }
+
                     raise Problem(
                         labels.get(
                             exc.status_code,
@@ -86,7 +99,6 @@ class Provider:
                         ),
                         429 if exc.status_code == 429 else 502,
                     ) from None
-
     async def template(self, model, name, data, schema):
         return await self.ask(model, (PROMPTS / (name + ".txt")).read_text(encoding="utf8"), data, schema)
 
