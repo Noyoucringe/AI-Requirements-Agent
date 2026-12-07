@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pymongo import MongoClient
 
+from backend.app.config import Settings
 from backend.app.db import Store
 from backend.app.evaluation import ASSUMPTION_CAP, NO_EVIDENCE_CAP, UNSUPPORTED_CAP, assess
 from backend.app.main import make_app
@@ -80,10 +81,11 @@ def assessment(index, **extra):
     )
 
 
+TARGET = Settings(_env_file=None, llm_provider="lmstudio", llm_model="test-model").resolve()
+
+
 def run_assess(provider, rows, segments=None):
-    return asyncio.run(
-        assess(provider, "test-model", rows, segments or {"s.1": {"text": "renew"}}, 4000)
-    )
+    return asyncio.run(assess(provider, TARGET, rows, segments or {"s.1": {"text": "renew"}}, 4000))
 
 
 def test_assessments_associate_by_index():
@@ -197,9 +199,10 @@ def test_evaluation_and_usage_recorded_end_to_end(cfg, provider_server):
         session = c.get("/api/analyses/" + sid).json()
         usage = session["usage"]
         assert usage["tokens_available"] and usage["requests"] >= 2
-        assert usage["total_tokens"] == 18 * usage["requests"]
-        assert usage["input_tokens"] == 11 * usage["requests"]
-        assert usage["output_tokens"] == 7 * usage["requests"]
+        assert usage["token_coverage"] == "complete" and usage["tokens_complete"]
+        assert usage["total_tokens"] == 18 * usage["attempts"]
+        assert usage["input_tokens"] == 11 * usage["attempts"]
+        assert usage["output_tokens"] == 7 * usage["attempts"]
         assert usage["stages"]["extraction"] >= 1 and usage["stages"]["evaluation"] >= 1
         assert usage["analysis_seconds"] >= usage["inference_seconds"] > 0
         assert usage["provider"] == "lmstudio" and usage["model"] == "test-model"
@@ -231,7 +234,7 @@ def test_failed_evaluation_keeps_requirements(cfg, provider_server):
         evaluation = rows[0]["evaluation"]
         assert evaluation["evaluation_status"] == "failed"
         assert evaluation["alignment_score"] is None and evaluation["alignment_band"] is None
-        assert evaluation["error"] and "Provider" in evaluation["error"]
+        assert evaluation["error"] and "server error" in evaluation["error"]
         session = c.get("/api/analyses/" + sid).json()
         assert session["status"] == "completed" and session["count"] == 1
         assert session["unevaluated_count"] == 1 and session["evaluated_count"] == 0

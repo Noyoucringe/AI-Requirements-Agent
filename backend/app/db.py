@@ -80,10 +80,17 @@ class Store:
         await db.counters.update_one({"_id": "requirements"}, {"$max": {"value": high}}, upsert=True)
 
     async def prefs(self):
-        return await self.db.preferences.find_one({"_id": "active"}, {"_id": 0}) or {
-            "model": self.cfg.llm_model,
-            "beam_size": self.cfg.whisper_beam_size,
-            "vad_filter": self.cfg.whisper_vad_filter,
+        """Non-secret preferences only. Credentials stay in server configuration."""
+        doc = await self.db.preferences.find_one({"_id": "active"}, {"_id": 0}) or {}
+        cfg = self.cfg
+        provider = doc.get("provider") or cfg.legacy_provider
+        models = {k: v for k, v in (doc.get("models") or {}).items() if isinstance(v, str)}
+        return {
+            "provider": provider,
+            "model": models.get(provider) or doc.get("model") or cfg.provider_model(provider),
+            "models": models,
+            "beam_size": doc.get("beam_size", cfg.whisper_beam_size),
+            "vad_filter": doc.get("vad_filter", cfg.whisper_vad_filter),
         }
 
     async def add(self, session, content, sources, number, title, evaluation=None):

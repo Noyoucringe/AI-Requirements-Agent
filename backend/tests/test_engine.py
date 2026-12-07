@@ -50,7 +50,7 @@ def test_cross_chunk_merge(cfg):
     summary, rows = asyncio.run(
         analyze(
             SemanticTestProvider(),
-            "test",
+            cfg.resolve(),
             segments,
             {"s": {"source_type": "text", "filename": "brief"}},
             1900,
@@ -64,19 +64,22 @@ def test_cross_chunk_merge(cfg):
 def test_malformed_retries(cfg, provider_server):
     provider_server[1]["bad"] = 2
     p = Provider(cfg)
-    assert asyncio.run(p.ask("test", "test", {}, Summary)).summary
+    target = cfg.resolve()
+    assert asyncio.run(p.ask(target, "test", {}, Summary)).summary
     assert provider_server[1]["requests"] == 3
     provider_server[1]["bad"] = 10
     with pytest.raises(Problem, match="invalid structured output"):
-        asyncio.run(p.ask("test", "test", {}, Summary))
+        asyncio.run(p.ask(target, "test", {}, Summary))
     assert provider_server[1]["requests"] == 6
 
 
-@pytest.mark.parametrize("code,message", [(401, "authentication"), (404, "unavailable"), (429, "quota")])
+@pytest.mark.parametrize(
+    "code,message", [(401, "authentication"), (404, "unavailable"), (429, "rate limit")]
+)
 def test_provider_failure(cfg, provider_server, code, message):
     provider_server[1]["code"] = code
     with pytest.raises(Problem, match=message):
-        asyncio.run(Provider(cfg).ask("test", "test", {}, Summary))
+        asyncio.run(Provider(cfg).ask(cfg.resolve(), "test", {}, Summary))
 
 
 @pytest.mark.live
@@ -86,7 +89,7 @@ def test_private_provider():
         pytest.skip("No private LLM_API_KEY configured")
     out = asyncio.run(
         Provider(cfg).template(
-            cfg.llm_model,
+            cfg.resolve(),
             "extract",
             [{"segment_id": "demo.1", "text": "Library members must renew borrowed books online."}],
             Extraction,

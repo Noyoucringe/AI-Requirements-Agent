@@ -118,9 +118,9 @@ def distribution(scores):
     }
 
 
-async def once(provider, model, cfg, rows):
+async def once(provider, target, cfg, rows):
     """One full pipeline pass. Returns requirements, alignment scores and provider metrics."""
-    usage = Usage(cfg.llm_provider, "benchmark")
+    usage = Usage(target.provider, "benchmark")
     clock = perf_counter()
 
     async def stage(_name):
@@ -130,14 +130,14 @@ async def once(provider, model, cfg, rows):
     requirements, scores = [], []
     try:
         _summary, extracted = await analyze(
-            provider, model, rows, {SOURCE["source_id"]: SOURCE}, cfg.chunk_characters, stage, usage
+            provider, target, rows, {SOURCE["source_id"]: SOURCE}, target.chunk_characters, stage, usage
         )
         evaluations = await assess(
             provider,
-            model,
+            target,
             extracted,
             {row["segment_id"]: row for row in rows},
-            cfg.chunk_characters,
+            target.chunk_characters,
             usage=usage,
         )
         requirements = [
@@ -164,9 +164,9 @@ async def once(provider, model, cfg, rows):
 async def benchmark(runs=2, threshold=0.6, reference=None, model=None, provider=None, cfg=None):
     cfg = cfg or settings()
     provider = provider or Provider(cfg)
-    model = model or cfg.llm_model
+    target = cfg.resolve(model=model)
     rows = segments()
-    results = [await once(provider, model, cfg, rows) for _ in range(runs)]
+    results = [await once(provider, target, cfg, rows) for _ in range(runs)]
     overlap = []
     for i in range(len(results) - 1):
         left, right = results[i]["requirements"], results[i + 1]["requirements"]
@@ -181,8 +181,8 @@ async def benchmark(runs=2, threshold=0.6, reference=None, model=None, provider=
             }
         )
     report = {
-        "provider": cfg.llm_provider,
-        "model": model,
+        "provider": target.provider,
+        "model": target.model,
         "runs": runs,
         "threshold": threshold,
         "matching": "normalized token-set Jaccard, greedy one-to-one; lexical only",

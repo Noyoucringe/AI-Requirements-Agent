@@ -75,13 +75,21 @@ Decisions and revision snapshots use atomic single-document updates. Version, ev
 
 Set `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL` and the credential together in the server configuration. Choose a model available to your account or local server. Settings can save the active model, beam size and silence filter in MongoDB. Browser clients cannot supply an endpoint or retrieve a credential.
 
-| Provider setting | Server endpoint |
+| Provider setting | Canonical endpoint |
 | --- | --- |
+| groq | https://api.groq.com/openai/v1 |
 | gemini | https://generativelanguage.googleapis.com/v1beta/openai/ |
-| lmstudio | http://127.0.0.1:1234/v1 for a loopback LM Studio server |
 | openai | https://api.openai.com/v1 |
 | openrouter | https://openrouter.ai/api/v1 |
+| lmstudio | http://127.0.0.1:1234/v1 for a loopback LM Studio server |
+| ollama | http://127.0.0.1:11434/v1 for a loopback Ollama server |
 | custom | Explicitly configured compatible HTTPS endpoint or loopback HTTP server |
+
+Each provider can also hold its own `<PROVIDER>_API_KEY`, `<PROVIDER>_MODEL`, `<PROVIDER>_BASE_URL` and `<PROVIDER>_OUTPUT_MODE`. A provider's credential is never used for another provider. The legacy `LLM_*` variables continue to configure the provider they already select, including a `custom` entry that points at a canonical endpoint, so an existing Groq-through-custom configuration keeps working without regenerating credentials. Local inference needs no credential.
+
+Settings lists every provider with its endpoint, whether it is cloud or local inference, and whether the server holds a credential for it. Model discovery uses the provider's own model listing and falls back to validated manual entry when a provider does not support it. The connection test reports basic connectivity and structured-output compatibility separately. Switching between already configured providers needs no `.env` change and no backend restart, and each provider remembers its own selected model. Remote endpoints must use HTTPS, local inference is restricted to loopback addresses, and browser clients can never supply an endpoint or retrieve a credential.
+
+Every analysis stores an immutable, credential-free snapshot of the provider, model and non-secret inference settings chosen when it was submitted, so a queued analysis is never retargeted by a later settings change. Provider failures are classified into authentication, permission, model availability, endpoint availability, rate limiting, quota exhaustion, context length, truncated output, malformed output, timeout, connectivity, TLS verification and local-server categories. Transient categories retry with bounded exponential backoff and jitter, honour `Retry-After` and stop at the configured retry and time budgets. Non-retryable categories fail immediately, and switching providers always requires explicit user selection rather than automatic failover. Oversized requests are split within `LLM_SPLIT_DEPTH` while preserving segment identifiers and exact evidence references. TLS verification is always enabled and uses the Windows system trust store through Truststore, so authorized corporate HTTPS inspection works without trusting arbitrary certificates. Logs record only sanitized error categories, HTTP status, provider and model identifiers.
 
 Set `LLM_OUTPUT_MODE` to `json_object`, `json_schema` or `prompt` according to model support. All modes use the same Pydantic validation. `LLM_RETRIES` bounds malformed-output retries. Timeout, output token budget, temperature and input chunk size are configurable. The default endpoint follows [Google's OpenAI compatibility documentation](https://ai.google.dev/gemini-api/docs/openai).
 

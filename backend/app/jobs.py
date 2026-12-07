@@ -8,7 +8,7 @@ from time import perf_counter
 from .ai import Usage, analyze
 from .config import STATE
 from .db import now
-from .evaluation import assess
+from .evaluation import assess, unavailable
 from .models import Problem
 from .processors import extract
 
@@ -152,7 +152,10 @@ class Jobs:
         cfg = self.store.cfg
         prefs = session["configuration"]
         clock = perf_counter()
-        usage = Usage(session.get("provider") or cfg.llm_provider, sid)
+        # The analysis keeps the provider configuration captured when it was submitted, so a
+        # later settings change cannot switch a queued or running job to another model.
+        target = cfg.restore(prefs)
+        usage = Usage(target.provider, sid)
 
         async def stage(name):
             await db.analysis_sessions.update_one(
@@ -176,18 +179,47 @@ class Jobs:
                 {"source_id": key}, {"$set": {"status": "extracted", "segments": len(rows)}}
             )
         summary, rows = await analyze(
-            self.provider, prefs["model"], segments, sources, cfg.chunk_characters, stage, usage
+            self.provider, target, segments, sources, target.chunk_characters, stage, usage
         )
         # Scoring never gates extraction: a failed evaluation still yields reviewable requirements.
-        evaluations = await assess(
-            self.provider,
-            prefs["model"],
-            rows,
-            {row["segment_id"]: row for row in segments},
-            cfg.chunk_characters,
-            stage,
-            usage,
+        # A bounded evaluation deadline reserves time for persistence, so a slow evaluator can
+        # never cost the analysis its extracted and consolidated requirements.
+        evaluations = [None] * len(rows)
+        spent = perf_counter() - clock
+        allowance = max(
+            30.0,
+            min(
+                float(cfg.evaluation_timeout_seconds),
+                cfg.analysis_timeout_seconds - spent - cfg.persistence_reserve_seconds,
+            ),
         )
+        expired = None
+        try:
+            async with asyncio.timeout(allowance):
+                await assess(
+                    self.provider,
+                    target,
+                    rows,
+                    {row["segment_id"]: row for row in segments},
+                    target.chunk_characters,
+                    stage,
+                    usage,
+                    evaluations,
+                )
+        except TimeoutError:
+            # Only the evaluation deadline is absorbed here. Shutdown cancellation and database
+            # failures still propagate.
+            expired = (
+                "Evaluation exceeded its time limit. The requirements were saved without "
+                "complete alignment scores."
+            )
+        for i, result in enumerate(evaluations):
+            if result is None:
+                evaluations[i] = unavailable(
+                    rows[i][0].get("version", 1),
+                    "unavailable",
+                    expired or "Evaluation did not run.",
+                )
         await stage("Saving requirements")
         for number, ((content, refs), evaluation) in enumerate(
             zip(rows, evaluations, strict=True), 1
@@ -211,6 +243,7 @@ class Jobs:
                     "usage": totals,
                     "evaluated_count": evaluated,
                     "unevaluated_count": len(rows) - evaluated,
+                    "evaluation_error": expired,
                     "updated_at": now(),
                 }
             },

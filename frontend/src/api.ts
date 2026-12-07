@@ -8,9 +8,40 @@ export const categories = [
 ];
 export type Kind = "Text" | "Voice" | "Audio" | "Word" | "Excel" | "Video";
 export type Page = "Generate" | "Review" | "Approved" | "Projects";
+export type ProviderSummary = {
+  provider: string;
+  label: string;
+  base_url: string;
+  local: boolean;
+  configured: boolean;
+  model: string;
+  output_mode: string;
+  discovery: boolean;
+};
+export type ModelList = {
+  provider: string;
+  models: string[];
+  reachable: boolean;
+  source: "discovery" | "manual";
+  detail: string;
+};
+export type ConnectionResult = {
+  status: string;
+  provider: string;
+  model: string;
+  local: boolean;
+  connectivity: string;
+  structured_output: string;
+  detail: string;
+};
 export type Prefs = {
   model: string;
   provider: string;
+  provider_label: string;
+  base_url: string;
+  output_mode: string;
+  models: Record<string, string>;
+  providers: ProviderSummary[];
   configured: boolean;
   local: boolean;
   beam_size: number;

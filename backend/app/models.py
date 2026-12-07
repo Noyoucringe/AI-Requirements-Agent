@@ -96,10 +96,19 @@ class Preferences(Strict):
     model: Short
     beam_size: int = Field(ge=1, le=10)
     vad_filter: bool
+    # Optional so preference documents and clients written before multi-provider support
+    # continue to work unchanged.
+    provider: Short | None = None
+
+
+class ProviderTest(Strict):
+    provider: Short | None = None
+    model: Short | None = None
 
 
 class Problem(Exception):
-    def __init__(self, message, code=400):
+    def __init__(self, message, code=400, category=None):
         self.message = message
         self.code = code
+        self.category = category
         super().__init__(message)

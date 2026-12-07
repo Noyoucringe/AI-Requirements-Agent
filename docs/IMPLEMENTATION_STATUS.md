@@ -104,3 +104,32 @@ Note that frontend/tests/browser.mjs asserts one button per record in the review
 No live provider evaluation was exercised: real alignment scores from Gemini, Groq or a local model, their score distributions and their token accounting still need a manual run with private credentials, followed by a benchmark run. Restart the backend to load the evaluation stage, the reevaluation endpoint and the usage aggregate. Scores on existing records appear only after an explicit reevaluation, since the 108 historical requirements are deliberately not evaluated automatically. Cross-requirement evaluation adds inference requests and provider usage per analysis.
 
 The existing local Truststore SSL changes in backend/app/ai.py and backend/requirements.txt remain outside the Phase 3 commit.
+
+## Phase 4 multiple providers, local inference and reliability, 7 December 2026
+
+### Implemented
+
+Groq, Google Gemini, OpenAI, OpenRouter, LM Studio, Ollama and the existing custom entry are configured through the one existing OpenAI-compatible Provider abstraction. No agent framework, alternative client or parallel pipeline was introduced. Provider profiles hold the canonical endpoints; per-provider credentials, models, base URLs and output modes are read from server configuration only, and a provider's credential is never used for another provider. The legacy LLM_* variables still configure the provider they select, and a custom entry pointing at a canonical endpoint is recognized as that provider, so the existing Groq configuration continues to work without regenerating credentials.
+
+Settings lists every provider with its endpoint, cloud or local indicator, credential availability and remembered model. Model discovery uses the provider's own listing and degrades to validated manual entry. The connection test reports connectivity and structured-output compatibility separately. Providers can be switched without editing .env or restarting the backend, and preference documents written before multi-provider support still load. Secrets never appear in API responses, frontend state, browser storage, preference documents, session records, error messages or usage rows.
+
+Each analysis stores an immutable credential-free provider snapshot and runs from that snapshot, so queued work is never retargeted. Raw provider error body logging was removed; logs carry sanitized categories, status, provider and model only. A thirteen-category error taxonomy drives bounded exponential backoff with jitter and Retry-After support within explicit retry and time budgets. Authentication, permission, model availability and quota exhaustion fail immediately, and no automatic failover between providers exists. Oversized requests split within a bounded depth while preserving segment identifiers and exact quotations. The Truststore system trust-store integration is now permanent; TLS verification is never disabled and no user-supplied certificate is trusted automatically. The Phase 3 reliability findings were corrected: the evaluation deadline is bounded and absorbs only its own timeout while finished batches are retained, evaluation coverage shown in the interface is counted from current records, usage accounting separates logical operations from API attempts and retries, and token totals report complete, partial or unavailable coverage explicitly.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Backend tests, excluding media and live markers | 63 passed, 6 deselected |
+| New provider and reliability tests | 27 passed |
+| Existing Phase 1 to Phase 3 tests | 36 passed, unchanged behaviour |
+| Frontend tests | 19 passed across four files |
+| ESLint, TypeScript and Ruff | Passed |
+| Production Vite build | Passed |
+| Provider protocol | Loopback synthetic HTTP fixture and mocked doubles only. No live quota was consumed |
+| Live provider inference | Not run for this phase |
+
+New focused coverage: canonical endpoints and profiles, legacy variable compatibility, the existing Groq custom configuration, cross-provider credential isolation, credential-free local inference, rejected unsafe endpoints, loopback HTTP acceptance, model identifier validation, credential-free snapshots surviving settings changes, snapshot fallback for older sessions, TLS verification settings, secret-free settings responses, provider persistence and switching without restart, discovery success and manual fallback, connectivity versus structured-output testing, immutable session snapshots and secret-free records, queued analyses keeping their provider, live evaluation coverage after deletion, bounded transient retries and exhaustion, quota versus rate-limit classification, bounded request splitting, partial and unavailable token reporting, target immutability, and an evaluation deadline retaining finished batches. Frontend coverage adds provider listing, unconfigured providers, cloud and local indicators, discovery and manual model entry, local switching, blocked saving without a credential, and connection test reporting.
+
+### Outstanding runtime verification and blockers
+
+The six-input Edge media smoke test and the three real speech tests remain blocked by the pre-existing Whisper and OpenBLAS memory allocation failure, which this phase was instructed to leave for Phase 6. Vitest needed --no-file-parallelism on this host because parallel workers exhausted available memory. No live provider was exercised: real Groq, Gemini, OpenAI, OpenRouter, LM Studio and Ollama calls, their discovery responses and their structured-output support still need a manual run with private credentials. Neither LM Studio nor Ollama is installed on this host and no model was downloaded. Restart the backend to load the provider API.

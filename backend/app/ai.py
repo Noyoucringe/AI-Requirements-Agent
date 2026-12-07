@@ -1,19 +1,149 @@
 import asyncio
 import json
+import logging
+import random
+import ssl
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
+import httpx
+import truststore
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from pydantic import ValidationError
 
 from .models import Extraction, Groups, Problem, SessionSummary
 
 PROMPTS = Path(__file__).parent / "prompts"
+log = logging.getLogger("requirements_studio.provider")
+
+# Categories a larger request can recover from by splitting rather than retrying.
+OVERSIZED = {"context_length_exceeded", "output_truncated"}
+# Transient categories worth a bounded retry. Exhausted quotas, bad credentials and missing
+# models are never retried.
+TRANSIENT = {"rate_limited", "provider_error", "connection_timeout", "unreachable", "local_unavailable"}
+
+QUOTA_TERMS = ("quota", "billing", "insufficient", "credit", "exceeded your current", "daily limit")
+CONTEXT_TERMS = (
+    "context length",
+    "context_length",
+    "maximum context",
+    "too many tokens",
+    "reduce the length",
+    "input is too long",
+    "token limit",
+    "larger than the maximum",
+)
+MODEL_TERMS = ("model", "deployment")
+
+
+def tls_context():
+    """System trust store, so authorized corporate HTTPS inspection works without disabling TLS."""
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
+def serialized(value):
+    return len(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def estimate_tokens(characters):
+    """Conservative estimate of about three characters per token.
+
+    Real tokenization is not available for every provider, so values derived from this are
+    reported and documented as estimates, never as measured counts.
+    """
+    return characters // 3 + 1
+
+
+class Issue:
+    """A classified provider failure. Bodies are inspected to classify, never logged."""
+
+    def __init__(self, category, message, code, retryable=False, retry_after=None):
+        self.category = category
+        self.message = message
+        self.code = code
+        self.retryable = retryable
+        self.retry_after = retry_after
+
+    def problem(self):
+        return Problem(self.message, self.code, self.category)
+
+
+def _body(exc):
+    try:
+        return json.dumps(getattr(exc, "body", None), default=str).casefold()
+    except Exception:
+        return ""
+
+
+def _retry_after(exc):
+    try:
+        value = float(exc.response.headers.get("retry-after", ""))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return value if 0 <= value <= 3600 else None
+
+
+def classify_status(exc):
+    text = _body(exc)
+    code = getattr(exc, "status_code", 0)
+    if code == 401:
+        return Issue("authentication", "Provider authentication failed. Check this provider's API key.", 502)
+    if code == 403:
+        return Issue("permission", "Provider denied access to this model or endpoint.", 502)
+    if code == 404:
+        if any(term in text for term in MODEL_TERMS):
+            return Issue("model_not_found", "The selected model is unavailable for this provider.", 502)
+        return Issue(
+            "endpoint_unavailable", "The provider endpoint is unavailable. Check its base URL.", 502
+        )
+    if code == 429:
+        if any(term in text for term in QUOTA_TERMS):
+            return Issue(
+                "quota_exhausted", "Provider quota is exhausted. Check the account plan or billing.", 429
+            )
+        return Issue(
+            "rate_limited", "Provider rate limit reached. Try again shortly.", 429, True, _retry_after(exc)
+        )
+    if code in {400, 413, 422} and any(term in text for term in CONTEXT_TERMS):
+        return Issue("context_length_exceeded", "The request exceeded the model's context length.", 413)
+    if code >= 500:
+        return Issue("provider_error", "The provider reported a server error.", 502, True, _retry_after(exc))
+    return Issue(
+        "rejected", "Provider rejected the inference request. Check the model and output settings.", 502
+    )
+
+
+def classify_connection(exc, local):
+    cause, chain = exc.__cause__, []
+    while cause is not None and len(chain) < 8:
+        chain.append(cause)
+        cause = cause.__cause__
+    if any(isinstance(item, ssl.SSLError) for item in chain) or any(
+        "certificate" in str(item).casefold() for item in chain
+    ):
+        return Issue(
+            "ssl_verification",
+            "TLS certificate verification failed. Install the inspection certificate in the Windows "
+            "trust store; verification is never disabled.",
+            502,
+        )
+    if local:
+        return Issue(
+            "local_unavailable",
+            "The local inference server is not responding at its configured address.",
+            503,
+            True,
+        )
+    return Issue("unreachable", "Cannot reach the configured provider endpoint.", 503, True)
 
 
 class Usage:
-    """Session-scoped provider metrics. Unreported token counts stay null, never invented."""
+    """Session-scoped provider metrics.
+
+    Logical operations, real API attempts and retries are counted separately, and partially
+    reported token totals are never presented as complete totals.
+    """
 
     def __init__(self, provider, session_id=None):
         self.provider = provider
@@ -21,52 +151,139 @@ class Usage:
         self.records = []
 
     def record(self, **row):
-        self.records.append(dict(row, provider=self.provider, session_id=self.session_id))
+        row.setdefault("attempts", 1)
+        row.setdefault("tokens_reported", 0)
+        self.records.append(
+            dict(row, provider=row.get("provider") or self.provider, session_id=self.session_id)
+        )
 
     def totals(self):
-        counted = [r for r in self.records if r["total_tokens"] is not None]
+        records = self.records
+        counted = [r for r in records if r.get("total_tokens") is not None]
+        attempts = sum(r.get("attempts", 1) for r in records)
+        reported = sum(r.get("tokens_reported", 0) for r in records)
 
         def total(key):
             return sum(r[key] or 0 for r in counted) if counted else None
 
-        stages = {}
-        for row in self.records:
+        stages, failures = {}, {}
+        for row in records:
             stages[row["stage"]] = stages.get(row["stage"], 0) + 1
+            if row["outcome"] != "succeeded":
+                failures[row["outcome"]] = failures.get(row["outcome"], 0) + 1
+        coverage = "unavailable" if not counted else ("complete" if reported >= attempts else "partial")
         return {
-            "provider": self.provider,
-            "model": self.records[-1]["model"] if self.records else None,
+            "provider": records[-1].get("provider") if records else self.provider,
+            "model": records[-1]["model"] if records else None,
             "input_tokens": total("input_tokens"),
             "output_tokens": total("output_tokens"),
             "total_tokens": total("total_tokens"),
-            "requests": len(self.records),
-            "retries": sum(row["retries"] for row in self.records),
-            "inference_seconds": round(sum(row["duration_seconds"] for row in self.records), 3),
+            "operations": len(records),
+            "attempts": attempts,
+            "attempts_with_tokens": reported,
+            "requests": len(records),
+            "retries": sum(r.get("retries", 0) for r in records),
+            "inference_seconds": round(sum(r["duration_seconds"] for r in records), 3),
             "tokens_available": bool(counted),
+            "tokens_complete": coverage == "complete",
+            "token_coverage": coverage,
             "stages": stages,
+            "failures": failures,
         }
 
 
 class Provider:
+    """One shared verified-TLS HTTP client serving inference, discovery and connection tests."""
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.slots = asyncio.Semaphore(2)
+        self._http = None
 
-    async def ask(self, model, system, payload, schema, usage=None, stage="inference"):
+    def http(self):
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.AsyncClient(
+                verify=tls_context(), timeout=httpx.Timeout(self.cfg.llm_timeout_seconds)
+            )
+        return self._http
+
+    async def close(self):
+        if self._http is not None and not self._http.is_closed:
+            await self._http.aclose()
+        self._http = None
+
+    def client(self, target, timeout=None):
+        key = self.cfg.provider_key(target.provider)
+        if not key and not target.local:
+            raise Problem(
+                f"Set {target.provider.upper()}_API_KEY or LLM_API_KEY in the local .env file "
+                "and restart the backend.",
+                503,
+                "not_configured",
+            )
+        return AsyncOpenAI(
+            http_client=self.http(),
+            base_url=target.base_url,
+            api_key=key or "local",
+            timeout=timeout or target.timeout_seconds,
+            max_retries=0,
+        )
+
+    def _fail(self, issue, target, stage, attempt):
+        log.warning(
+            "provider request failed provider=%s model=%s stage=%s status=%s category=%s attempt=%s",
+            target.provider,
+            target.model,
+            stage,
+            issue.code,
+            issue.category,
+            attempt,
+        )
+        return issue
+
+    async def models(self, target):
+        """Model discovery. Callers fall back to manual entry when a provider does not support it."""
+        try:
+            page = await self.client(target, self.cfg.discovery_timeout_seconds).models.list()
+        except APITimeoutError:
+            raise Problem("Model discovery timed out for this provider.", 504, "connection_timeout") from None
+        except APIConnectionError as exc:
+            raise classify_connection(exc, target.local).problem() from None
+        except APIStatusError as exc:
+            raise classify_status(exc).problem() from None
+        return sorted({item.id for item in getattr(page, "data", None) or [] if getattr(item, "id", "")})
+
+    async def reachable(self, target):
+        """Plain connectivity only. Structured-output compatibility is checked separately."""
+        client = self.client(target, self.cfg.discovery_timeout_seconds)
+        try:
+            await client.chat.completions.create(
+                model=target.model,
+                messages=[{"role": "user", "content": "Reply with the word ready."}],
+                max_tokens=16,
+                temperature=0,
+            )
+        except APITimeoutError:
+            raise Problem("The provider did not respond in time.", 504, "connection_timeout") from None
+        except APIConnectionError as exc:
+            raise classify_connection(exc, target.local).problem() from None
+        except APIStatusError as exc:
+            raise classify_status(exc).problem() from None
+        return True
+
+    async def ask(self, target, system, payload, schema, usage=None, stage="inference"):
         if self.slots.locked():
-            raise Problem("The local provider queue is busy. Try again shortly.", 429)
+            raise Problem("The local provider queue is busy. Try again shortly.", 429, "busy")
         async with self.slots:
-            return await self._request(model, system, payload, schema, usage, stage)
+            return await self._request(target, system, payload, schema, usage, stage)
 
-    async def _request(self, model, system, payload, schema, usage=None, stage="inference"):
-        cfg = self.cfg
-        key = cfg.llm_api_key.get_secret_value()
-        if not key and not cfg.local_inference:
-            raise Problem("Set LLM_API_KEY in the local .env file and restart the backend.", 503)
+    async def _request(self, target, system, payload, schema, usage=None, stage="inference"):
+        client = self.client(target)
         shape = schema.model_json_schema()
         fmt = {}
-        if cfg.llm_output_mode == "json_object":
+        if target.output_mode == "json_object":
             fmt = {"response_format": {"type": "json_object"}}
-        elif cfg.llm_output_mode == "json_schema":
+        elif target.output_mode == "json_schema":
             fmt = {
                 "response_format": {
                     "type": "json_schema",
@@ -79,11 +296,12 @@ class Provider:
         ]
         started = perf_counter()
         tokens = {"input_tokens": None, "output_tokens": None, "total_tokens": None}
-        attempts = 0
+        state = {"attempts": 0, "schema": 0, "transient": 0, "reported": 0, "waited": 0.0}
 
         def tally(answer):
-            # Retry attempts consume tokens too, so every attempt accumulates into one record.
+            # Every attempt consumes tokens, including schema-validation retries.
             reported = getattr(answer, "usage", None)
+            seen = False
             for key, attr in (
                 ("input_tokens", "prompt_tokens"),
                 ("output_tokens", "completion_tokens"),
@@ -92,96 +310,109 @@ class Provider:
                 value = getattr(reported, attr, None)
                 if isinstance(value, int) and not isinstance(value, bool):
                     tokens[key] = (tokens[key] or 0) + value
+                    seen = True
+            state["reported"] += 1 if seen else 0
 
         def finish(outcome):
             if usage is None:
                 return
             usage.record(
-                model=model,
+                provider=target.provider,
+                model=target.model,
                 stage=stage,
                 outcome=outcome,
-                retries=max(attempts - 1, 0),
+                attempts=state["attempts"],
+                tokens_reported=state["reported"],
+                retries=max(state["attempts"] - 1, 0),
                 duration_seconds=round(perf_counter() - started, 3),
                 at=datetime.now(UTC),
                 **tokens,
             )
 
-        async with AsyncOpenAI(
-            base_url=cfg.llm_base_url, api_key=key or "local", timeout=cfg.llm_timeout_seconds, max_retries=0
-        ) as client:
-            for attempt in range(cfg.llm_retries + 1):
-                try:
-                    attempts += 1
-                    answer = await client.chat.completions.create(
-                        model=model,
-                        messages=messages,
-                        temperature=cfg.llm_temperature,
-                        max_tokens=cfg.llm_token_budget,
-                        **fmt,
+        async def hold(issue):
+            """Bounded exponential backoff with jitter, honoring a usable Retry-After."""
+            remaining = target.retry_budget_seconds - state["waited"]
+            if issue.retry_after is not None:
+                delay = issue.retry_after
+            else:
+                capped = min(target.retry_base_seconds * 2 ** state["transient"], target.retry_max_seconds)
+                delay = capped * (0.5 + random.random() / 2)
+            if delay > remaining:
+                return False
+            state["waited"] += delay
+            await asyncio.sleep(delay)
+            return True
+
+        async def give_up(issue):
+            self._fail(issue, target, stage, state["attempts"])
+            state["transient"] += 1
+            if issue.retryable and state["transient"] <= target.transient_retries and await hold(issue):
+                return False
+            finish(issue.category)
+            return True
+
+        while True:
+            state["attempts"] += 1
+            try:
+                answer = await client.chat.completions.create(
+                    model=target.model,
+                    messages=messages,
+                    temperature=target.temperature,
+                    max_tokens=target.token_budget,
+                    **fmt,
+                )
+                tally(answer)
+                choice = answer.choices[0]
+                if getattr(choice, "finish_reason", None) == "length":
+                    issue = Issue(
+                        "output_truncated",
+                        "The provider truncated its structured output. The request was too large.",
+                        413,
                     )
-                    tally(answer)
-                    result = schema.model_validate_json(answer.choices[0].message.content or "")
-                    finish("succeeded")
-                    return result
-                except (ValidationError, IndexError, TypeError):
-                    if attempt == cfg.llm_retries:
-                        finish("invalid_output")
-                        raise Problem(
-                            "Provider returned invalid structured output. Check the model and token budget.",
-                            502,
-                        ) from None
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": "The previous response failed schema validation. Return complete valid JSON.",
-                        }
+                    self._fail(issue, target, stage, state["attempts"])
+                    finish(issue.category)
+                    raise issue.problem()
+                result = schema.model_validate_json(choice.message.content or "")
+                finish("succeeded")
+                return result
+            except (ValidationError, IndexError, TypeError):
+                state["schema"] += 1
+                if state["schema"] > target.retries:
+                    issue = Issue(
+                        "invalid_structured_output",
+                        "Provider returned invalid structured output. Check the model and token budget.",
+                        502,
                     )
-                except APITimeoutError:
-                    finish("timed_out")
-                    raise Problem("Provider timed out. Retry or increase LLM_TIMEOUT_SECONDS.", 504) from None
-                except APIConnectionError:
-                    finish("unreachable")
-                    raise Problem(
-                        "Cannot reach the configured provider. Check the server endpoint.", 503
-                    ) from None
-                except APIStatusError as exc:
-                    print("HTTP STATUS:", exc.status_code, flush=True)
-                    print("PROVIDER:", cfg.llm_provider, flush=True)
-                    print("BASE URL:", cfg.llm_base_url, flush=True)
-                    print("REQUEST URL:", exc.request.url, flush=True)
-                    print("MODEL:", repr(model), flush=True)
-
-                    detail = str(exc.body)
-                    if key:
-                        detail = detail.replace(key, "[REDACTED]")
-
-                    print("PROVIDER ERROR:", detail, flush=True)
-
-                    labels = {
-                        401: "Provider authentication failed.",
-                        403: "Provider denied access.",
-                        404: "Configured model or endpoint is unavailable.",
-                        429: "Provider quota or rate limit reached.",
+                    self._fail(issue, target, stage, state["attempts"])
+                    finish(issue.category)
+                    raise issue.problem() from None
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "The previous response failed schema validation. Return complete valid JSON.",
                     }
+                )
+            except APITimeoutError:
+                issue = Issue(
+                    "connection_timeout", "Provider timed out. Retry or increase LLM_TIMEOUT_SECONDS.", 504, True
+                )
+                if await give_up(issue):
+                    raise issue.problem() from None
+            except APIConnectionError as exc:
+                issue = classify_connection(exc, target.local)
+                if await give_up(issue):
+                    raise issue.problem() from None
+            except APIStatusError as exc:
+                issue = classify_status(exc)
+                if await give_up(issue):
+                    raise issue.problem() from None
 
-                    finish("quota_exhausted" if exc.status_code == 429 else "rejected")
-                    raise Problem(
-                        labels.get(
-                            exc.status_code,
-                            "Provider rejected the inference request. Check the model and output settings.",
-                        ),
-                        429 if exc.status_code == 429 else 502,
-                    ) from None
+    async def template(self, target, name, data, schema, usage=None, stage="inference"):
+        return await self.ask(target, prompt(name), data, schema, usage, stage)
 
-    async def template(self, model, name, data, schema, usage=None, stage="inference"):
-        return await self.ask(
-            model,
-            (PROMPTS / (name + ".txt")).read_text(encoding="utf8"),
-            data,
-            schema,
-            usage,
-            stage,
-        )
+
+def prompt(name):
+    return (PROMPTS / (name + ".txt")).read_text(encoding="utf8")
 
 
 def batches(items, budget, weight):
@@ -197,6 +428,45 @@ def batches(items, budget, weight):
         size += n
     if group:
         yield group
+
+
+def headroom(name, schema, budget):
+    """Budget left for request content once the prompt and JSON schema are accounted for."""
+    overhead = len(prompt(name)) + serialized(schema.model_json_schema())
+    return max(2000, budget - overhead)
+
+
+def halves(chunk):
+    """Split a chunk for a retry. A lone oversized segment keeps its identifier in both pieces."""
+    if len(chunk) > 1:
+        middle = len(chunk) // 2
+        return [chunk[:middle], chunk[middle:]]
+    segment = chunk[0]
+    text = segment["text"]
+    if len(text) < 2:
+        return []
+    middle = len(text) // 2
+    return [[dict(segment, text=text[:middle])], [dict(segment, text=text[middle:])]]
+
+
+async def extract_parts(provider, target, chunk, usage, depth=0):
+    """Extract one chunk, splitting only when the provider reports overflow or truncation.
+
+    Quotations are still verified against the full original segments, so splitting never changes
+    a segment identifier or an evidence reference.
+    """
+    data = [{k: s[k] for k in ("segment_id", "text")} for s in chunk]
+    try:
+        return [await provider.template(target, "extract", data, Extraction, usage, "extraction")]
+    except Problem as exc:
+        limit = getattr(target, "split_depth", 0)
+        parts = halves(chunk) if exc.category in OVERSIZED and depth < limit else []
+        if not parts:
+            raise
+        results = []
+        for part in parts:
+            results.extend(await extract_parts(provider, target, part, usage, depth + 1))
+        return results
 
 
 def evidence(candidate, lookup, sources):
@@ -235,29 +505,29 @@ def combine(target, other):
             target[1].append(ref)
 
 
-async def analyze(provider, model, segments, sources, budget, stage, usage=None):
+async def analyze(provider, target, segments, sources, budget, stage, usage=None):
     rows = []
     summaries = []
-    for i, chunk in enumerate(batches(segments, budget, lambda s: len(s["text"]) + 100), 1):
+    room = headroom("extract", Extraction, budget)
+    for i, chunk in enumerate(batches(segments, room, lambda s: serialized(s["text"]) + 120), 1):
         await stage(f"Analyzing source chunk {i}")
-        data = [{k: s[k] for k in ("segment_id", "text")} for s in chunk]
-        result = await provider.template(model, "extract", data, Extraction, usage, "extraction")
-        summaries.append({"session_title": result.session_title, "summary": result.summary})
         lookup = {s["segment_id"]: s for s in chunk}
-        for item in result.requirements:
-            row = evidence(item, lookup, sources)
-            duplicate = next(
-                (
-                    known
-                    for known in rows
-                    if known[0]["description"].casefold() == row[0]["description"].casefold()
-                ),
-                None,
-            )
-            if duplicate:
-                combine(duplicate, row)
-            else:
-                rows.append(row)
+        for result in await extract_parts(provider, target, chunk, usage):
+            summaries.append({"session_title": result.session_title, "summary": result.summary})
+            for item in result.requirements:
+                row = evidence(item, lookup, sources)
+                duplicate = next(
+                    (
+                        known
+                        for known in rows
+                        if known[0]["description"].casefold() == row[0]["description"].casefold()
+                    ),
+                    None,
+                )
+                if duplicate:
+                    combine(duplicate, row)
+                else:
+                    rows.append(row)
     await stage("Consolidating requirements")
     # Compare every block pair so equivalent requirements across distant chunks can meet.
     parent = list(range(len(rows)))
@@ -271,8 +541,9 @@ async def analyze(provider, model, segments, sources, budget, stage, usage=None)
     blocks = list(
         batches(
             range(len(rows)),
-            budget // 2,
-            lambda i: len(rows[i][0]["description"]) + len(rows[i][0]["title"]) + 50,
+            headroom("groups", Groups, budget) // 2,
+            lambda i: serialized({"title": rows[i][0]["title"], "description": rows[i][0]["description"]})
+            + 50,
         )
     )
     for a, block in enumerate(blocks):
@@ -281,7 +552,7 @@ async def analyze(provider, model, segments, sources, budget, stage, usage=None)
             if len(ids) < 2:
                 continue
             result = await provider.template(
-                model,
+                target,
                 "groups",
                 [{"title": rows[i][0]["title"], "description": rows[i][0]["description"]} for i in ids],
                 Groups,
@@ -305,7 +576,7 @@ async def analyze(provider, model, segments, sources, budget, stage, usage=None)
         summaries = [
             (
                 await provider.template(
-                    model, "summary", summaries[i : i + 2], SessionSummary, usage, "summary"
+                    target, "summary", summaries[i : i + 2], SessionSummary, usage, "summary"
                 )
             ).model_dump()
             if i + 1 < len(summaries)

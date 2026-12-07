@@ -6,8 +6,9 @@ calibrated probability of correctness and never changes a requirement's review s
 
 from datetime import UTC, datetime
 
-from .ai import batches
+from .ai import OVERSIZED, batches, headroom, serialized
 from .models import Assessments, Problem
+from .providers import model_name, provider_name
 
 EVALUATION_VERSION = 1
 
@@ -52,6 +53,7 @@ def pending(version, reason="Requirement content changed. Request a new evaluati
         "score_caps": [],
         "evaluated_at": None,
         "evaluator_model": None,
+        "evaluator_provider": None,
         "evaluation_version": EVALUATION_VERSION,
         "content_version": version,
         "error": None,
@@ -89,7 +91,7 @@ def caps(content, refs, assessment):
     return applied
 
 
-def score(content, refs, assessment, model):
+def score(content, refs, assessment, target):
     """Compose one stored evaluation from validated components and deterministic ceilings."""
     components = assessment.components.model_dump()
     total = sum(components.values())
@@ -109,7 +111,8 @@ def score(content, refs, assessment, model):
         "clarification_questions": list(assessment.clarification_questions),
         "score_caps": [reason for limit, reason in applied if limit < total],
         "evaluated_at": datetime.now(UTC),
-        "evaluator_model": model,
+        "evaluator_model": model_name(target),
+        "evaluator_provider": provider_name(target),
         "evaluation_version": EVALUATION_VERSION,
         "content_version": content.get("version", 1),
         "error": None,
@@ -148,34 +151,37 @@ def request_for(index, content, refs, segments):
 
 
 def weight(item):
-    request = item[1]
-    return (
-        len(request["requirement"]["description"])
-        + len(request["requirement"]["title"])
-        + sum(len(e["segment_text"]) for e in request["verified_evidence"])
-        + 400
-    )
+    """Every serialized field counts, so one candidate cannot quietly exceed the batch budget."""
+    return serialized(item[1]) + 200
 
 
-async def assess(provider, model, rows, segments, budget, stage=None, usage=None):
+async def assess(
+    provider, target, rows, segments, budget, stage=None, usage=None, results=None, depth=0, group=None
+):
     """Evaluate consolidated requirements in bounded batches.
 
-    Returns one evaluation per row. A failed batch marks only its own rows, so successful
-    evaluations from other batches are preserved and extraction output is never discarded.
+    Results are written into `results` as each batch completes, so an outer deadline that stops
+    this call still leaves every finished evaluation in place. A failed batch marks only its own
+    rows, so extraction output is never discarded.
     """
-    requests = [
-        (i, request_for(i, content, refs, segments)) for i, (content, refs) in enumerate(rows)
-    ]
-    results = [None] * len(rows)
-    for number, group in enumerate(batches(requests, budget, weight), 1):
-        if stage:
+    if results is None:
+        results = [None] * len(rows)
+    requests = (
+        group
+        if group is not None
+        else [(i, request_for(i, content, refs, segments)) for i, (content, refs) in enumerate(rows)]
+    )
+    room = headroom("evaluate", Assessments, budget)
+    groups = [requests] if group is not None else list(batches(requests, room, weight))
+    for number, batch in enumerate(groups, 1):
+        if stage and depth == 0:
             await stage(f"Evaluating context alignment {number}")
-        index = {i for i, _ in group}
+        index = {i for i, _ in batch}
         try:
             answer = await provider.template(
-                model,
+                target,
                 "evaluate",
-                [request for _, request in group],
+                [request for _, request in batch],
                 Assessments,
                 usage=usage,
                 stage="evaluation",
@@ -187,15 +193,33 @@ async def assess(provider, model, rows, segments, budget, stage=None, usage=None
                 seen[assessment.index] = assessment
             if len(seen) != len(index):
                 raise Problem("Provider returned an incomplete evaluation batch.", 502)
-            for i, _ in group:
+            for i, _ in batch:
                 content, refs = rows[i]
-                results[i] = score(content, refs, seen[i], model)
+                results[i] = score(content, refs, seen[i], target)
         except Problem as exc:
-            for i, _ in group:
+            # An oversized batch is split; a single oversized candidate is marked unavailable
+            # rather than dropped, truncated or allowed to fail the whole analysis.
+            if exc.category in OVERSIZED and depth < getattr(target, "split_depth", 0):
+                if len(batch) > 1:
+                    middle = len(batch) // 2
+                    for part in (batch[:middle], batch[middle:]):
+                        await assess(
+                            provider, target, rows, segments, budget, None, usage, results, depth + 1, part
+                        )
+                    continue
+                for i, _ in batch:
+                    results[i] = unavailable(
+                        rows[i][0].get("version", 1),
+                        "unavailable",
+                        "This requirement is too large to evaluate within the model's context.",
+                    )
+                continue
+            for i, _ in batch:
+                results[i] = unavailable(rows[i][0].get("version", 1), "failed", exc.message)
+    if depth == 0 and group is None:
+        for i, result in enumerate(results):
+            if result is None:
                 results[i] = unavailable(
-                    rows[i][0].get("version", 1), "failed", exc.message
+                    rows[i][0].get("version", 1), "unavailable", "Evaluation did not run."
                 )
-    return [
-        result or unavailable(rows[i][0].get("version", 1), "unavailable", "Evaluation did not run.")
-        for i, result in enumerate(results)
-    ]
+    return results

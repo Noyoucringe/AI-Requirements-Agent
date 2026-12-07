@@ -58,11 +58,34 @@ def endpoint():
         "eval_bad": 0,
         "eval_drop": 0,
         "eval_duplicate": False,
+        # Reliability controls.
+        "error_text": "",
+        "transient": 0,
+        "models": ["model-a", "model-b"],
+        "models_code": 200,
     }
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def reply(self, code, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path != "/v1/models":
+                self.send_error(404)
+                return
+            state["requests"] += 1
+            if state["models_code"] != 200:
+                self.reply(state["models_code"], {"error": {"message": "Discovery unavailable."}})
+                return
+            self.reply(200, {"object": "list", "data": [{"id": m} for m in state["models"]]})
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -70,9 +93,17 @@ def endpoint():
                 self.send_error(404)
                 return
             state["requests"] += 1
+            if state["transient"]:
+                state["transient"] -= 1
+                self.reply(503, {"error": {"message": "Upstream briefly unavailable."}})
+                return
+            if state["code"] != 200:
+                self.reply(state["code"], {"error": {"message": state["error_text"]}})
+                return
             messages = body["messages"]
             prompt = messages[0]["content"]
-            data = json.loads(messages[1]["content"])
+            # A connectivity probe sends one message and no payload.
+            data = json.loads(messages[1]["content"]) if len(messages) > 1 else []
             if prompt.startswith("Extract atomic"):
                 evidence = [
                     {"segment_id": s["segment_id"], "quote": s["text"]}
@@ -144,10 +175,7 @@ def endpoint():
                     "completion_tokens": 7,
                     "total_tokens": 18,
                 }
-            self.send_response(state["code"])
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(response).encode())
+            self.reply(200, response)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = Thread(target=server.serve_forever, daemon=True)

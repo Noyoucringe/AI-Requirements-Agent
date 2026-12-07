@@ -28,10 +28,12 @@ from .models import (
     Instruction,
     Preferences,
     Problem,
+    ProviderTest,
     Revision,
     Summary,
 )
 from .processors import FORMATS
+from .providers import PROFILES, validate_model
 
 
 class LocalRequests:
@@ -51,7 +53,8 @@ class LocalRequests:
         if (
             origin
             and origin not in self.cfg.origins
-            and origin not in {f"http://{h}:{self.cfg.backend_port}" for h in ("localhost", "127.0.0.1")}
+            and origin
+            not in {f"http://{h}:{self.cfg.backend_port}" for h in ("localhost", "127.0.0.1")}
         ):
             return await error(403, "This origin is not allowed.")
         limit = self.cfg.max_total_upload_size_mb * 1024**2 + 1024**2
@@ -97,6 +100,7 @@ def make_app(cfg=None, provider=None):
             yield
         finally:
             await jobs.stop()
+            await provider.close()
             await store.client.close()
             lock.release()
 
@@ -118,7 +122,8 @@ def make_app(cfg=None, provider=None):
     @app.exception_handler(PyMongoError)
     async def database_error(request, exc):
         return JSONResponse(
-            {"detail": "Database operation failed. Check the native MongoDB service."}, status_code=503
+            {"detail": "Database operation failed. Check the native MongoDB service."},
+            status_code=503,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -138,11 +143,16 @@ def make_app(cfg=None, provider=None):
 
     @app.get("/api/settings")
     async def config():
+        prefs = await app.state.store.prefs()
+        name = prefs["provider"]
         return {
-            **await app.state.store.prefs(),
-            "provider": cfg.llm_provider,
-            "local": cfg.local_inference,
-            "configured": bool(cfg.llm_api_key.get_secret_value()) or cfg.local_inference,
+            **prefs,
+            "provider_label": PROFILES[name].label if name in PROFILES else name,
+            "base_url": cfg.provider_base_url(name) if name in PROFILES else "",
+            "local": cfg.provider_local(name) if name in PROFILES else False,
+            "configured": cfg.configured(name) if name in PROFILES else False,
+            "output_mode": cfg.provider_output_mode(name),
+            "providers": cfg.summaries(),
             "speech_model": cfg.whisper_model,
             "device": cfg.whisper_device,
             "compute": cfg.whisper_compute_type,
@@ -151,23 +161,110 @@ def make_app(cfg=None, provider=None):
             "max_total_mb": cfg.max_total_upload_size_mb,
         }
 
+    def choose(name):
+        if name not in PROFILES:
+            raise Problem("Unsupported provider.", 422)
+        return name
+
+    async def selection(body=None):
+        """Resolve a provider and model from a request body, falling back to saved preferences."""
+        prefs = await app.state.store.prefs()
+        name = choose((body.provider if body and body.provider else prefs["provider"]) or "")
+        model = (
+            (body.model if body and body.model else None)
+            or prefs["models"].get(name)
+            or cfg.provider_model(name)
+        )
+        return name, (model or "").strip(), prefs
+
+    @app.get("/api/settings/providers")
+    async def provider_list():
+        return cfg.summaries()
+
+    @app.get("/api/settings/models")
+    async def provider_models(name: Annotated[str, Query(max_length=40)] = ""):
+        name, model, _prefs = await selection(ProviderTest(provider=name or None))
+        if not cfg.configured(name):
+            return {
+                "provider": name,
+                "models": [],
+                "reachable": False,
+                "source": "manual",
+                "detail": "Not configured. Add this provider's API key to the local .env file.",
+            }
+        try:
+            found = await provider.models(cfg.resolve(name, model))
+        except Problem as exc:
+            return {
+                "provider": name,
+                "models": [],
+                "reachable": False,
+                "source": "manual",
+                "detail": exc.message,
+            }
+        return {
+            "provider": name,
+            "models": found,
+            "reachable": True,
+            "source": "discovery" if found else "manual",
+            "detail": "" if found else "This provider listed no models. Enter one manually.",
+        }
+
     @app.put("/api/settings")
     async def update(body: Preferences):
-        await app.state.store.db.preferences.update_one(
-            {"_id": "active"}, {"$set": body.model_dump()}, upsert=True
+        store = app.state.store
+        current = await store.prefs()
+        name = choose(body.provider or current["provider"])
+        if not cfg.configured(name):
+            raise Problem(
+                "This provider is not configured on the server. Add its API key to the local "
+                ".env file and restart the backend.",
+                422,
+            )
+        model = validate_model(body.model.strip())
+        models = dict(current["models"], **{name: model})
+        await store.db.preferences.update_one(
+            {"_id": "active"},
+            {
+                "$set": {
+                    "provider": name,
+                    "model": model,
+                    "models": models,
+                    "beam_size": body.beam_size,
+                    "vad_filter": body.vad_filter,
+                }
+            },
+            upsert=True,
         )
         return await config()
 
     @app.post("/api/settings/test")
-    async def connection():
-        prefs = await app.state.store.prefs()
-        await provider.ask(
-            prefs["model"],
-            "Return a one-sentence JSON summary.",
-            {"text": "Synthetic connection check."},
-            Summary,
-        )
-        return {"status": "connected", "model": prefs["model"]}
+    async def connection(body: ProviderTest | None = None):
+        """Basic connectivity and structured-output compatibility are reported separately."""
+        name, model, _prefs = await selection(body)
+        target = cfg.resolve(name, validate_model(model))
+        await provider.reachable(target)
+        structured, detail = "ok", ""
+        try:
+            await provider.ask(
+                target,
+                "Return a one-sentence JSON summary.",
+                {"text": "Synthetic connection check."},
+                Summary,
+                None,
+                "connection_test",
+            )
+        except Problem as exc:
+            structured, detail = "unsupported", exc.message
+        return {
+            "status": "connected",
+            "provider": name,
+            "model": model,
+            "local": target.local,
+            "connectivity": "ok",
+            "structured_output": structured,
+            "detail": detail,
+        }
 
     @app.post(
         "/api/analyses",
@@ -184,7 +281,10 @@ def make_app(cfg=None, provider=None):
                                 "feature_id": {"type": "string"},
                                 "release_id": {"type": "string"},
                                 "context": {"type": "string"},
-                                "files": {"type": "array", "items": {"type": "string", "format": "binary"}},
+                                "files": {
+                                    "type": "array",
+                                    "items": {"type": "string", "format": "binary"},
+                                },
                                 "kinds": {"type": "array", "items": {"type": "string"}},
                             },
                         }
@@ -194,12 +294,21 @@ def make_app(cfg=None, provider=None):
         },
     )
     async def create(request: Request):
-        if not cfg.local_inference and not cfg.llm_api_key.get_secret_value():
-            raise Problem("Set LLM_API_KEY in the local .env file and restart the backend.", 503)
         jobs = app.state.jobs
         store = app.state.store
+        selected = await store.prefs()
+        chosen = selected["provider"]
+        if chosen not in PROFILES or not cfg.configured(chosen):
+            raise Problem(
+                f"Set {chosen.upper()}_API_KEY or LLM_API_KEY in the local .env file and "
+                "restart the backend.",
+                503,
+            )
+        target = cfg.resolve(chosen, validate_model(selected["model"]))
         if jobs.uploads + jobs.queue.qsize() >= jobs.queue.maxsize:
-            raise Problem("Local processing queue is full. Try again after an analysis finishes.", 429)
+            raise Problem(
+                "Local processing queue is full. Try again after an analysis finishes.", 429
+            )
         jobs.uploads += 1
         sid = uid("SESSION")
         directory = jobs.base / sid
@@ -243,7 +352,11 @@ def make_app(cfg=None, provider=None):
                     src["size"] = path.write_bytes(context.encode("utf8"))
                     total += src["size"]
                 for file, kind in zip(files, kinds, strict=True):
-                    if not isinstance(file, UploadFile) or not isinstance(kind, str) or kind not in FORMATS:
+                    if (
+                        not isinstance(file, UploadFile)
+                        or not isinstance(kind, str)
+                        or kind not in FORMATS
+                    ):
                         raise Problem("Unknown file source type.", 422)
                     name = file.filename or ""
                     if (
@@ -280,8 +393,13 @@ def make_app(cfg=None, provider=None):
                 summary="",
                 count=0,
                 source_count=len(sources),
-                configuration=await store.prefs(),
-                provider=cfg.llm_provider,
+                configuration={
+                    **target.snapshot(),
+                    "beam_size": selected["beam_size"],
+                    "vad_filter": selected["vad_filter"],
+                },
+                provider=target.provider,
+                model=target.model,
             )
             await store.db.analysis_sessions.insert_one(session.copy())
             try:
@@ -297,20 +415,61 @@ def make_app(cfg=None, provider=None):
             if not keep:
                 shutil.rmtree(directory, ignore_errors=True)
 
+    async def coverage(ids):
+        """Evaluation coverage counted from the records that exist now.
+
+        Stored totals describe the original analysis, so rewrites, reevaluations and deletions
+        would otherwise leave stale counts on screen.
+        """
+        cursor = await app.state.store.db.requirements.aggregate(
+            [
+                {"$match": {"session_id": {"$in": list(ids)}}},
+                {
+                    "$group": {
+                        "_id": "$session_id",
+                        "total": {"$sum": 1},
+                        "scored": {
+                            "$sum": {
+                                "$cond": [
+                                    {"$gt": ["$evaluation.alignment_score", None]},
+                                    1,
+                                    0,
+                                ]
+                            }
+                        },
+                    }
+                },
+            ]
+        )
+        return {row["_id"]: row for row in await cursor.to_list()}
+
+    def counted(item, found):
+        row = found.get(item["session_id"]) or {}
+        scored = row.get("scored", 0)
+        return {
+            **item,
+            "evaluated_count": scored,
+            "unevaluated_count": max(row.get("total", 0) - scored, 0),
+        }
+
     @app.get("/api/analyses")
     async def history(
         project_id: str | None = None, feature_id: str | None = None, release_id: str | None = None
     ):
         scope = {
             k: v
-            for k, v in dict(project_id=project_id, feature_id=feature_id, release_id=release_id).items()
+            for k, v in dict(
+                project_id=project_id, feature_id=feature_id, release_id=release_id
+            ).items()
             if v
         }
-        return (
+        items = (
             await app.state.store.db.analysis_sessions.find(scope, {"_id": 0})
             .sort("created_at", -1)
             .to_list()
         )
+        found = await coverage([item["session_id"] for item in items])
+        return [counted(item, found) for item in items]
 
     @app.get("/api/analyses/{sid}")
     async def session(sid: str):
@@ -323,7 +482,7 @@ def make_app(cfg=None, provider=None):
             .sort("position", 1)
             .to_list()
         )
-        return item
+        return counted(item, await coverage([sid]))
 
     @app.get("/api/requirements")
     async def requirements(
@@ -343,7 +502,9 @@ def make_app(cfg=None, provider=None):
             ).items()
             if v
         }
-        completed = await app.state.store.db.analysis_sessions.distinct("session_id", {"status": "completed"})
+        completed = await app.state.store.db.analysis_sessions.distinct(
+            "session_id", {"status": "completed"}
+        )
         query["session_id"] = {"$in": completed}
         if session_id:
             item = await app.state.store.db.analysis_sessions.find_one(
@@ -423,11 +584,12 @@ def make_app(cfg=None, provider=None):
             or item["sequence"] != body.sequence
         ):
             raise Problem("Requirement changed. Refresh and try again.", 409)
-        prefs = await app.state.store.prefs()
-        usage = Usage(cfg.llm_provider, item["session_id"])
+        name, model, _prefs = await selection()
+        target = cfg.resolve(name, validate_model(model))
+        usage = Usage(target.provider, item["session_id"])
         try:
             return await provider.template(
-                prefs["model"],
+                target,
                 "rewrite",
                 {
                     "original": {k: item[k] for k in Content.model_fields},
@@ -459,25 +621,24 @@ def make_app(cfg=None, provider=None):
             or item["sequence"] != body.sequence
         ):
             raise Problem("Requirement changed. Refresh and try again.", 409)
-        prefs = await store.prefs()
-        usage = Usage(cfg.llm_provider, item["session_id"])
+        name, model, _prefs = await selection()
+        target = cfg.resolve(name, validate_model(model))
+        usage = Usage(target.provider, item["session_id"])
         content = {k: item[k] for k in Content.model_fields}
         content["version"] = item["version"]
         ids = [s["segment_id"] for s in item["sources"] if s.get("segment_id")]
         segments = {
             row["segment_id"]: row
-            async for row in store.db.source_segments.find(
-                {"segment_id": {"$in": ids}}, {"_id": 0}
-            )
+            async for row in store.db.source_segments.find({"segment_id": {"$in": ids}}, {"_id": 0})
         }
         try:
             evaluation = (
                 await assess(
                     provider,
-                    prefs["model"],
+                    target,
                     [(content, item["sources"])],
                     segments,
-                    cfg.chunk_characters,
+                    target.chunk_characters,
                     usage=usage,
                 )
             )[0]

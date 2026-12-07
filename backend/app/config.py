@@ -6,6 +6,19 @@ from urllib.parse import urlparse
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .models import Problem
+from .providers import (
+    LOOPBACK,
+    NAMES,
+    PROFILES,
+    Target,
+    canonical,
+    loopback,
+    normalize,
+    restore,
+    validate_endpoint,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / ".studio"
 
@@ -16,7 +29,11 @@ class Settings(BaseSettings):
     )
     mongodb_uri: SecretStr = SecretStr("mongodb://127.0.0.1:27017")
     mongodb_database: str = Field("requirements_agent", pattern=r"^[a-zA-Z0-9_-]{1,63}$")
-    llm_provider: Literal["gemini", "lmstudio", "openai", "openrouter", "custom"] = "gemini"
+    # Legacy single-provider configuration. It still selects the active provider and supplies
+    # that one provider's endpoint, credential and model.
+    llm_provider: Literal[
+        "groq", "gemini", "openai", "openrouter", "lmstudio", "ollama", "custom"
+    ] = "gemini"
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_model: str = Field("gemini-3.5-flash", min_length=1)
     llm_api_key: SecretStr = SecretStr("")
@@ -25,6 +42,40 @@ class Settings(BaseSettings):
     llm_token_budget: int = Field(8192, ge=256, le=65536)
     llm_retries: int = Field(2, ge=0, le=3)
     llm_output_mode: Literal["json_object", "json_schema", "prompt"] = "json_object"
+    # Per-provider configuration. An empty value means "not configured here".
+    groq_api_key: SecretStr = SecretStr("")
+    groq_model: str = ""
+    groq_base_url: str = ""
+    groq_output_mode: str = ""
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = ""
+    gemini_base_url: str = ""
+    gemini_output_mode: str = ""
+    openai_api_key: SecretStr = SecretStr("")
+    openai_model: str = ""
+    openai_base_url: str = ""
+    openai_output_mode: str = ""
+    openrouter_api_key: SecretStr = SecretStr("")
+    openrouter_model: str = ""
+    openrouter_base_url: str = ""
+    openrouter_output_mode: str = ""
+    lmstudio_api_key: SecretStr = SecretStr("")
+    lmstudio_model: str = ""
+    lmstudio_base_url: str = ""
+    lmstudio_output_mode: str = ""
+    ollama_api_key: SecretStr = SecretStr("")
+    ollama_model: str = ""
+    ollama_base_url: str = ""
+    ollama_output_mode: str = ""
+    # Reliability budgets. Retries and total retry time stay bounded.
+    llm_transient_retries: int = Field(2, ge=0, le=5)
+    llm_retry_base_seconds: float = Field(0.5, gt=0, le=10)
+    llm_retry_max_seconds: float = Field(8, gt=0, le=60)
+    llm_retry_budget_seconds: float = Field(90, gt=0, le=600)
+    llm_split_depth: int = Field(2, ge=0, le=4)
+    discovery_timeout_seconds: float = Field(8, gt=0, le=60)
+    evaluation_timeout_seconds: int = Field(900, ge=30, le=7200)
+    persistence_reserve_seconds: int = Field(60, ge=5, le=600)
     chunk_characters: int = Field(10000, ge=2000, le=60000)
     whisper_model: str = "small"
     whisper_device: str = "cpu"
@@ -43,27 +94,130 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     @property
+    def legacy_provider(self):
+        """Which named provider the LLM_* variables configure.
+
+        A custom entry pointing at a canonical endpoint (the existing Groq setup) is recognized
+        as that provider, so its key and model carry over without being regenerated.
+        """
+        if self.llm_provider != "custom":
+            return self.llm_provider
+        return canonical(self.llm_base_url) or "custom"
+
+    @property
+    def _legacy_names(self):
+        return {self.llm_provider, self.legacy_provider}
+
+    def _own(self, name, field):
+        return (getattr(self, f"{name}_{field}", "") or "").strip()
+
+    def provider_base_url(self, name):
+        own = self._own(name, "base_url")
+        if own:
+            return own
+        if name in self._legacy_names and self.llm_base_url:
+            return self.llm_base_url.strip()
+        return PROFILES[name].base_url
+
+    def provider_key(self, name):
+        """A provider's own credential, or the legacy key only for the provider it configures."""
+        own = getattr(self, f"{name}_api_key", None)
+        if own is not None and own.get_secret_value():
+            return own.get_secret_value()
+        if name in self._legacy_names:
+            return self.llm_api_key.get_secret_value()
+        return ""
+
+    def provider_model(self, name):
+        own = self._own(name, "model")
+        if own:
+            return own
+        if name in self._legacy_names:
+            return self.llm_model.strip()
+        return ""
+
+    def provider_output_mode(self, name):
+        own = self._own(name, "output_mode")
+        return own if own else self.llm_output_mode
+
+    def provider_local(self, name):
+        return loopback(self.provider_base_url(name))
+
+    def configured(self, name):
+        """Local servers need no credential; remote providers must have their own key."""
+        return bool(self.provider_base_url(name)) and (
+            self.provider_local(name) or bool(self.provider_key(name))
+        )
+
+    @property
     def local_inference(self):
-        return urlparse(self.llm_base_url).hostname in {"localhost", "127.0.0.1", "::1"}
+        return self.provider_local(self.legacy_provider)
 
     @property
     def origins(self):
         return [s.strip() for s in self.cors_origins.split(",")]
 
+    def resolve(self, name=None, model=None):
+        name = name or self.legacy_provider
+        if name not in PROFILES:
+            raise Problem("Unsupported provider.", 422)
+        base_url = self.provider_base_url(name)
+        if not base_url:
+            raise Problem("This provider has no configured endpoint.", 422)
+        validate_endpoint(base_url)
+        return Target(
+            provider=name,
+            base_url=base_url,
+            model=(model or self.provider_model(name)).strip(),
+            output_mode=self.provider_output_mode(name),
+            local=loopback(base_url),
+            temperature=self.llm_temperature,
+            timeout_seconds=self.llm_timeout_seconds,
+            token_budget=self.llm_token_budget,
+            retries=self.llm_retries,
+            transient_retries=self.llm_transient_retries,
+            retry_base_seconds=self.llm_retry_base_seconds,
+            retry_max_seconds=self.llm_retry_max_seconds,
+            retry_budget_seconds=self.llm_retry_budget_seconds,
+            split_depth=self.llm_split_depth,
+            chunk_characters=self.chunk_characters,
+        )
+
+    def restore(self, snapshot):
+        """Rebuild a queued analysis's own provider configuration from its stored snapshot."""
+        name = (snapshot or {}).get("provider") or self.legacy_provider
+        if name not in PROFILES:
+            name = self.legacy_provider
+        return restore(snapshot, self.resolve(name))
+
+    def summaries(self):
+        """Non-secret provider descriptions for the settings interface."""
+        rows = []
+        for name, profile in PROFILES.items():
+            base_url = self.provider_base_url(name)
+            rows.append(
+                {
+                    "provider": name,
+                    "label": profile.label,
+                    "base_url": base_url,
+                    "local": self.provider_local(name),
+                    "configured": self.configured(name),
+                    "model": self.provider_model(name),
+                    "output_mode": self.provider_output_mode(name),
+                    "discovery": profile.discovery or bool(base_url),
+                }
+            )
+        return rows
+
     @model_validator(mode="after")
     def endpoints(self):
-        endpoint = urlparse(self.llm_base_url)
-        if (
-            not endpoint.hostname
-            or endpoint.username
-            or endpoint.password
-            or endpoint.query
-            or endpoint.fragment
-        ):
-            raise ValueError("Set a valid provider base URL without credentials.")
-        if endpoint.scheme != "https" and not (endpoint.scheme == "http" and self.local_inference):
-            raise ValueError("A remote provider requires HTTPS.")
-        if any(urlparse(s).hostname not in {"localhost", "127.0.0.1", "::1"} for s in self.origins):
+        for name in NAMES:
+            url = self.provider_base_url(name)
+            if url:
+                validate_endpoint(url, f"{PROFILES[name].label} base URL")
+        if normalize(self.llm_base_url):
+            validate_endpoint(self.llm_base_url)
+        if any(urlparse(s).hostname not in LOOPBACK for s in self.origins):
             raise ValueError("CORS origins must use loopback addresses.")
         return self
 

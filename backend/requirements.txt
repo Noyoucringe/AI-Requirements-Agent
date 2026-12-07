@@ -14,3 +14,4 @@ av==18.0.0
 pytest>=8,<10
 httpx>=0.28,<1
 ruff>=0.12,<1
+truststore>=0.10,<1
