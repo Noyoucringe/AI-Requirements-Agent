@@ -163,6 +163,15 @@ export function Settings({
               />
             )}
           </label>
+          {summary?.local && draft.configured && models && (
+            <p className="muted" role="note">
+              {models.reachable
+                ? models.models.length
+                  ? `Local server reachable · ${models.models.length} model(s) available`
+                  : "Local server reachable · no model loaded"
+                : "Local server not reachable at its configured address"}
+            </p>
+          )}
           {models && models.source === "manual" && (
             <p className="muted">
               {models.detail || "Enter a model identifier for this provider."}
