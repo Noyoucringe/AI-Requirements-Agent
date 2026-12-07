@@ -25,6 +25,7 @@ import {
   type Prefs,
   type Session,
 } from "./api";
+import { ContextPicker, emptyContext } from "./Projects";
 import { Voice } from "./Voice";
 
 const kinds: Kind[] = ["Text", "Voice", "Audio", "Word", "Excel", "Video"];
@@ -63,6 +64,8 @@ export function Generate({
   onReview: (id: string) => void;
   onRecordingChange?: (active: boolean) => void;
 }) {
+  const [association,setAssociation]=useState(emptyContext);
+  const validContext=Object.values(association).every(Boolean);
   const [kind, setKind] = useState<Kind>("Word");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [context, setContext] = useState("");
@@ -135,7 +138,9 @@ export function Generate({
     setError("");
     setSending(true);
     setSession(null);
+    if(!validContext){setError("Select a project, feature and release.");setSending(false);return;}
     const form = new FormData();
+    Object.entries(association).forEach(([key,value])=>form.append(key,value));
     form.append("context", context);
     entries.forEach((e) => {
       form.append("files", e.file);
@@ -161,6 +166,7 @@ export function Generate({
           </p>
         </div>
       </div>
+      <ContextPicker value={association} onChange={setAssociation} create disabled={busy||recording}/>
       <div className="workspace">
         <section className="panel source-panel">
           <div className="panel-title">
@@ -369,7 +375,7 @@ export function Generate({
             </div>
             <button
               className="primary full"
-              disabled={!count || busy || recording}
+              disabled={!count || busy || recording || !validContext}
               onClick={generate}
             >
               {busy ? <LoaderCircle /> : <Sparkles />}

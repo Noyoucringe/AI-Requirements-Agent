@@ -20,6 +20,9 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const project=(await (await context.request.post(url+"/api/catalog/projects",{data:{name:"Browser project"}})).json()).project_id;
+  const feature=(await (await context.request.post(url+"/api/catalog/features",{data:{name:"Lending",project_id:project}})).json()).feature_id;
+  const release=(await (await context.request.post(url+"/api/catalog/releases",{data:{name:"v1",project_id:project}})).json()).release_id;
   await page.goto(url);
   await page.getByRole("heading", { name: "Generate requirements" }).waitFor();
   await page.getByRole("button", { name: "Switch to light theme" }).click();
@@ -29,6 +32,9 @@ try {
   await page.getByRole("button", { name: "Save and test connection" }).click();
   await page.getByText("Provider connection verified.").waitFor();
   await page.getByRole("button", { name: "Close settings" }).click();
+  await page.getByLabel("Select Project").selectOption(project);
+  await page.getByLabel("Select Feature").selectOption(feature);
+  await page.getByLabel("Select Release").selectOption(release);
   for (const [type, file] of [
     ["Word", "library.docx"],
     ["Excel", "library.xlsx"],

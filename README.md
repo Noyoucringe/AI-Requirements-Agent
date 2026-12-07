@@ -30,7 +30,7 @@ Open the [local workspace](http://127.0.0.1:5173) or [API documentation](http://
 
 ## Generate and review
 
-1. Select Text, Voice, Audio, Word, Excel or Video. Add any combination to one queue. Voice uses the browser microphone permission, shows elapsed time, and provides playback and removal. Add optional text context alongside files.
+1. Select a project, feature and release, then select Text, Voice, Audio, Word, Excel or Video. Add any combination to one queue. Voice uses the browser microphone permission, shows elapsed time, and provides playback and removal. Add optional text context alongside files.
 2. Select **Generate Requirements**. The queue reports actual parser and analysis stages. Open the completed session in Review. The session selector also retrieves earlier sessions after a restart.
 3. Inspect the summary and each record's description, acceptance criteria, evidence, source location and clarification flags. Criteria distinguish explicit statements from suggestions.
 4. Approve or reject a requirement, or choose **Rewrite**. Edit manually or request an AI proposal. Compare the original and proposed content, then confirm to create a pending revision. Approved requirements provides search, category filtering, approval times, the originating session and history.
@@ -116,3 +116,16 @@ Video processing covers speech. DOCX image OCR, legacy DOC, encrypted Office fil
 Analysis titles are generated during extraction and consolidated with the summary for multi-chunk input. Visible IDs use the existing global requirement_id (REQ-000001, REQ-000002, and onward across sessions). session_number remains internal. Review actions and revision history use the globally unique internal record ID. Startup backfills older sessions from local requirement or source names and numbers existing records in creation order.
 
 Approved requirements are frozen. Manual revisions, AI rewrite proposals and status transitions away from approved are rejected. Pending and rejected records remain editable and eligible for approval. Explicit confirmed deletion and history access remain available.
+
+
+## Project, feature and release management
+
+The Projects page creates and edits project metadata and its features and releases. Names use Unicode normalization, whitespace normalization and case-insensitive uniqueness. Features and releases are reusable within their parent project. Project statistics query MongoDB for total, pending, approved and rejected requirements and feature and release counts.
+
+Generation requires valid project_id, feature_id and release_id fields. The API checks ownership before accepting an analysis. Every generated requirement inherits these references from its session. The model only generates requirement content and session titles. Review supports combined analyses and project, feature, release, session, category and status filters. Approved records retain the same context and their frozen lifecycle.
+
+The REST API exposes GET and POST /api/catalog/projects, /api/catalog/features and /api/catalog/releases. GET and PUT on /api/catalog/{kind}/{identifier} retrieve and edit metadata. Child collection lists accept project_id. Analysis and requirement lists accept project_id, feature_id and release_id. GET /api/catalog/migration reports unresolved historical mappings. Metadata editing preserves identifiers and parent associations.
+
+Startup creates the projects, features and releases collections and their unique indexes. Historical sessions without context map to Legacy Requirements / Imported Analyses / Unassigned. Their requirements inherit the same references. Migration is idempotent and preserves IDs, counters, evidence, history and review status. Partial context and orphaned requirements remain available in MongoDB and are reported for repair. Session and requirement deletion leaves shared context records intact.
+
+Restart the backend after upgrading to enable the catalog APIs. Existing local server configuration continues to select the inference provider.

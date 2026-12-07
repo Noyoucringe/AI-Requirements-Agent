@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api, errorMessage, json, type Page, type Prefs } from "./api";
+import { Projects } from "./Projects";
 import { Generate } from "./Generate";
 import { Review } from "./Review";
 import "./styles.css";
@@ -165,6 +166,7 @@ function App() {
       .catch((e) => setWarn(errorMessage(e)));
   }, []);
   const tabs = {
+    Projects: Layers,
     Generate: Layers,
     Review: ClipboardList,
     Approved: CheckCheck,
@@ -234,7 +236,8 @@ function App() {
             }}
           />
         </div>
-        {page !== "Generate" && (
+        {page === "Projects" && <Projects/>}
+        {(page === "Review" || page === "Approved") && (
           <Review
             key={page}
             approved={page === "Approved"}

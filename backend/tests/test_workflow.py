@@ -6,7 +6,7 @@ from pymongo import MongoClient
 
 from backend.app.main import make_app
 
-from .support import BASE, sample_files
+from .support import BASE, context_for, sample_files
 
 
 def wait(client, sid):
@@ -32,7 +32,11 @@ def test_mixed_review_restart(cfg, tmp_path):
         response = c.post(
             "/api/analyses",
             files=files,
-            data={"kinds": ["word", "excel"], "context": "Members must renew library books."},
+            data={
+                **context_for(c),
+                "kinds": ["word", "excel"],
+                "context": "Members must renew library books.",
+            },
         )
         assert response.status_code == 202, response.text
         sid = response.json()["session_id"]
@@ -42,9 +46,9 @@ def test_mixed_review_restart(cfg, tmp_path):
         row = c.get("/api/requirements", params={"session_id": sid}).json()[0]
         assert {s["source_type"] for s in row["sources"]} == {"text", "word", "excel"}
         assert info["session_title"] == row["session_title"] == "Library Management System"
-        other_sid = c.post("/api/analyses", data={"context": "Renew library books online."}).json()[
-            "session_id"
-        ]
+        other_sid = c.post(
+            "/api/analyses", data={**context_for(c), "context": "Renew library books online."}
+        ).json()["session_id"]
         assert wait(c, other_sid)["status"] == "completed"
         other = c.get("/api/requirements", params={"session_id": other_sid}).json()[0]
         assert (
@@ -104,25 +108,33 @@ def test_mixed_review_restart(cfg, tmp_path):
 
 def test_upload_and_recovery(cfg):
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
-        assert c.post("/api/analyses", data={"context": " "}).status_code == 422
+        assert c.post("/api/analyses", data={**context_for(c), "context": " "}).status_code == 422
         assert (
             c.post(
-                "/api/analyses", files={"files": ("../escape.docx", b"hi")}, data={"kinds": "word"}
+                "/api/analyses",
+                files={"files": ("../escape.docx", b"hi")},
+                data={**context_for(c), "kinds": "word"},
             ).status_code
             == 422
         )
         assert (
-            c.post("/api/analyses", files={"files": ("a.exe", b"hi")}, data={"kinds": "video"}).status_code
+            c.post(
+                "/api/analyses", files={"files": ("a.exe", b"hi")}, data={**context_for(c), "kinds": "video"}
+            ).status_code
             == 415
         )
         assert (
             c.post(
-                "/api/analyses", data={"context": "hello"}, headers={"Origin": "https://external.example"}
+                "/api/analyses",
+                data={**context_for(c), "context": "hello"},
+                headers={"Origin": "https://external.example"},
             ).status_code
             == 403
         )
         sid = c.post(
-            "/api/analyses", files={"files": ("bad.docx", b"invalid")}, data={"kinds": "word"}
+            "/api/analyses",
+            files={"files": ("bad.docx", b"invalid")},
+            data={**context_for(c), "kinds": "word"},
         ).json()["session_id"]
         assert wait(c, sid)["status"] == "failed"
         assert not c.get("/api/requirements", params={"session_id": sid}).json()
@@ -140,9 +152,17 @@ def test_upload_limits(cfg):
     )
     with TestClient(make_app(small), base_url="http://localhost") as c:
         file = ("files", ("loans.csv", b"a" * (1024**2 + 1)))
-        assert c.post("/api/analyses", files=[file], data={"kinds": "excel"}).status_code == 413
+        assert (
+            c.post("/api/analyses", files=[file], data={**context_for(c), "kinds": "excel"}).status_code
+            == 413
+        )
         entries = [("files", (f"file{i}.csv", b"a")) for i in range(3)]
-        assert c.post("/api/analyses", files=entries, data={"kinds": ["excel"] * 3}).status_code == 400
+        assert (
+            c.post(
+                "/api/analyses", files=entries, data={**context_for(c), "kinds": ["excel"] * 3}
+            ).status_code
+            == 400
+        )
         assert c.get("/api/analyses").json() == []
 
 
@@ -156,7 +176,7 @@ def test_private_key_required_before_staging(cfg):
     with TestClient(make_app(cloud), base_url="http://localhost") as c:
         for response in [
             c.post("/api/settings/test"),
-            c.post("/api/analyses", data={"context": "Synthetic input."}),
+            c.post("/api/analyses", data={**context_for(c), "context": "Synthetic input."}),
         ]:
             assert response.status_code == 503 and "LLM_API_KEY" in response.json()["detail"]
         assert not c.get("/api/settings").json()["configured"]
@@ -187,9 +207,9 @@ def test_deletion_cleanup_and_isolation(cfg):
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
         ids = []
         for _ in range(2):
-            sid = c.post("/api/analyses", data={"context": "Renew library books online."}).json()[
-                "session_id"
-            ]
+            sid = c.post(
+                "/api/analyses", data={**context_for(c), "context": "Renew library books online."}
+            ).json()["session_id"]
             assert wait(c, sid)["status"] == "completed"
             ids.append(sid)
         rows = [c.get("/api/requirements", params={"session_id": sid}).json()[0] for sid in ids]
@@ -214,9 +234,9 @@ def test_rejected_approval_and_deleted_id_not_reused(cfg):
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
 
         def create():
-            sid = c.post("/api/analyses", data={"context": "Renew library books online."}).json()[
-                "session_id"
-            ]
+            sid = c.post(
+                "/api/analyses", data={**context_for(c), "context": "Renew library books online."}
+            ).json()["session_id"]
             assert wait(c, sid)["status"] == "completed"
             return c.get("/api/requirements", params={"session_id": sid}).json()[0]
 

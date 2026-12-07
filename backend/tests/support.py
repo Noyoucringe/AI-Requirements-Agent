@@ -108,3 +108,20 @@ def endpoint():
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def context_for(client):
+    projects = client.get("/api/catalog/projects").json()
+    if projects:
+        project = projects[0]["project_id"]
+    else:
+        project = client.post("/api/catalog/projects", json={"name": "Test Project"}).json()["project_id"]
+    context = {"project_id": project}
+    for kind, key in [("features", "feature_id"), ("releases", "release_id")]:
+        rows = client.get("/api/catalog/" + kind, params={"project_id": project}).json()
+        context[key] = (
+            rows[0]
+            if rows
+            else client.post("/api/catalog/" + kind, json={"name": kind, "project_id": project}).json()
+        )[key]
+    return context

@@ -1,3 +1,4 @@
+import {ContextPicker,ContextName,emptyContext,useCatalog} from "./Projects";
 import { useEffect, useState } from "react";
 import {
   BookOpen,
@@ -67,6 +68,7 @@ function Body({ value }: { value: Content }) {
   );
 }
 function Detail({ item, refresh }: { item: RecordItem; refresh: () => void }) {
+  const {catalog}=useCatalog();
   const [draft, setDraft] = useState<Content | null>(null);
   const [instructions, setInstructions] = useState("");
   const [history, setHistory] = useState<EventItem[] | null>(null);
@@ -105,6 +107,7 @@ function Detail({ item, refresh }: { item: RecordItem; refresh: () => void }) {
       </div>
       <h2>{item.title}</h2>
       <span className="tag">{item.category}</span>
+      <ContextName value={item} catalog={catalog}/>
       <Body value={item} />
       <h4>Source evidence</h4>
       {item.sources.length === 0 && <p>No verified quotations.</p>}
@@ -373,6 +376,8 @@ export function Review({
   sid: string;
   setSid: (v: string) => void;
 }) {
+  const [context,setContext]=useState(emptyContext);
+  const scope=new URLSearchParams(Object.entries(context).filter(([,v])=>v)).toString();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [session, setSession] = useState<Session | null>(null);
   const [rows, setRows] = useState<RecordItem[]>([]);
@@ -401,17 +406,17 @@ export function Review({
       setError("");
       try {
         if (approved) {
-          const all = await api<RecordItem[]>("/requirements?approved=true");
+          const all = await api<RecordItem[]>("/requirements?approved=true&"+scope);
           if (live) setRows(all);
           return;
         }
-        const all = await api<Session[]>("/analyses");
+        const all = await api<Session[]>("/analyses?"+scope);
         if (!live) return;
         setSessions(all);
         if(!all.length){setSession(null);setRows([]);setSid("");return;}
-        if (!sid && all[0]) {
-          setSid(all[0].session_id);
-          return;
+        if(!sid){
+          const r=await api<RecordItem[]>("/requirements?"+scope);
+          if(live){setSession(null);setRows(r);}
         }
         if (sid) {
           const [s, r] = await Promise.all([
@@ -439,7 +444,7 @@ export function Review({
     return () => {
       live = false;
     };
-  }, [approved, sid, setSid, tick]);
+  }, [approved, sid, setSid, tick, scope]);
   const filtered = rows.filter(
     (r) =>
       (!cat || r.category === cat) &&
@@ -470,6 +475,7 @@ export function Review({
           <RefreshCw />
         </button>
       </div>
+      <ContextPicker value={context} onChange={v=>{setContext(v);setSid("");setSelected("");}}/>
       {!approved && sessions.length > 0 && (
         <div className="session-controls"><label className="analysis-picker">
           Analysis session
@@ -480,6 +486,7 @@ export function Review({
               setSelected("");
             }}
           >
+            <option value="">All analyses</option>
             {sessions.map((s) => (
               <option key={s.session_id} value={s.session_id}>
                 {s.session_title || "Untitled analysis"} · {s.source_count} {s.source_count === 1 ? "source" : "sources"} · {s.status[0].toUpperCase() + s.status.slice(1)} · {new Date(s.created_at).toLocaleDateString("en-US",{month:"short", day:"numeric",year:"numeric"})}
@@ -572,7 +579,7 @@ export function Review({
                 onClick={() => setSelected(r.requirement_id)}
               >
                 <small>
-                  {visibleNumber(r)} · {r.status}{approved && " · " + (r.session_title || "Untitled analysis")}
+                  {visibleNumber(r)} · {r.status}{(approved || !sid) && " · " + (r.session_title || "Untitled analysis")}
                 </small>
                 <strong>{r.title}</strong>
                 <span>{r.category}</span>

@@ -7,7 +7,7 @@ export const categories = [
   "Data",
 ];
 export type Kind = "Text" | "Voice" | "Audio" | "Word" | "Excel" | "Video";
-export type Page = "Generate" | "Review" | "Approved";
+export type Page = "Generate" | "Review" | "Approved" | "Projects";
 export type Prefs = {
   model: string;
   provider: string;
@@ -31,6 +31,7 @@ export type Source = {
 };
 export type Session = {
   session_id: string;
+  project_id?:string; feature_id?:string; release_id?:string;
   session_title?: string;
   created_at: string;
   status: string;
@@ -57,6 +58,7 @@ export type RecordItem = Content & {
   sequence: number;
   requirement_id: string;
   session_id: string;
+  project_id?:string; feature_id?:string; release_id?:string;
   session_title?: string;
   status: "approved" | "pending" | "rejected";
   version: number;

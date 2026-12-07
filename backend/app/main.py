@@ -16,6 +16,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .ai import Provider
+from .catalog import CONTEXT, migrate, router, validate
 from .config import STATE, settings
 from .db import Store, now, uid
 from .jobs import Jobs
@@ -79,6 +80,7 @@ def make_app(cfg=None, provider=None):
         app.state.jobs = jobs
         try:
             await store.setup()
+            app.state.migration = await migrate(store.db)
             await store.recover_deletions()
             await store.reconcile()
             await jobs.start()
@@ -89,6 +91,7 @@ def make_app(cfg=None, provider=None):
             lock.release()
 
     app = FastAPI(title="Requirements Studio", version="1.0", lifespan=lifespan)
+    app.include_router(router)
     app.add_middleware(LocalRequests, cfg=cfg)
     app.add_middleware(
         CORSMiddleware,
@@ -167,6 +170,9 @@ def make_app(cfg=None, provider=None):
                         "schema": {
                             "type": "object",
                             "properties": {
+                                "project_id": {"type": "string"},
+                                "feature_id": {"type": "string"},
+                                "release_id": {"type": "string"},
                                 "context": {"type": "string"},
                                 "files": {"type": "array", "items": {"type": "string", "format": "binary"}},
                                 "kinds": {"type": "array", "items": {"type": "string"}},
@@ -192,9 +198,10 @@ def make_app(cfg=None, provider=None):
             directory.mkdir()
             async with request.form(
                 max_files=cfg.max_files_per_analysis,
-                max_fields=cfg.max_files_per_analysis + 2,
+                max_fields=cfg.max_files_per_analysis + 5,
                 max_part_size=512 * 1024,
             ) as form:
+                association = await validate(store.db, {key: form.get(key) for key in CONTEXT})
                 files = form.getlist("files")
                 kinds = form.getlist("kinds")
                 context = form.get("context", "")
@@ -254,6 +261,7 @@ def make_app(cfg=None, provider=None):
                         raise Problem("Empty file received.", 422)
             t = now()
             session = dict(
+                **association,
                 session_id=sid,
                 created_at=t,
                 updated_at=t,
@@ -280,9 +288,18 @@ def make_app(cfg=None, provider=None):
                 shutil.rmtree(directory, ignore_errors=True)
 
     @app.get("/api/analyses")
-    async def history():
+    async def history(
+        project_id: str | None = None, feature_id: str | None = None, release_id: str | None = None
+    ):
+        scope = {
+            k: v
+            for k, v in dict(project_id=project_id, feature_id=feature_id, release_id=release_id).items()
+            if v
+        }
         return (
-            await app.state.store.db.analysis_sessions.find({}, {"_id": 0}).sort("created_at", -1).to_list()
+            await app.state.store.db.analysis_sessions.find(scope, {"_id": 0})
+            .sort("created_at", -1)
+            .to_list()
         )
 
     @app.get("/api/analyses/{sid}")
@@ -302,12 +319,22 @@ def make_app(cfg=None, provider=None):
     async def requirements(
         session_id: str | None = None,
         approved: bool = False,
+        project_id: str | None = None,
+        feature_id: str | None = None,
+        release_id: str | None = None,
+        status: str | None = None,
         category: str | None = None,
         q: Annotated[str, Query(max_length=240)] = "",
     ):
-        if not approved and not session_id:
-            raise Problem("Select an analysis session.", 422)
-        query = {}
+        query = {
+            k: v
+            for k, v in dict(
+                project_id=project_id, feature_id=feature_id, release_id=release_id, status=status
+            ).items()
+            if v
+        }
+        completed = await app.state.store.db.analysis_sessions.distinct("session_id", {"status": "completed"})
+        query["session_id"] = {"$in": completed}
         if session_id:
             item = await app.state.store.db.analysis_sessions.find_one(
                 {"session_id": session_id, "status": "completed"}

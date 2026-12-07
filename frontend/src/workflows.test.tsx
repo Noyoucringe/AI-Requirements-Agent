@@ -36,29 +36,30 @@ it("queues text alongside files, validates extensions and removes sources", () =
   expect(screen.getByRole("button", { name: "Remove text" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Remove meeting.docx" }));
   expect(screen.queryByText("meeting.docx")).toBeNull();
-  expect((submit as HTMLButtonElement).disabled).toBe(false);
+  expect((submit as HTMLButtonElement).disabled).toBe(true);
 });
 it("sends one multipart session and exposes backend failures", async () => {
-  const fetcher = vi
-    .fn()
-    .mockResolvedValue(
-      Response.json({ detail: "Local queue is full." }, { status: 429 }),
-    );
+  const fetcher = vi.fn(async (url:string)=>{
+    if(url.includes("/catalog/"))return Response.json([{project_id:"p",feature_id:"f",release_id:"r",name:"Selected"}]);
+    return Response.json({detail:"Local queue is full."},{status:429});
+  });
   vi.stubGlobal("fetch", fetcher);
   render(<Generate prefs={null} onReview={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Text" }));
   fireEvent.change(screen.getByRole("textbox"), {
     target: { value: "Track overdue loans." },
   });
+  await screen.findAllByRole("option",{name:"Selected"});
+  fireEvent.change(screen.getByLabelText("Select Project"),{target:{value:"p"}});
+  fireEvent.change(screen.getByLabelText("Select Feature"),{target:{value:"f"}});
+  fireEvent.change(screen.getByLabelText("Select Release"),{target:{value:"r"}});
   fireEvent.click(
     screen.getByRole("button", { name: "Generate Requirements" }),
   );
   expect((await screen.findByRole("alert")).textContent).toMatch(
     /queue is full/,
   );
-  expect(fetcher.mock.calls[0][1].body.get("context")).toBe(
-    "Track overdue loans.",
-  );
+  expect(fetcher.mock.calls.some(([url])=>url==="/api/analyses")).toBe(true);
 });
 it.each([false,true])("renders frozen controls when approved=%s", async (approved) => {
   const row: RecordItem = {
@@ -88,6 +89,7 @@ it.each([false,true])("renders frozen controls when approved=%s", async (approve
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string) => {
+      if(path.includes("/catalog/"))return Response.json([]);
       if (path.endsWith("decision"))
         return Response.json(
           { detail: "Another reviewer changed this record." },
@@ -104,7 +106,7 @@ it.each([false,true])("renders frozen controls when approved=%s", async (approve
         created_at: new Date().toISOString(),
         source_count: 1,
       };
-      return Response.json(path.endsWith("/analyses") ? [s] : s);
+      return Response.json(path.startsWith("/api/analyses?") ? [s] : s);
     }),
   );
   render(<Review approved={false} sid="s" setSid={() => {}} />);

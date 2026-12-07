@@ -87,9 +87,11 @@ class Store:
         count = await self.db.counters.find_one_and_update(
             {"_id": "requirements"}, {"$inc": {"value": 1}}, upsert=True, return_document=ReturnDocument.AFTER
         )
+        session_context = await self.db.analysis_sessions.find_one({"session_id": session})
         t = now()
         record = dict(
             content,
+            **{key: session_context[key] for key in ("project_id", "feature_id", "release_id")},
             requirement_id=f"REQ-{count['value']:06d}",
             session_id=session,
             session_number=number,
