@@ -41,6 +41,24 @@ MongoDB validators do not enforce references between collections. `backend/app/i
 
 Identifiers are immutable strings: `ORG-`, `PROJECT-`, `FEATURE-`, `RELEASE-`, `SESSION-`, `SOURCE-` followed by 32 hex digits. A segment is `<source_id>.<n>`. A requirement is `REQ-` followed by at least six digits, taken from an atomic counter. All timestamps are UTC BSON dates.
 
+## Project isolation
+
+Each project is a separate requirements workspace inside the one organization. The collections are shared, but every query is scoped by ownership fields. No collection is created per project.
+
+- **Every requirement and analysis endpoint takes a project.**
+  - Endpoints: `GET /api/requirements`, `GET /api/analyses`, `GET` and `DELETE /api/analyses/{id}`, and every `/api/requirements/{id}` route (detail, history, decision, proposal, revision, reevaluation, deletion).
+  - A missing `project_id` is rejected with 422; a project outside the organization returns 404.
+- **Filters must belong to the project.** A feature or release from another project returns 422. An analysis session from another project returns 404.
+- **Records outside the project can't be reached.** A requirement or analysis of another project returns 404 and is never read, changed or deleted.
+- **Evidence for reevaluation** is read only from source segments of the requirement's own analysis.
+- **Inherited context.** Generated requirements copy organization, project, feature and release from the server-validated analysis, never from the client. Extraction, consolidation and evaluation run within one analysis, so requirements are never combined across analyses or projects.
+- **Organization-wide totals** come only from `GET /api/catalog/projects`. It returns aggregated counts per project, never requirement content.
+- **Frontend.**
+  - The shell holds one active project. Review, Approved, Analysis History, AI-Assisted Setup and the requirement drawers all use it, and their project picker has no "All projects" choice.
+  - Without a project, these pages ask for one and send no requirement or analysis request.
+  - Switching projects remounts Review and History, which clears the selected analysis, requirement, filters and detail panels. A response for the previous project is discarded.
+  - A running analysis keeps polling its own project. Generate keeps unsent sources and an active recording.
+
 ## Collection dictionary
 
 Required fields are marked with an asterisk (\*) and are validated by MongoDB `$jsonSchema` at the `moderate` level: new documents and updates to valid documents are checked. Documents from older versions that do not satisfy the schema stay readable and are reported by the integrity check.
@@ -178,13 +196,13 @@ Version 1 indexes are replaced on startup: single-field `status` and `category` 
 | Features, releases | `/api/catalog/features`, `/api/catalog/releases` | features, releases |
 | AI-Assisted Setup | `POST /api/analyses` | analysis_sessions, sources (files on disk until processed) |
 | Processing stages and source queue | `GET /api/analyses/{id}` | analysis_sessions (status, stage), sources (status) |
-| Review list and detail | `GET /api/requirements`, `/api/requirements/{id}` | requirements of completed analyses |
-| Approved | `GET /api/requirements?approved=true` | requirements filtered by status |
+| Review list and detail | `GET /api/requirements?project_id=…`, `/api/requirements/{id}?project_id=…` | requirements of completed analyses in the project |
+| Approved | `GET /api/requirements?project_id=…&approved=true` | requirements of the project filtered by status |
 | Evidence | requirement `sources` | requirements → source_segments, sources |
 | Clarifications | requirement `clarification_notes` and evaluation questions | requirements |
 | Rewrite, decisions, reevaluation | `/proposal`, `/revision`, `/decision`, `/reevaluation` | requirements, requirement_revisions, llm_requests |
 | History drawer | `/api/requirements/{id}/history` | requirement_revisions (+ embedded fallback) |
-| Analysis History | `GET /api/analyses`, `/api/analyses/{id}` | analysis_sessions, sources, requirements (current coverage) |
+| Analysis History | `GET /api/analyses?project_id=…`, `/api/analyses/{id}?project_id=…` | analysis_sessions, sources, requirements (current coverage) of the project |
 | AI Settings | `/api/settings`, `/settings/providers`, `/settings/models`, `/settings/test` | preferences; endpoints and keys stay in server configuration |
 | Organization Structure, Users & Roles, Integrations, Governance, Security & Audit | none | Labelled previews; no collections |
 

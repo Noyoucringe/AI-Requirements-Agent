@@ -74,6 +74,13 @@ class LocalRequests:
         await self.app(scope, limited, send)
 
 
+Project = Annotated[str, Query(min_length=1, max_length=80)]
+
+
+def query_context(query):
+    return {k: query[k] for k in ("organization_id", "project_id", "feature_id", "release_id") if k in query}
+
+
 def make_app(cfg=None, provider=None):
     cfg = cfg or settings()
     provider = provider or Provider(cfg)
@@ -467,19 +474,38 @@ def make_app(cfg=None, provider=None):
             "unevaluated_count": max(row.get("total", 0) - scored, 0),
         }
 
+    async def scope(project_id, feature_id=None, release_id=None):
+        """Validate the project context of a request; every requirement and analysis query is
+        scoped to one project of the workspace organization."""
+        store = app.state.store
+        query = {"organization_id": store.org_id, "project_id": project_id}
+        if not await store.db.projects.find_one(query, {"_id": 1}):
+            raise Problem("Project was not found.", 404)
+        for kind, key, value in (("features", "feature_id", feature_id), ("releases", "release_id", release_id)):
+            if value:
+                if not await store.db[kind].find_one({key: value, "project_id": project_id}, {"_id": 1}):
+                    raise Problem("Feature and release must belong to the selected project.", 422)
+                query[key] = value
+        return query
+
+    async def owned_session(sid, project_id, required=True):
+        store = app.state.store
+        item = await store.db.analysis_sessions.find_one(
+            {"session_id": sid, "project_id": project_id, "organization_id": store.org_id}, {"_id": 0}
+        )
+        if not item and required:
+            raise Problem("Analysis was not found in this project.", 404)
+        return item
+
     @app.get("/api/analyses")
     async def history(
-        project_id: str | None = None, feature_id: str | None = None, release_id: str | None = None
+        project_id: Project,
+        feature_id: str | None = None,
+        release_id: str | None = None,
     ):
-        scope = {
-            k: v
-            for k, v in dict(
-                project_id=project_id, feature_id=feature_id, release_id=release_id
-            ).items()
-            if v
-        }
+        query = await scope(project_id, feature_id, release_id)
         items = (
-            await app.state.store.db.analysis_sessions.find(scope, {"_id": 0})
+            await app.state.store.db.analysis_sessions.find(query, {"_id": 0})
             .sort("created_at", -1)
             .to_list()
         )
@@ -487,11 +513,10 @@ def make_app(cfg=None, provider=None):
         return [counted(item, found) for item in items]
 
     @app.get("/api/analyses/{sid}")
-    async def session(sid: str):
+    async def session(sid: str, project_id: Project):
         db = app.state.store.db
-        item = await db.analysis_sessions.find_one({"session_id": sid}, {"_id": 0})
-        if not item:
-            raise Problem("Analysis was not found.", 404)
+        await scope(project_id)
+        item = await owned_session(sid, project_id)
         item["sources"] = (
             await db.sources.find({"session_id": sid}, {"_id": 0, "extension": 0})
             .sort("position", 1)
@@ -501,31 +526,25 @@ def make_app(cfg=None, provider=None):
 
     @app.get("/api/requirements")
     async def requirements(
+        project_id: Project,
         session_id: str | None = None,
         approved: bool = False,
-        project_id: str | None = None,
         feature_id: str | None = None,
         release_id: str | None = None,
         status: str | None = None,
         category: str | None = None,
         q: Annotated[str, Query(max_length=240)] = "",
     ):
-        query = {
-            k: v
-            for k, v in dict(
-                project_id=project_id, feature_id=feature_id, release_id=release_id, status=status
-            ).items()
-            if v
-        }
+        query = await scope(project_id, feature_id, release_id)
+        if status:
+            query["status"] = status
         completed = await app.state.store.db.analysis_sessions.distinct(
-            "session_id", {"status": "completed"}
+            "session_id", {**query_context(query), "status": "completed"}
         )
         query["session_id"] = {"$in": completed}
         if session_id:
-            item = await app.state.store.db.analysis_sessions.find_one(
-                {"session_id": session_id, "status": "completed"}
-            )
-            if not item:
+            item = await owned_session(session_id, project_id)
+            if item["status"] != "completed":
                 return []
             query["session_id"] = session_id
         if approved:
@@ -555,20 +574,29 @@ def make_app(cfg=None, provider=None):
         return await call_next(request)
 
     @app.delete("/api/analyses/{sid}")
-    async def delete_session(sid: str):
+    async def delete_session(sid: str, project_id: Project):
+        await scope(project_id)
+        db = app.state.store.db
+        # Idempotent within the project; an analysis of another project is never touched.
+        if await db.analysis_sessions.find_one({"session_id": sid}, {"_id": 1}):
+            await owned_session(sid, project_id)
         await app.state.store.delete_session(sid)
         return {"status": "deleted"}
 
     @app.delete("/api/requirements/{rid}")
-    async def delete_requirement(rid: str):
+    async def delete_requirement(rid: str, project_id: Project):
+        await scope(project_id)
         row = await app.state.store.db.requirements.find_one({"requirement_id": rid})
         if row:
-            await ready(rid)
+            await ready(rid, project_id)
         await app.state.store.delete_requirement(rid)
         return {"status": "deleted"}
 
-    async def ready(rid):
-        item = await app.state.store.get(rid)
+    async def ready(rid, project_id):
+        store = app.state.store
+        item = await store.get(rid)
+        if item.get("project_id") != project_id or item.get("organization_id") != store.org_id:
+            raise Problem("Requirement was not found in this project.", 404)
         if not await app.state.store.db.analysis_sessions.find_one(
             {"session_id": item["session_id"], "status": "completed"}, {"_id": 1}
         ):
@@ -576,25 +604,25 @@ def make_app(cfg=None, provider=None):
         return item
 
     @app.get("/api/requirements/{rid}")
-    async def record(rid: str):
-        return await ready(rid)
+    async def record(rid: str, project_id: Project):
+        return await ready(rid, project_id)
 
     @app.get("/api/requirements/{rid}/history")
-    async def revisions(rid: str):
-        await ready(rid)
+    async def revisions(rid: str, project_id: Project):
+        await ready(rid, project_id)
         return await app.state.store.history(rid)
 
     def actor(request):
         return getattr(request.state, "account", None)
 
     @app.post("/api/requirements/{rid}/decision")
-    async def decision(rid: str, body: Decision, request: Request):
-        await ready(rid)
+    async def decision(rid: str, project_id: Project, body: Decision, request: Request):
+        await ready(rid, project_id)
         return await app.state.store.change(rid, body, body.status, actor=actor(request))
 
     @app.post("/api/requirements/{rid}/proposal")
-    async def proposal(rid: str, body: Instruction):
-        item = await ready(rid)
+    async def proposal(rid: str, project_id: Project, body: Instruction):
+        item = await ready(rid, project_id)
         if item["status"] == "approved":
             raise Problem("Approved requirements are frozen.", 409)
         if (
@@ -629,9 +657,9 @@ def make_app(cfg=None, provider=None):
             )
 
     @app.post("/api/requirements/{rid}/reevaluation")
-    async def reevaluation(rid: str, body: Guard, request: Request):
+    async def reevaluation(rid: str, project_id: Project, body: Guard, request: Request):
         store = app.state.store
-        item = await ready(rid)
+        item = await ready(rid, project_id)
         if item["status"] == "approved":
             raise Problem("Approved requirements are frozen.", 409)
         if (
@@ -648,7 +676,10 @@ def make_app(cfg=None, provider=None):
         ids = [s["segment_id"] for s in item["sources"] if s.get("segment_id")]
         segments = {
             row["segment_id"]: row
-            async for row in store.db.source_segments.find({"segment_id": {"$in": ids}}, {"_id": 0})
+            # Evidence is read only from the requirement's own analysis.
+            async for row in store.db.source_segments.find(
+                {"segment_id": {"$in": ids}, "session_id": item["session_id"]}, {"_id": 0}
+            )
         }
         try:
             evaluation = (
@@ -667,8 +698,8 @@ def make_app(cfg=None, provider=None):
         return await store.apply_evaluation(rid, body, evaluation, actor=actor(request))
 
     @app.post("/api/requirements/{rid}/revision")
-    async def revision(rid: str, body: Revision, request: Request):
-        await ready(rid)
+    async def revision(rid: str, project_id: Project, body: Revision, request: Request):
+        await ready(rid, project_id)
         return await app.state.store.change(
             rid, body, "pending", body.content.model_dump(), actor=actor(request)
         )

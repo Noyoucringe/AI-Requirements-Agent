@@ -218,3 +218,41 @@ The configured `requirements_agent` database was inspected without changes: 2 pr
 - Validators use the moderate level, so documents from earlier versions that still fail validation can be updated without it; the integrity check reports them.
 - Generated counts of analyses that lost requirements before schema 2 are not recoverable.
 - The reset utility does not schedule backups and supports loopback MongoDB only.
+
+## Project-level data isolation correction, 7 December 2026
+
+### Root cause
+
+`GET /api/requirements` and `GET /api/analyses` treated `project_id` as an optional filter, so a request without it returned records from every project. The per-record routes (requirement detail, history, decision, proposal, revision, reevaluation, deletion, and analysis detail and deletion) looked records up by identifier alone and never checked the project. In the client, Review and Approved defaulted to "All projects", and Analysis History kept its own context separate from the rest of the application. Reevaluation read evidence segments by identifier without restricting them to the requirement's analysis. The stored data was consistent: the integrity check on the existing workspace found no cross-project associations. The leak was in querying and display.
+
+### Changes
+
+- **Backend.**
+  - Every requirement and analysis route requires `project_id`: a missing one returns 422, an unknown project 404.
+  - Feature and release filters must belong to the project (422). Sessions and requirements of another project return 404 and are never read or changed.
+  - Reevaluation evidence is restricted to the requirement's own analysis.
+  - Generated requirements still inherit context only from the validated analysis.
+- **Frontend.**
+  - One active project in the shell, kept across reloads as an identifier only and dropped if it no longer exists. Review, Approved, Analysis History, AI-Assisted Setup and the drawers all use it.
+  - The project picker has no "All projects" option, and a page without a project asks for one.
+  - Switching projects remounts the project pages, clears the selected analysis, requirement, filters and panels, and discards late responses.
+  - Running analyses poll their own project; unsent sources and recordings are kept.
+- **Organization-wide totals** remain the aggregated counts of `GET /api/catalog/projects`.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Backend isolation tests (`test_isolation.py`, two synthetic projects with same-named features) | 5 passed: listings, approved and history isolation; missing and mismatched context; review operations on another project's requirement refused with records unchanged; evidence within its analysis; deleting one project's analysis leaves the other's records and counts |
+| Frontend isolation tests | 2 passed: a late response for the previous project is discarded after switching; project-specific pages request a project and send no unscoped requests |
+| Backend suite including media and the Edge browser test | 113 tests: 112 passed in the full run and the Edge test failed on the reload step; after persisting the active project it passed on rerun |
+| Frontend tests, ESLint, TypeScript, production build | 34 passed; passed |
+| Ruff check | Passed |
+| Integrity check on the existing workspace | Passed: no mismatched project associations or orphans |
+
+Tests written before project scoping address a single project; a test-only fixture supplies that project's identifier when a request omits it. The isolation tests disable it and always send the project.
+
+### Not done
+
+- The development workspace has not been reset. The commands are in DATABASE_OPERATIONS.md under "Full development reset" and must be run by the operator with the backend stopped.
+- There is no project deletion feature.

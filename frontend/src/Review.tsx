@@ -41,6 +41,7 @@ import {
   visibleNumber,
 } from "./api";
 import { ContextPicker, contextNames, useCatalog, type Context } from "./Projects";
+import { inProject } from "./scope";
 import {
   Confirm,
   Drawer,
@@ -203,10 +204,12 @@ function HistoryDrawer({ item, onClose }: { item: RecordItem; onClose: () => voi
   const [events, setEvents] = useState<EventItem[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    api<EventItem[]>("/requirements/" + item.requirement_id + "/history")
+    api<EventItem[]>(
+      inProject("/requirements/" + item.requirement_id + "/history", item.project_id),
+    )
       .then(setEvents)
       .catch((e) => setError(errorMessage(e)));
-  }, [item.requirement_id]);
+  }, [item.requirement_id, item.project_id]);
   return (
     <Drawer
       title="Revision history"
@@ -266,7 +269,9 @@ function RewriteDrawer({
   const [instructions, setInstructions] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const base = "/requirements/" + item.requirement_id;
+  // Every request names the project that owns the requirement.
+  const at = (suffix = "") =>
+    inProject("/requirements/" + item.requirement_id + suffix, item.project_id);
   const guard = { sequence: item.sequence, version: item.version, expected_status: item.status };
   const invalid =
     !draft.title.trim() ||
@@ -310,7 +315,7 @@ function RewriteDrawer({
             onClick={() =>
               void run("save", async () => {
                 await api(
-                  base + "/revision",
+                  at("/revision"),
                   json({
                     ...guard,
                     content: {
@@ -366,7 +371,7 @@ function RewriteDrawer({
                 onClick={() =>
                   void run("propose", async () =>
                     setDraft(
-                      await api<Content>(base + "/proposal", json({ ...guard, instructions })),
+                      await api<Content>(at("/proposal"), json({ ...guard, instructions })),
                     ),
                   )
                 }
@@ -501,7 +506,9 @@ export function RequirementDetail({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [drawer, setDrawer] = useState<"" | "rewrite" | "history" | "delete">("");
-  const base = "/requirements/" + item.requirement_id;
+  // Every request names the project that owns the requirement.
+  const at = (suffix = "") =>
+    inProject("/requirements/" + item.requirement_id + suffix, item.project_id);
   const guard = { sequence: item.sequence, version: item.version, expected_status: item.status };
   const frozen = item.status === "approved";
   async function run(kind: string, fn: () => Promise<void>) {
@@ -517,7 +524,7 @@ export function RequirementDetail({
   }
   const decide = (status: "approved" | "rejected") =>
     void run(status, async () => {
-      await api(base + "/decision", json({ ...guard, status }));
+      await api(at("/decision"), json({ ...guard, status }));
       onChanged?.();
     });
   const ev = item.evaluation;
@@ -591,7 +598,7 @@ export function RequirementDetail({
                     disabled={!!busy}
                     onClick={() =>
                       void run("reevaluate", async () => {
-                        await api(base + "/reevaluation", json(guard));
+                        await api(at("/reevaluation"), json(guard));
                         onChanged?.();
                       })
                     }
@@ -708,7 +715,7 @@ export function RequirementDetail({
           onClose={() => setDrawer("")}
           onConfirm={() =>
             void run("delete", async () => {
-              await api(base, { method: "DELETE" });
+              await api(at(), { method: "DELETE" });
               setDrawer("");
               onChanged?.(true);
             })
@@ -907,9 +914,17 @@ export function Review({
   const [deleting, setDeleting] = useState(false);
   const refresh = () => setTick((t) => t + 1);
 
+  const project = context.project_id;
   useEffect(() => {
     let live = true;
     async function load() {
+      if (!project) {
+        setRows([]);
+        setSessions([]);
+        setSession(null);
+        setBusy(false);
+        return;
+      }
       setBusy(true);
       setError("");
       try {
@@ -936,8 +951,10 @@ export function Review({
           return;
         }
         const [s, r] = await Promise.all([
-          api<Session>("/analyses/" + sid),
-          api<RecordItem[]>("/requirements?session_id=" + encodeURIComponent(sid)),
+          api<Session>(inProject("/analyses/" + sid, project)),
+          api<RecordItem[]>(
+            inProject("/requirements?session_id=" + encodeURIComponent(sid), project),
+          ),
         ]);
         if (live) {
           setSession(s);
@@ -957,7 +974,7 @@ export function Review({
     return () => {
       live = false;
     };
-  }, [approved, sid, setSid, tick, scope]);
+  }, [approved, sid, setSid, tick, scope, project]);
 
   // Unevaluated records sort as -1 so the lowest-first order surfaces them for manual review.
   const rank = (r: RecordItem) => alignmentOf(r) ?? -1;
@@ -1029,6 +1046,7 @@ export function Review({
       />
       <section className="panel ctx mb">
         <ContextPicker
+          requireProject
           value={context}
           onChange={(v) => {
             onContext(v);
@@ -1078,6 +1096,16 @@ export function Review({
           <Note tone="warn">{session.evaluation_error}</Note>
         </div>
       )}
+      {!project && (
+        <section className="panel">
+          <Empty icon={ClipboardCheck} title="Select a project">
+            {approved
+              ? "Approved requirements are shown one project at a time. Choose a project above."
+              : "Requirements are reviewed one project at a time. Choose a project above."}
+          </Empty>
+        </section>
+      )}
+      <div hidden={!project}>
       <Filters
         {...{ q, setQ, cat, setCat, status, setStatus, alignment, setAlignment, order, setOrder }}
         showStatus={!approved}
@@ -1217,6 +1245,7 @@ export function Review({
       ) : (
         empty
       )}
+      </div>
       {approved && current && (
         <Drawer
           wide
@@ -1238,7 +1267,9 @@ export function Review({
             setDeleting(true);
             setError("");
             try {
-              await api("/analyses/" + session.session_id, { method: "DELETE" });
+              await api(inProject("/analyses/" + session.session_id, project), {
+                method: "DELETE",
+              });
               setRemoving(false);
               setSid("");
               setSelected("");

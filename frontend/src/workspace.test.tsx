@@ -159,7 +159,8 @@ it("lists analysis history with current counts, partial tokens and confirmed del
     }),
   );
   const onReview = vi.fn();
-  render(<History onReview={onReview} />);
+  const context = { project_id: "p1", feature_id: "", release_id: "" };
+  render(<History context={context} onContext={() => {}} onReview={onReview} />);
   const row = (await screen.findByRole("button", { name: "Library intake" })).closest("tr")!;
   expect(within(row).getByText("4")).toBeTruthy();
   expect(within(row).getByText("of 6 generated")).toBeTruthy();
@@ -173,7 +174,9 @@ it("lists analysis history with current counts, partial tokens and confirmed del
   expect(onReview).toHaveBeenCalledWith("s1");
   fireEvent.click(within(row).getByRole("button", { name: "Delete Library intake" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
-  await waitFor(() => expect(calls).toContain("DELETE /api/analyses/s1"));
+  await waitFor(() => expect(calls).toContain("DELETE /api/analyses/s1?project_id=p1"));
+  // Every history request is scoped to the active project.
+  expect(calls.filter((c) => c.includes("/api/analyses")).every((c) => c.includes("project_id=p1"))).toBe(true);
 });
 
 it("marks administration modules as planned previews without data", () => {

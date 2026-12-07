@@ -89,7 +89,21 @@ function initials(name: string) {
 function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) {
   const [page, setPage] = useState<Page>("control");
   const [sid, setSid] = useState("");
-  const [ctx, setCtx] = useState<Context>(emptyContext);
+  // The active project survives a reload; only its identifier is stored, never record content.
+  const [ctx, setCtx] = useState<Context>(() => ({
+    ...emptyContext,
+    project_id: localStorage.getItem("studio-project") ?? "",
+  }));
+  useEffect(() => {
+    if (ctx.project_id) localStorage.setItem("studio-project", ctx.project_id);
+    else localStorage.removeItem("studio-project");
+  }, [ctx.project_id]);
+  // One active project for every page. Switching projects clears the selected analysis so no
+  // page can show a previous project's session.
+  const setContext = (next: Context) => {
+    if (next.project_id !== ctx.project_id) setSid("");
+    setCtx(next);
+  };
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [warn, setWarn] = useState("");
   const [busyGenerate, setBusyGenerate] = useState(false);
@@ -107,7 +121,18 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
       .then(setOrg)
       .catch(() => setOrg(null));
   }, []);
-  const { catalog } = useCatalog();
+  const { catalog, loading: catalogLoading, error: catalogError } = useCatalog();
+  // A remembered project that no longer exists (for example after a workspace reset) is dropped.
+  // Checked once, on the first catalog load, so a project created later is never dropped.
+  const [restoredChecked, setRestoredChecked] = useState(false);
+  useEffect(() => {
+    if (restoredChecked || catalogLoading || catalogError) return;
+    setRestoredChecked(true);
+    if (ctx.project_id && !catalog.projects.some((p) => p.project_id === ctx.project_id)) {
+      setSid("");
+      setCtx(emptyContext);
+    }
+  }, [restoredChecked, catalog, catalogLoading, catalogError, ctx.project_id]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.dataset.theme = theme;
@@ -319,11 +344,11 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
             <ControlCenter
               go={go}
               openProject={(id) => {
-                setCtx({ ...emptyContext, project_id: id });
+                setContext({ ...emptyContext, project_id: id });
                 go("projects");
               }}
               startIn={(c) => {
-                setCtx(c);
+                setContext(c);
                 go("generate");
               }}
             />
@@ -331,13 +356,13 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           {page === "projects" && (
             <Projects
               selected={ctx.project_id}
-              onSelect={(id) => setCtx(id === ctx.project_id ? ctx : { ...emptyContext, project_id: id })}
+              onSelect={(id) => setContext(id === ctx.project_id ? ctx : { ...emptyContext, project_id: id })}
               onGenerate={(c) => {
-                setCtx(c);
+                setContext(c);
                 go("generate");
               }}
               onReview={(c, session) => {
-                setCtx(c);
+                setContext(c);
                 setSid(session ?? "");
                 go("review");
               }}
@@ -348,7 +373,7 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
             <Generate
               prefs={prefs}
               context={ctx}
-              onContext={setCtx}
+              onContext={setContext}
               onBusy={setBusyGenerate}
               onReview={(id) => {
                 setSid(id);
@@ -360,16 +385,19 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           </div>
           {(page === "review" || page === "approved") && (
             <Review
-              key={page}
+              key={page + ":" + ctx.project_id}
               approved={page === "approved"}
               sid={sid}
               setSid={setSid}
               context={ctx}
-              onContext={setCtx}
+              onContext={setContext}
             />
           )}
           {page === "history" && (
             <History
+              key={ctx.project_id}
+              context={ctx}
+              onContext={setContext}
               onReview={(id) => {
                 setSid(id);
                 go("review");

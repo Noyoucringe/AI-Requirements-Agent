@@ -229,8 +229,11 @@ def test_deletion_cleanup_and_isolation(cfg):
             for name in ("analysis_sessions", "requirements", "sources", "source_segments"):
                 assert db[name].count_documents({"session_id": ids[0]}) == 0
             assert db.requirement_revisions.count_documents({"requirement_id": rid}) == 0
+            owner = db.analysis_sessions.find_one({"session_id": ids[1]})
             db.analysis_sessions.insert_one(
-                {"session_id": "active", "status": "processing"}, bypass_document_validation=True
+                {k: owner[k] for k in ("organization_id", "project_id", "feature_id", "release_id")}
+                | {"session_id": "active", "status": "processing"},
+                bypass_document_validation=True,
             )
         assert c.delete("/api/analyses/active").status_code == 409
         assert c.delete("/api/analyses/" + ids[1]).status_code == 200

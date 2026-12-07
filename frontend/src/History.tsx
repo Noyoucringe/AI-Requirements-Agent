@@ -11,7 +11,8 @@ import {
   type Session,
   type UsageTotals,
 } from "./api";
-import { ContextPicker, contextNames, emptyContext, useCatalog } from "./Projects";
+import { ContextPicker, contextNames, useCatalog, type Context } from "./Projects";
+import { inProject } from "./scope";
 import { Confirm, Drawer, Empty, Note, PageHeader, Spinner, Status } from "./ui";
 
 const RUNNING = ["queued", "processing", "failing"];
@@ -33,15 +34,25 @@ function Tokens({ usage }: { usage?: UsageTotals }) {
   );
 }
 
-function Detail({ sid, onClose, onReview }: { sid: string; onClose: () => void; onReview: () => void }) {
+function Detail({
+  sid,
+  project,
+  onClose,
+  onReview,
+}: {
+  sid: string;
+  project: string;
+  onClose: () => void;
+  onReview: () => void;
+}) {
   const { catalog } = useCatalog();
   const [item, setItem] = useState<Session | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    api<Session>("/analyses/" + sid)
+    api<Session>(inProject("/analyses/" + sid, project))
       .then(setItem)
       .catch((e) => setError(errorMessage(e)));
-  }, [sid]);
+  }, [sid, project]);
   const u = item?.usage;
   return (
     <Drawer
@@ -179,9 +190,17 @@ function Detail({ sid, onClose, onReview }: { sid: string; onClose: () => void; 
   );
 }
 
-export function History({ onReview }: { onReview: (id: string) => void }) {
+export function History({
+  context,
+  onContext,
+  onReview,
+}: {
+  context: Context;
+  onContext: (c: Context) => void;
+  onReview: (id: string) => void;
+}) {
   const { catalog } = useCatalog();
-  const [context, setContext] = useState(emptyContext);
+  const project = context.project_id;
   const [rows, setRows] = useState<Session[] | null>(null);
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
@@ -194,6 +213,10 @@ export function History({ onReview }: { onReview: (id: string) => void }) {
   const anyRunning = !!rows?.some((r) => RUNNING.includes(r.status));
   useEffect(() => {
     let live = true;
+    if (!project) {
+      setRows([]);
+      return;
+    }
     api<Session[]>("/analyses?" + scope)
       .then((r) => {
         if (live) {
@@ -207,7 +230,7 @@ export function History({ onReview }: { onReview: (id: string) => void }) {
     return () => {
       live = false;
     };
-  }, [scope, tick]);
+  }, [scope, tick, project]);
   useEffect(() => {
     if (!anyRunning) return;
     const t = setTimeout(() => setTick((n) => n + 1), 3000);
@@ -233,7 +256,7 @@ export function History({ onReview }: { onReview: (id: string) => void }) {
         }
       />
       <section className="panel ctx mb">
-        <ContextPicker value={context} onChange={setContext} />
+        <ContextPicker requireProject value={context} onChange={onContext} />
       </section>
       <div className="filters mb">
         <label className="search">
@@ -264,7 +287,13 @@ export function History({ onReview }: { onReview: (id: string) => void }) {
           </Note>
         </div>
       )}
-      {rows === null ? (
+      {!project ? (
+        <section className="panel">
+          <Empty icon={HistoryIcon} title="Select a project">
+            Analysis history is shown one project at a time. Choose a project above.
+          </Empty>
+        </section>
+      ) : rows === null ? (
         !error && <Spinner label="Loading analyses…" />
       ) : filtered.length === 0 ? (
         <section className="panel">
@@ -380,6 +409,7 @@ export function History({ onReview }: { onReview: (id: string) => void }) {
       {open && (
         <Detail
           sid={open}
+          project={project}
           onClose={() => setOpen("")}
           onReview={() => {
             const id = open;
@@ -398,7 +428,7 @@ export function History({ onReview }: { onReview: (id: string) => void }) {
           onConfirm={async () => {
             setDeleting(true);
             try {
-              await api("/analyses/" + removing.session_id, { method: "DELETE" });
+              await api(inProject("/analyses/" + removing.session_id, project), { method: "DELETE" });
               setTick((n) => n + 1);
             } catch (e) {
               setError(errorMessage(e));

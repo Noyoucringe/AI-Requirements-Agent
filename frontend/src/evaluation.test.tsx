@@ -9,6 +9,9 @@ import {
 } from "@testing-library/react";
 import { Review } from "./Review";
 import { emptyContext } from "./Projects";
+
+// Review is project-scoped; tests use one synthetic project.
+const project = { ...emptyContext, project_id: "p1" };
 import type { Evaluation, RecordItem } from "./api";
 
 afterEach(() => {
@@ -42,6 +45,7 @@ const evaluated: Evaluation = {
 function record(over: Partial<RecordItem> = {}): RecordItem {
   return {
     requirement_id: "REQ-000001",
+    project_id: "p1",
     session_id: "s",
     title: "Renew loans",
     category: "Functional",
@@ -105,7 +109,7 @@ function serve(rows: RecordItem[]) {
 
 it("shows the score, justification, assumptions and the review disclaimer", async () => {
   const fetcher = serve([record()]);
-  render(<Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
+  render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
   const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
     .closest("aside")!;
   expect(within(panel).getByText("72")).toBeTruthy();
@@ -133,12 +137,12 @@ it("shows the score, justification, assumptions and the review disclaimer", asyn
   await waitFor(() =>
     expect(
       fetcher.mock.calls.some(([url]) =>
-        String(url).endsWith("/REQ-000001/reevaluation"),
+        String(url).endsWith("/REQ-000001/reevaluation?project_id=p1"),
       ),
     ).toBe(true),
   );
   const call = fetcher.mock.calls.find(([url]) =>
-    String(url).endsWith("/reevaluation"),
+    String(url).includes("/reevaluation?project_id=p1"),
   )!;
   expect(JSON.parse(String(call[1]?.body))).toEqual({
     sequence: 3,
@@ -168,7 +172,7 @@ it.each(["failed", "unavailable", "required"] as const)(
         },
       }),
     ]);
-    render(<Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
+    render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
     const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
       .closest("aside")!;
     expect(within(panel).getAllByText("Not evaluated").length).toBeGreaterThan(0);
@@ -180,7 +184,7 @@ it.each(["failed", "unavailable", "required"] as const)(
 
 it("treats a legacy record without evaluation fields as not evaluated", async () => {
   serve([record({ evaluation: undefined })]);
-  render(<Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
+  render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
   const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
     .closest("aside")!;
   expect(within(panel).getAllByText("Not evaluated").length).toBeGreaterThan(0);
@@ -193,7 +197,7 @@ it("treats a legacy record without evaluation fields as not evaluated", async ()
 
 it("hides rewrite and reevaluate controls on approved requirements", async () => {
   serve([record({ status: "approved", approved_at: new Date().toISOString() })]);
-  render(<Review approved sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
+  render(<Review approved sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
   // Approved requirements are listed in a table; the detail opens read-only.
   fireEvent.click(await screen.findByRole("button", { name: "Renew loans" }));
   const drawer = screen.getByRole("dialog");
@@ -210,6 +214,7 @@ it("filters by alignment band and sorts the weakest requirements first", async (
   const rows = [
     record({
       requirement_id: "REQ-000001",
+      project_id: "p1",
       title: "Strong record",
       evaluation: {
         ...evaluated,
@@ -219,6 +224,7 @@ it("filters by alignment band and sorts the weakest requirements first", async (
     }),
     record({
       requirement_id: "REQ-000002",
+      project_id: "p1",
       title: "Unclear record",
       evaluation: {
         ...evaluated,
@@ -228,6 +234,7 @@ it("filters by alignment band and sorts the weakest requirements first", async (
     }),
     record({
       requirement_id: "REQ-000003",
+      project_id: "p1",
       title: "Unscored record",
       evaluation: {
         ...evaluated,
@@ -239,7 +246,7 @@ it("filters by alignment band and sorts the weakest requirements first", async (
   ];
   serve(rows);
   const { container } = render(
-    <Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />,
+    <Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />,
   );
   await screen.findAllByText("Strong record");
   const titles = () =>

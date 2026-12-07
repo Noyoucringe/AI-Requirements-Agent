@@ -108,6 +108,31 @@ Collections outside this list are never touched.
 
 Start the application, sign in, and confirm that Control Center, Projects, Analysis History, Review and Approved are empty. No project is recreated automatically.
 
+## Full development reset (requested before Phase 6)
+
+This clears every project and everything under it in the configured database, keeping the account, organization, provider preferences, schema metadata and the requirement counter. Indexes and validators are kept and re-applied. It uses the clear-in-place mode above.
+
+1. Stop the backend (Ctrl+C in its window). The reset refuses to run while it holds the database lock.
+2. Dry run. Check that the database is `requirements_agent` on `127.0.0.1:27017` and review the counts:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m backend.reset_workspace
+   ```
+
+3. Back up, verify and clear. The backup folder must be outside the repository:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m backend.reset_workspace --apply --confirm requirements_agent --backup-dir D:\studio-backups
+   ```
+
+4. Verify, then start the backend and sign in:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m backend.check_database
+   ```
+
+5. Control Center, Projects, Review, Approved and Analysis History should be empty. Provider settings and the sign-in account are unchanged. Create an account with `backend.account` if the dry run shows none.
+
 ## Retention limitations
 
 - Deleting a requirement or analysis is permanent. Revisions, sources, segments and LLM usage of a deleted analysis are removed with it. The only recovery is a backup.

@@ -4,6 +4,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { Generate } from "./Generate";
 import { Review } from "./Review";
 import { emptyContext, type Context } from "./Projects";
+
+// Review is project-scoped; tests use one synthetic project.
+const project = { ...emptyContext, project_id: "p1" };
 import type { Prefs, RecordItem } from "./api";
 
 afterEach(() => {
@@ -136,6 +139,7 @@ it("follows real backend stages and lists clarifications after completion", asyn
         return Response.json([
           {
             requirement_id: "REQ-000009",
+            project_id: "p1",
             title: "Waive fines",
             clarification_notes: ["Who can waive fines?"],
             evaluation: { clarification_questions: [] },
@@ -166,6 +170,7 @@ it("follows real backend stages and lists clarifications after completion", asyn
 it.each([false, true])("renders frozen controls when approved=%s", async (approved) => {
   const row: RecordItem = {
     requirement_id: "REQ-000001",
+    project_id: "p1",
     session_id: "s",
     title: "Renew loans",
     category: "Functional",
@@ -192,7 +197,7 @@ it.each([false, true])("renders frozen controls when approved=%s", async (approv
     "fetch",
     vi.fn(async (path: string) => {
       if (path.includes("/catalog/")) return Response.json([]);
-      if (path.endsWith("decision"))
+      if (path.includes("/decision?"))
         return Response.json({ detail: "Another reviewer changed this record." }, { status: 409 });
       if (path.includes("/requirements?")) return Response.json([row]);
       const s = {
@@ -209,7 +214,7 @@ it.each([false, true])("renders frozen controls when approved=%s", async (approv
     }),
   );
   render(
-    <Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />,
+    <Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />,
   );
   await screen.findByRole("button", { name: "History" });
   if (approved) {
@@ -236,6 +241,7 @@ it("confirms before deleting a requirement and never uses window.confirm", async
   const calls: string[] = [];
   const row = {
     requirement_id: "REQ-000002",
+    project_id: "p1",
     session_id: "s",
     title: "Reserve books",
     category: "Functional",
@@ -257,7 +263,7 @@ it("confirms before deleting a requirement and never uses window.confirm", async
       return Response.json({ status: "deleted" });
     }),
   );
-  render(<Review approved={false} sid="" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
+  render(<Review approved={false} sid="" setSid={() => {}} context={project} onContext={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "Delete REQ-000002" }));
   const dialog = screen.getByRole("alertdialog", { name: "Delete requirement?" });
   expect(dialog.textContent).toMatch(/cannot be undone/);
@@ -265,6 +271,6 @@ it("confirms before deleting a requirement and never uses window.confirm", async
   expect(calls.some((c) => c.startsWith("DELETE"))).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Delete REQ-000002" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
-  await waitFor(() => expect(calls).toContain("DELETE /api/requirements/REQ-000002"));
+  await waitFor(() => expect(calls).toContain("DELETE /api/requirements/REQ-000002?project_id=p1"));
   expect(confirm).not.toHaveBeenCalled();
 });

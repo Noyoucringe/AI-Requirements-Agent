@@ -289,8 +289,9 @@ def test_reset_apply_backs_up_clears_and_preserves(cfg, tmp_path, spare):
     assert integrity(cfg)["ok"]
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
         assert c.get("/api/catalog/projects").json() == []
-        assert c.get("/api/analyses").json() == []
-        assert c.get("/api/requirements").json() == []
+        # Requirement and analysis listings exist only within a project.
+        assert c.get("/api/analyses").status_code == 422
+        assert c.get("/api/requirements").status_code == 422
         assert c.get("/api/settings").json()["model"] == "model-b"
         _, fresh = analyze(c)
         # IDs are never reissued after a reset.
@@ -321,7 +322,7 @@ def test_new_database_workspace(cfg, spare):
     with TestClient(make_app(fresh), base_url="http://localhost") as c:
         assert c.get("/api/workspace").json()["organization_id"] == org["organization_id"]
         assert c.get("/api/catalog/projects").json() == []
-        assert c.get("/api/analyses").json() == []
+        assert c.get("/api/analyses").status_code == 422
         ctx = context_for(c)
         _, rows = analyze(c, ctx)
         assert rows[0]["project_id"] == ctx["project_id"]

@@ -1,7 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
 pythonpath = ["."]
-markers = ["media: real native FFmpeg and cached Whisper inference", "live: checks the privately configured LLM provider"]
+markers = ["media: real native FFmpeg and cached Whisper inference", "live: checks the privately configured LLM provider", "explicit_scope: send project_id explicitly; no implicit project in requests"]
 [tool.ruff]
 target-version = "py313"
 line-length = 110

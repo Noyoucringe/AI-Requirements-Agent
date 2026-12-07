@@ -36,6 +36,7 @@ import {
   type Session,
 } from "./api";
 import { ContextPicker, useCatalog, type Context } from "./Projects";
+import { inProject } from "./scope";
 import { Note, PageHeader, Panel, Soon, Status } from "./ui";
 import { Voice } from "./Voice";
 
@@ -190,7 +191,8 @@ export function Generate({
     let live = true;
     const timer = setTimeout(async () => {
       try {
-        const next = await api<Session>("/analyses/" + session.session_id);
+        // A running analysis keeps the project it was submitted for.
+        const next = await api<Session>(inProject("/analyses/" + session.session_id, session.project_id));
         if (live) {
           setSession(next);
           setError("");
@@ -211,7 +213,9 @@ export function Generate({
   useEffect(() => {
     if (session?.status !== "completed") return;
     let live = true;
-    api<RecordItem[]>("/requirements?session_id=" + encodeURIComponent(session.session_id))
+    api<RecordItem[]>(
+      inProject("/requirements?session_id=" + encodeURIComponent(session.session_id), session.project_id),
+    )
       .then((rows) => {
         if (live) setResults(rows);
       })
@@ -221,7 +225,7 @@ export function Generate({
     return () => {
       live = false;
     };
-  }, [session?.status, session?.session_id]);
+  }, [session?.status, session?.session_id, session?.project_id]);
 
   const current = session ? stageIndex(session.stage) : -1;
   if (current > reached.current) reached.current = current;

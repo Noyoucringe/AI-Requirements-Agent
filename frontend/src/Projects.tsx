@@ -178,12 +178,15 @@ export function ContextPicker({
   manage = false,
   create = false,
   disabled = false,
+  requireProject = false,
 }: {
   value: Context;
   onChange: (v: Context) => void;
   manage?: boolean;
   create?: boolean;
   disabled?: boolean;
+  /** Project-specific views: there is no "All projects" choice. */
+  requireProject?: boolean;
 }) {
   const { catalog, error } = useCatalog();
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -215,9 +218,9 @@ export function ContextPicker({
                 }
               >
                 <option value="">
-                  {manage || create ? "Select a " : "All "}
+                  {manage || create || (requireProject && kind === "projects") ? "Select a " : "All "}
                   {labels[kind].toLowerCase()}
-                  {manage || create ? "" : "s"}
+                  {manage || create || (requireProject && kind === "projects") ? "" : "s"}
                 </option>
                 {rows.map((r) => (
                   <option key={r[key]} value={r[key]}>
