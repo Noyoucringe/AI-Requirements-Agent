@@ -57,7 +57,17 @@ def test_management_mapping_filters_counts(cfg):
         project = next(
             p for p in c.get("/api/catalog/projects").json() if p["project_id"] == ctx["project_id"]
         )
-        assert project["counts"] == dict(total=3, pending=2, approved=1, rejected=0, features=1, releases=2)
+        assert project["counts"] == dict(
+            total=3,
+            pending=2,
+            approved=1,
+            rejected=0,
+            features=1,
+            releases=2,
+            analyses=3,
+            failed=0,
+            active=0,
+        )
         for kind, key in (("projects", "project_id"), ("features", "feature_id"), ("releases", "release_id")):
             updated = c.put(
                 "/api/catalog/" + kind + "/" + ctx[key], json={"name": "Renamed", "description": "Updated"}

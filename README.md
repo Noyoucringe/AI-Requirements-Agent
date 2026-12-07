@@ -26,15 +26,25 @@ Set-Location E:\AI-Requirements-Agent
 powershell -ExecutionPolicy Bypass -File .\scripts\frontend.ps1
 ```
 
-Open the [local workspace](http://127.0.0.1:5173) or [API documentation](http://127.0.0.1:8000/docs). Use **Settings → Save and test connection** to send a synthetic inference request. Stop a foreground service with Ctrl+C. Restart the backend after changing server configuration. If the backend port changes, restart Vite as well.
+Create the sign-in account once, before opening the workspace. The command asks for the password twice without echoing it and stores only a scrypt hash in MongoDB:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.account --email you@company.com --name "Your Name"
+```
+
+Run the same command again to change the password; it also ends that account's existing sessions. Open the [local workspace](http://127.0.0.1:5173) and sign in, or open the [API documentation](http://127.0.0.1:8000/docs). Use **Settings → Test Connection** to send one synthetic inference request without changing the active provider, and **Save Configuration** to apply a provider to new analyses. Stop a foreground service with Ctrl+C. Restart the backend after changing server configuration. If the backend port changes, restart Vite as well.
 
 ## Generate and review
 
-1. Select a project, feature and release, then select Text, Voice, Audio, Word, Excel or Video. Add any combination to one queue. Voice uses the browser microphone permission, shows elapsed time, and provides playback and removal. Add optional text context alongside files.
-2. Select **Generate Requirements**. The queue reports actual parser and analysis stages. Open the completed session in Review. The session selector also retrieves earlier sessions after a restart.
-3. Inspect the summary and each record's description, acceptance criteria, evidence, source location and clarification flags. Criteria distinguish explicit statements from suggestions.
-4. Inspect the Context alignment panel: the score, its justification, the AI assumptions, unsupported claims and clarification questions the evaluator recorded. Filter by alignment band and sort by lowest alignment to reach the records that need attention first. Choose **Reevaluate** to score the current content again.
-5. Approve or reject a requirement, or choose **Rewrite**. Edit manually or request an AI proposal. Compare the original and proposed content, then confirm to create a pending revision. Approved requirements provides search, category filtering, approval times, the originating session and history.
+The workspace opens on the **Control Center**: project, requirement, pending and approved counts, quick actions, an action list derived from current data and a project provisioning table. **Projects** manages projects, features and releases. **Requirements Studio** contains Generate, Review, Approved and Analysis History.
+
+1. In **Generate Requirements** (AI-Assisted Setup), select or create a project, feature and release. Generation stays disabled until all three are selected and at least one source is added.
+2. Add sources in any combination: drag or browse Word, Excel, audio and video files (the kind is detected from the extension; ambiguous media such as WebM can be switched between audio and video), write text context and stakeholder notes, or select **Start talking** to record with the browser microphone. Upload limits come from the server. Recording continues while you visit other pages.
+3. Select **Generate Requirements**. The processing panel follows the stages the server reports, with elapsed time, per-source status and any error. No percentage or time estimate is shown because none is measured. When the analysis completes, clarification questions appear on the right and **Review requirements** opens the result.
+4. In **Review**, filter and sort the list, then inspect each requirement's description, criteria (explicit or suggested), quoted evidence, Context Alignment Score with its rubric components, assumptions, unsupported claims and questions. Approve, reject, rewrite or reevaluate. Rewriting opens a side panel comparing the original with an editable proposal; saving creates a new pending version without a score until it is reevaluated. Deletion asks for confirmation.
+5. **Approved Requirements** lists frozen requirements in a table with a read-only detail panel. **Analysis History** lists every run with current requirement counts, evaluation coverage, provider, model, token usage (marked partial when the provider reported it only for some calls) and duration.
+
+Organization Structure, Users & Roles, Enterprise Integrations, Governance & AI Policies and Security & Audit, plus the Documents, Project Briefs, Architecture and Release Plans project tabs and the connected-system imports, are labelled previews. They show no data and perform no action.
 
 | Input | Supported content and references |
 | --- | --- |
@@ -45,6 +55,22 @@ Open the [local workspace](http://127.0.0.1:5173) or [API documentation](http://
 | Video | MP4, MOV, MKV, WebM. Spoken audio and timestamps. A silent video produces an explicit error |
 
 Documents and media are parsed locally. **Cloud inference sends extracted text and rewrite inputs to the configured provider. Use synthetic data until company authorization covers the content.** Original file uploads are temporary. MongoDB retains normalized segments, quotations and review records.
+
+## Sign-in and sessions
+
+Sign-in is enforced on the server. Every API route except sign-in, session status and health requires a valid session; the frontend login screen is not the protection. One local account is supported; there is no registration, role model, single sign-on or self-service password reset, and the Microsoft and Google buttons are marked unavailable.
+
+- Passwords are verified against scrypt hashes with constant-time comparison. Unknown accounts take the same path and return the same message as wrong passwords.
+- A successful sign-in issues a random session token in an HttpOnly, SameSite=Strict cookie. MongoDB stores only its SHA-256 digest, with an expiry (`AUTH_SESSION_HOURS`, default 8) enforced on every request and by a TTL index. Sign-out deletes the session.
+- State-changing requests must carry the session's CSRF token in the `X-CSRF-Token` header. The browser holds it in memory only. Origin checks and the loopback-only host restrictions still apply.
+- Failed sign-ins are throttled per email and client (`AUTH_MAX_ATTEMPTS` within `AUTH_LOCKOUT_MINUTES`) in a bounded in-memory table, which resets when the backend restarts.
+- The cookie is not marked Secure because the service runs on plain HTTP over loopback. Put it behind HTTPS before any network exposure.
+
+## Interface
+
+The interface follows the QCOE design handover: Poppins and Montserrat served locally through Fontsource, the Ocean Wave palette, light and dark themes, Lucide icons and a collapsible sidebar that becomes a drawer below 860 px. It is designed for 1366×768 and 1440 px and adapts down to about 390 px; wide tables scroll inside their panel rather than the page. Statuses always pair colour with text, focus is visible, and motion is reduced when the system asks for it.
+
+The Thought Frameworks logo files are company brand assets and are not in the repository. Copy the authorized PNG files (`tf-logo-white-text-192h.png`, `tf-logo-black-text-192h.png`, `tf-mark-64h.png`) into `frontend/public/brand/`, which is ignored by git. Without them the interface shows a plain text wordmark.
 
 ## Architecture and repository
 
@@ -93,7 +119,7 @@ Every analysis stores an immutable, credential-free snapshot of the provider, mo
 
 ### Local inference with LM Studio or Ollama
 
-Start an already installed LM Studio or Ollama server yourself and load a model; the application never installs either tool or downloads models. LM Studio listens on `http://127.0.0.1:1234/v1` and Ollama on `http://127.0.0.1:11434/v1` by default; override with `LMSTUDIO_BASE_URL` or `OLLAMA_BASE_URL` (loopback only). Open Settings, choose the local provider, and Settings reports whether the server is reachable and which models it lists. Pick a model, then use Save and test connection. If a model rejects `response_format`, set `LMSTUDIO_OUTPUT_MODE` or `OLLAMA_OUTPUT_MODE` to `json_schema` or `prompt`. Smaller local models often produce less reliable structured output and alignment scores than large cloud models; local inference is intended for repeated QA runs without cloud quota, not as an equivalent-quality substitute.
+Start an already installed LM Studio or Ollama server yourself and load a model; the application never installs either tool or downloads models. LM Studio listens on `http://127.0.0.1:1234/v1` and Ollama on `http://127.0.0.1:11434/v1` by default; override with `LMSTUDIO_BASE_URL` or `OLLAMA_BASE_URL` (loopback only). Open Settings, choose the local provider, and Settings reports whether the server is reachable and which models it lists. Pick a model, use Test Connection, then Save Configuration. If a model rejects `response_format`, set `LMSTUDIO_OUTPUT_MODE` or `OLLAMA_OUTPUT_MODE` to `json_schema` or `prompt`. Smaller local models often produce less reliable structured output and alignment scores than large cloud models; local inference is intended for repeated QA runs without cloud quota, not as an equivalent-quality substitute.
 
 Set `LLM_OUTPUT_MODE` to `json_object`, `json_schema` or `prompt` according to model support. All modes use the same Pydantic validation. `LLM_RETRIES` bounds malformed-output retries. Timeout, output token budget, temperature and input chunk size are configurable. The default endpoint follows [Google's OpenAI compatibility documentation](https://ai.google.dev/gemini-api/docs/openai).
 
@@ -107,7 +133,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1
 Invoke-RestMethod http://127.0.0.1:8000/api/health/database
 ```
 
-The check script runs frontend linting, TypeScript, Vitest and the production build. It generates synthetic spoken audio and video with Windows System.Speech and FFmpeg, then runs dependency checks, Ruff and pytest. The browser test uses installed Microsoft Edge. For another installed Chromium channel, set `STUDIO_BROWSER_CHANNEL`. The live provider test runs when private credentials or a local inference endpoint are configured. Other provider tests use a loopback fixture exclusively in tests.
+The check script runs frontend linting, TypeScript, Vitest and the production build. It generates synthetic spoken audio and video with Windows System.Speech and FFmpeg, then runs dependency checks, Ruff and pytest. The browser test uses installed Microsoft Edge. It seeds a synthetic account in its disposable database, signs in, creates a project, adds all six source kinds including a recording from a synthetic microphone, reviews, rewrites and approves the result, checks for horizontal overflow at 1440, 1024 and 390 px, and confirms sign-out invalidates the session. For another installed Chromium channel, set `STUDIO_BROWSER_CHANNEL`. The live provider test runs when private credentials or a local inference endpoint are configured. Other provider tests use a loopback fixture exclusively in tests.
 
 For a focused live check after setting a key:
 

@@ -26,6 +26,8 @@ def cfg(provider_server):
         llm_model="test-model",
         llm_api_key=SecretStr(""),
         llm_base_url=provider_server[0],
+        # Workflow tests exercise the API directly; test_auth.py covers enforcement.
+        auth_required=False,
     )
     try:
         yield config

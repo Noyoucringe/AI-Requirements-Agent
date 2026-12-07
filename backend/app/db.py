@@ -26,6 +26,8 @@ class Store:
     async def setup(self):
         db = self.db
         await db.command("ping")
+        # Expired sign-in sessions are also rejected at lookup; the TTL index only tidies up.
+        await db.auth_sessions.create_index("expires_at", expireAfterSeconds=0)
         for collection, key in [
             ("requirements", "requirement_id"),
             ("analysis_sessions", "session_id"),

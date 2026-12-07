@@ -7,7 +7,38 @@ export const categories = [
   "Data",
 ];
 export type Kind = "Text" | "Voice" | "Audio" | "Word" | "Excel" | "Video";
-export type Page = "Generate" | "Review" | "Approved" | "Projects";
+export type Page =
+  | "control"
+  | "projects"
+  | "generate"
+  | "review"
+  | "approved"
+  | "history"
+  | "settings"
+  | "org"
+  | "users"
+  | "integrations"
+  | "governance"
+  | "security"
+  | "help";
+export type Account = { email: string; name: string };
+export type AuthState = {
+  authenticated: boolean;
+  enforced: boolean;
+  configured?: boolean;
+  account?: Account | null;
+  csrf?: string | null;
+};
+export type CatalogEntry = {
+  name: string;
+  description: string;
+  project_id: string;
+  feature_id?: string;
+  release_id?: string;
+  updated_at?: string;
+  created_at?: string;
+  counts?: Record<string, number>;
+};
 export type ProviderSummary = {
   provider: string;
   label: string;
@@ -88,6 +119,11 @@ export type UsageTotals = {
   analysis_seconds?: number;
   tokens_available: boolean;
   stages?: Record<string, number>;
+  operations?: number;
+  attempts?: number;
+  token_coverage?: "complete" | "partial" | "unavailable";
+  token_fields?: Record<string, "complete" | "partial" | "unavailable">;
+  failures?: Record<string, number>;
 };
 export type Session = {
   session_id: string;
@@ -97,8 +133,13 @@ export type Session = {
   project_id?:string; feature_id?:string; release_id?:string;
   session_title?: string;
   created_at: string;
+  updated_at?: string;
   status: string;
   stage: string;
+  evaluation_error?: string | null;
+  provider?: string;
+  model?: string;
+  configuration?: { provider?: string; model?: string; local?: boolean };
   summary: string;
   count: number;
   source_count: number;
@@ -142,16 +183,32 @@ export type EventItem = {
   at: string;
   content?: Content;
 };
+let csrf = "";
+/** The session's CSRF token, held in memory only (never in browser storage). */
+export const setCsrf = (token: string | null | undefined) => {
+  csrf = token ?? "";
+};
+const safe = new Set(["GET", "HEAD", "OPTIONS"]);
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   let res: Response;
+  const method = (options?.method ?? "GET").toUpperCase();
+  const init: RequestInit | undefined =
+    csrf && !safe.has(method)
+      ? {
+          ...options,
+          headers: { ...(options?.headers as Record<string, string>), "X-CSRF-Token": csrf },
+        }
+      : options;
   try {
-    res = await fetch("/api" + path, options);
+    res = await fetch("/api" + path, init);
   } catch {
     throw new Error(
       "Cannot reach the local backend. Check that Requirements Studio is running.",
     );
   }
   const data = await res.json().catch(() => null);
+  if (res.status === 401 && !path.startsWith("/auth/"))
+    window.dispatchEvent(new Event("auth-required"));
   if (!res.ok || data === null)
     throw new Error(
       typeof data?.detail === "string"
@@ -202,3 +259,33 @@ export const alignmentLabel = (r: RecordItem) =>
   alignmentOf(r) === null ? notEvaluated : (r.evaluation?.alignment_band ?? notEvaluated);
 export const evaluationState = (r: RecordItem) =>
   r.evaluation?.evaluation_status ?? "not evaluated";
+
+export const duration = (seconds: number | null | undefined) => {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";
+  if (seconds < 60) return seconds.toFixed(1) + "s";
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return m < 60 ? m + "m " + s + "s" : Math.floor(m / 60) + "h " + (m % 60) + "m";
+};
+export const number = (n: number | null | undefined) =>
+  n === null || n === undefined ? "—" : n.toLocaleString("en-US");
+/** Token totals are labelled by coverage so partial counts are never shown as complete. */
+export const tokenCoverage = (u?: UsageTotals) =>
+  !u || !u.tokens_available
+    ? "unavailable"
+    : (u.token_coverage ?? "complete");
+export const shortDate = (s?: string | null) =>
+  s
+    ? new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+    : "—";
+export const statusTone = (status: string) =>
+  status === "approved" || status === "completed"
+    ? "ok"
+    : status === "rejected" || status === "failed"
+      ? "bad"
+      : status === "pending"
+        ? "warn"
+        : "info";
+export const titleCase = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+export const scoreTone = (score: number | null) =>
+  score === null ? "neu" : score >= 70 ? "ok" : score >= 40 ? "warn" : "bad";

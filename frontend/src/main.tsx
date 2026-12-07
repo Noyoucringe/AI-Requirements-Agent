@@ -1,138 +1,463 @@
-import { useEffect, useState } from "react";
+import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Bot,
-  CheckCheck,
-  ClipboardList,
-  Layers,
-  Monitor,
+  Bell,
+  ChevronDown,
+  ChevronsLeft,
+  ChevronsRight,
+  FileText,
+  Folder,
+  FolderTree,
+  HelpCircle,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  Menu,
   Moon,
+  Network,
+  Plug,
   Settings2,
+  ShieldCheck,
   Sun,
+  Users,
+  type LucideIcon,
 } from "lucide-react";
-import { api, errorMessage, type Page, type Prefs } from "./api";
-import { Settings } from "./Settings";
-import { Projects } from "./Projects";
+import {
+  api,
+  errorMessage,
+  setCsrf,
+  type AuthState,
+  type Page,
+  type Prefs,
+} from "./api";
+import { Logo, LogoMark } from "./Brand";
+import { ControlCenter } from "./ControlCenter";
 import { Generate } from "./Generate";
+import { History } from "./History";
+import { Login } from "./Login";
+import { Help, Previews } from "./Modules";
+import { emptyContext, Projects, useCatalog, type Context } from "./Projects";
 import { Review } from "./Review";
+import { Settings } from "./Settings";
+import { Confirm, Note } from "./ui";
+import "./qcoe.css";
 import "./styles.css";
 
-function App() {
-  const [recording, setRecording] = useState(false);
-  const [page, setPage] = useState<Page>("Generate");
+type NavItem = { page: Page; label: string; icon: LucideIcon; soon?: boolean };
+const studio: { page: Page; label: string }[] = [
+  { page: "generate", label: "Generate Requirements" },
+  { page: "review", label: "Review Requirements" },
+  { page: "approved", label: "Approved Requirements" },
+  { page: "history", label: "Analysis History" },
+];
+const admin: NavItem[] = [
+  { page: "org", label: "Organization Structure", icon: Network, soon: true },
+  { page: "users", label: "Users & Roles", icon: Users, soon: true },
+  { page: "integrations", label: "Enterprise Integrations", icon: Plug, soon: true },
+  { page: "governance", label: "Governance & AI Policies", icon: ShieldCheck, soon: true },
+  { page: "security", label: "Security & Audit", icon: Lock, soon: true },
+];
+const titles: Record<Page, string> = {
+  control: "Control Center",
+  projects: "Projects",
+  generate: "Generate Requirements",
+  review: "Review Requirements",
+  approved: "Approved Requirements",
+  history: "Analysis History",
+  settings: "AI Settings",
+  org: "Organization Structure",
+  users: "Users & Roles",
+  integrations: "Enterprise Integrations",
+  governance: "Governance & AI Policies",
+  security: "Security & Audit",
+  help: "Help & documentation",
+};
+const inStudio = (p: Page) => studio.some((s) => s.page === p);
+
+function initials(name: string) {
+  return (
+    name
+      .split(/[\s._-]+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase())
+      .join("") || "U"
+  );
+}
+
+function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) {
+  const [page, setPage] = useState<Page>("control");
   const [sid, setSid] = useState("");
+  const [ctx, setCtx] = useState<Context>(emptyContext);
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [warn, setWarn] = useState("");
-  const [settings, setSettings] = useState(false);
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem("studio-theme") ?? "dark",
+  const [busyGenerate, setBusyGenerate] = useState(false);
+  const [collapsed, setCollapsed] = useState(
+    () => localStorage.getItem("studio-nav") === "collapsed",
   );
+  const [navOpen, setNavOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(true);
+  const [menu, setMenu] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem("studio-theme") ?? "light");
+  const { catalog } = useCatalog();
   useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("studio-theme", theme);
   }, [theme]);
   useEffect(() => {
+    localStorage.setItem("studio-nav", collapsed ? "collapsed" : "expanded");
+  }, [collapsed]);
+  const loadPrefs = useCallback(() => {
     api<Prefs>("/settings")
-      .then(setPrefs)
+      .then((p) => {
+        setPrefs(p);
+        setWarn("");
+      })
       .catch((e) => setWarn(errorMessage(e)));
   }, []);
-  const tabs = {
-    Projects: Layers,
-    Generate: Layers,
-    Review: ClipboardList,
-    Approved: CheckCheck,
-  };
+  useEffect(loadPrefs, [loadPrefs]);
+
+  function go(next: Page) {
+    setPage(next);
+    setNavOpen(false);
+    setMenu(false);
+    if (inStudio(next)) setStudioOpen(true);
+    window.scrollTo({ top: 0 });
+  }
+  const project = catalog.projects.find((p) => p.project_id === ctx.project_id);
+  const feature = catalog.features.find((f) => f.feature_id === ctx.feature_id);
+  const release = catalog.releases.find((r) => r.release_id === ctx.release_id);
+  const name = auth.account?.name ?? "Local workspace";
+  const crumbs = inStudio(page)
+    ? ["Requirements Studio", titles[page]]
+    : admin.some((a) => a.page === page)
+      ? ["Administration", titles[page]]
+      : page === "settings"
+        ? ["Settings", titles[page]]
+        : [titles[page]];
+
+  function navItem({ page: target, label, icon: Icon, soon }: NavItem) {
+    return (
+      <button
+        key={target}
+        className={"ni" + (page === target ? " on" : "") + (soon ? " dim" : "")}
+        aria-current={page === target ? "page" : undefined}
+        title={label}
+        onClick={() => go(target)}
+      >
+        <Icon aria-hidden />
+        <span className="lbl">{label}</span>
+        {soon && <span className="soon">Soon</span>}
+      </button>
+    );
+  }
+
   return (
-    <>
-      <header>
-        <div className="shell mast">
-          <div className="brand">
-            <span className="brand-icon">
-              <Bot />
-            </span>
-            <div>
-              <strong>Requirements Studio</strong>
-              <small>AI-powered requirements engineering</small>
+    <div className={"app" + (theme === "dark" ? " dark" : "") + (collapsed ? " collapsed" : "") + (navOpen ? " navopen" : "")}>
+      <button className="nav-scrim" aria-label="Close navigation" onClick={() => setNavOpen(false)} />
+      <aside className="side" aria-label="Main navigation">
+        <button className="wm" onClick={() => go("control")} aria-label="QCOE Control Center">
+          <Logo surface="dark" height={26} className="wm-logo" />
+          <LogoMark className="wm-markimg" />
+          <span className="wm-prod">QCOE</span>
+        </button>
+        <div className="org" title="Organization context">
+          <span className="org-badge" aria-hidden>
+            TF
+          </span>
+          <span className="org-meta">
+            <b>Thought Frameworks</b>
+            <span>Local workspace</span>
+          </span>
+        </div>
+        <nav className="nav">
+          <div className="grp-title">Workspace</div>
+          {navItem({ page: "control", label: "Control Center", icon: LayoutDashboard })}
+          {navItem({ page: "projects", label: "Projects", icon: Folder })}
+          <button
+            className={"ni" + (inStudio(page) && collapsed ? " on" : "")}
+            aria-expanded={studioOpen}
+            title={collapsed ? "Requirements Studio" : undefined}
+            onClick={() => (collapsed ? go("generate") : setStudioOpen(!studioOpen))}
+          >
+            <FileText aria-hidden />
+            <span className="lbl">Requirements Studio</span>
+            <ChevronDown className={"chev lbl" + (studioOpen ? " open" : "")} aria-hidden />
+          </button>
+          {studioOpen && (
+            <div className="sub">
+              {studio.map((s) => (
+                <button
+                  key={s.page}
+                  className={"ni" + (page === s.page ? " on" : "")}
+                  aria-current={page === s.page ? "page" : undefined}
+                  onClick={() => go(s.page)}
+                >
+                  <span className="lbl">{s.label}</span>
+                </button>
+              ))}
             </div>
+          )}
+          <div className="grp-title">
+            Administration <span className="grp-soon">Coming soon</span>
           </div>
-          <div className="top-actions">
-            <button
-              className="icon"
-              aria-label={
-                "Switch to " + (theme === "dark" ? "light" : "dark") + " theme"
-              }
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-            >
-              {theme === "dark" ? <Sun /> : <Moon />}
-            </button>
-            <button
-              className="icon"
-              aria-label="Settings"
-              onClick={() => setSettings(true)}
-            >
-              <Settings2 />
-            </button>
-          </div>
-        </div>
-        <nav className="shell" aria-label="Workspace">
-          {(Object.keys(tabs) as Page[]).map((p) => {
-            const Icon = tabs[p];
-            return (
-              <button
-                aria-current={page === p ? "page" : undefined}
-                disabled={recording && p !== page}
-                key={p}
-                onClick={() => setPage(p)}
-              >
-                <Icon />
-                {p === "Approved" ? "Approved requirements" : p}
-              </button>
-            );
-          })}
+          {admin.map(navItem)}
+          <div className="grp-title">Configuration</div>
+          {navItem({ page: "settings", label: "Settings", icon: Settings2 })}
         </nav>
-      </header>
-      <main className="shell">
-        {warn && (
-          <p role="alert" className="notice error">
-            {warn}
-          </p>
-        )}
-        <div hidden={page !== "Generate"}>
-          <Generate
-            onRecordingChange={setRecording}
-            prefs={prefs}
-            onReview={(id) => {
-              setSid(id);
-              setPage("Review");
-            }}
-          />
+        <div className="side-foot">
+          <button
+            className="ni hide-sm"
+            onClick={() => setCollapsed(!collapsed)}
+            aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
+          >
+            {collapsed ? <ChevronsRight aria-hidden /> : <ChevronsLeft aria-hidden />}
+            <span className="lbl">Collapse navigation</span>
+          </button>
+          {navItem({ page: "help", label: "Help & documentation", icon: HelpCircle })}
+          <div className="me">
+            <span className="av" aria-hidden>
+              {initials(name)}
+            </span>
+            <span className="lbl">
+              <b>{name}</b>
+              <span>{auth.enforced ? auth.account?.email : "Sign-in not enforced"}</span>
+            </span>
+            {auth.enforced && (
+              <button className="iconbtn" aria-label="Sign out" onClick={() => setLeaving(true)}>
+                <LogOut />
+              </button>
+            )}
+          </div>
         </div>
-        {page === "Projects" && <Projects/>}
-        {(page === "Review" || page === "Approved") && (
-          <Review
-            key={page}
-            approved={page === "Approved"}
-            sid={sid}
-            setSid={setSid}
-          />
-        )}
-      </main>
-      <footer className="shell app-footer">
-        <Monitor />
-        Local workspace
-        <span>
-          {prefs?.provider_label ?? "Provider offline"}
-          {prefs ? " / " + prefs.model : ""}
-        </span>
-      </footer>
-      {settings && (
-        <Settings
-          prefs={prefs}
-          save={setPrefs}
-          close={() => setSettings(false)}
-        />
+      </aside>
+      <div className="main">
+        <header className="top">
+          <button className="iconbtn menu-btn" aria-label="Open navigation" onClick={() => setNavOpen(true)}>
+            <Menu />
+          </button>
+          <nav className="crumbs" aria-label="Breadcrumb">
+            {crumbs.map((c, i) => (
+              <span key={c} className="row gap-sm">
+                {i > 0 && <span className="sep">/</span>}
+                {i === crumbs.length - 1 ? <b>{c}</b> : <span>{c}</span>}
+              </span>
+            ))}
+          </nav>
+          {project && (
+            <span className="ctx-chip hide-sm" title="Current workspace context">
+              <FolderTree aria-hidden />
+              {[project.name, feature?.name, release?.name].filter(Boolean).join(" · ")}
+            </span>
+          )}
+          <button className="iconbtn" aria-label="Notifications are coming soon" title="Notifications · coming soon" disabled>
+            <Bell />
+          </button>
+          <button
+            className="iconbtn"
+            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          >
+            {theme === "dark" ? <Sun /> : <Moon />}
+          </button>
+          <div className="profile">
+            <button
+              className="av light"
+              aria-label="Profile menu"
+              aria-expanded={menu}
+              aria-haspopup="menu"
+              onClick={() => setMenu(!menu)}
+            >
+              {initials(name)}
+            </button>
+            {menu && (
+              <div className="popover" role="menu" onKeyDown={(e) => e.key === "Escape" && setMenu(false)}>
+                <div className="pi" style={{ cursor: "default" }}>
+                  <span>
+                    <b>{name}</b>
+                    <br />
+                    <span className="meta">{auth.account?.email ?? "Local workspace"}</span>
+                  </span>
+                </div>
+                <hr />
+                <button className="pi" role="menuitem" onClick={() => go("settings")}>
+                  <Settings2 aria-hidden />
+                  AI Settings
+                </button>
+                <button className="pi" role="menuitem" onClick={() => go("help")}>
+                  <HelpCircle aria-hidden />
+                  Help & documentation
+                </button>
+                {auth.enforced && (
+                  <button className="pi" role="menuitem" onClick={() => { setMenu(false); setLeaving(true); }}>
+                    <LogOut aria-hidden />
+                    Sign out
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </header>
+        <main className="content" id="main">
+          {warn && (
+            <div className="mb">
+              <Note tone="warn" role="alert">
+                {warn}
+              </Note>
+            </div>
+          )}
+          {page === "control" && (
+            <ControlCenter
+              go={go}
+              openProject={(id) => {
+                setCtx({ ...emptyContext, project_id: id });
+                go("projects");
+              }}
+              startIn={(c) => {
+                setCtx(c);
+                go("generate");
+              }}
+            />
+          )}
+          {page === "projects" && (
+            <Projects
+              selected={ctx.project_id}
+              onSelect={(id) => setCtx(id === ctx.project_id ? ctx : { ...emptyContext, project_id: id })}
+              onGenerate={(c) => {
+                setCtx(c);
+                go("generate");
+              }}
+              onReview={(c, session) => {
+                setCtx(c);
+                setSid(session ?? "");
+                go("review");
+              }}
+            />
+          )}
+          {/* Generate stays mounted so recordings, sources and running analyses survive navigation. */}
+          <div hidden={page !== "generate"}>
+            <Generate
+              prefs={prefs}
+              context={ctx}
+              onContext={setCtx}
+              onBusy={setBusyGenerate}
+              onReview={(id) => {
+                setSid(id);
+                go("review");
+              }}
+              onSettings={() => go("settings")}
+              onCreateProject={() => go("projects")}
+            />
+          </div>
+          {(page === "review" || page === "approved") && (
+            <Review
+              key={page}
+              approved={page === "approved"}
+              sid={sid}
+              setSid={setSid}
+              context={ctx}
+              onContext={setCtx}
+            />
+          )}
+          {page === "history" && (
+            <History
+              onReview={(id) => {
+                setSid(id);
+                go("review");
+              }}
+            />
+          )}
+          {page === "settings" && <Settings prefs={prefs} save={setPrefs} />}
+          {page === "help" && <Help />}
+          <Previews page={page} />
+        </main>
+      </div>
+      {leaving && (
+        <Confirm
+          title="Sign out?"
+          confirm="Sign out"
+          onClose={() => setLeaving(false)}
+          onConfirm={() => {
+            setLeaving(false);
+            onSignOut();
+          }}
+        >
+          {busyGenerate
+            ? "An analysis or recording is in progress in this browser. Signing out discards unsent sources and recordings. Analyses already submitted continue on the server."
+            : "Your session will end on this device."}
+        </Confirm>
       )}
-    </>
+    </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+
+function Root() {
+  const [auth, setAuth] = useState<AuthState | null>(null);
+  const [error, setError] = useState("");
+  const check = useCallback(() => {
+    api<AuthState>("/auth/session")
+      .then((s) => {
+        setCsrf(s.csrf);
+        setAuth(s);
+        setError("");
+      })
+      .catch((e) => setError(errorMessage(e)));
+  }, []);
+  useEffect(check, [check]);
+  useEffect(() => {
+    const expired = () => {
+      setCsrf(null);
+      setAuth((a) => (a?.enforced ? { authenticated: false, enforced: true, configured: true } : a));
+    };
+    window.addEventListener("auth-required", expired);
+    return () => window.removeEventListener("auth-required", expired);
+  }, []);
+  const theme = localStorage.getItem("studio-theme") === "dark" ? " dark" : "";
+  if (!auth)
+    return (
+      <div className={"app" + theme}>
+        <div className="boot" role="status">
+          {error ? (
+            <Note tone="bad" role="alert">
+              {error}
+            </Note>
+          ) : (
+            "Loading QCOE…"
+          )}
+        </div>
+      </div>
+    );
+  if (auth.enforced && !auth.authenticated)
+    return (
+      <div className="app">
+        <Login
+          configured={auth.configured !== false}
+          onSignedIn={(s) => {
+            setCsrf(s.csrf);
+            setAuth(s);
+          }}
+        />
+      </div>
+    );
+  return (
+    <Shell
+      auth={auth}
+      onSignOut={() => {
+        api("/auth/logout", { method: "POST" })
+          .catch(() => undefined)
+          .finally(() => {
+            setCsrf(null);
+            setAuth({ authenticated: false, enforced: true, configured: true });
+          });
+      }}
+    />
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <Root />
+  </StrictMode>,
+);

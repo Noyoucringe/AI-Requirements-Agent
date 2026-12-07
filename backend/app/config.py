@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     max_files_per_analysis: int = Field(10, ge=1, le=50)
     processor_timeout_seconds: int = Field(900, ge=5, le=7200)
     analysis_timeout_seconds: int = Field(3600, ge=30, le=14400)
+    # Local single-account authentication. Accounts live in MongoDB as scrypt hashes and are
+    # created with `python -m backend.account`; no credential is configured here.
+    auth_required: bool = True
+    auth_session_hours: float = Field(8, gt=0, le=168)
+    auth_max_attempts: int = Field(5, ge=1, le=50)
+    auth_lockout_minutes: float = Field(15, gt=0, le=1440)
     backend_host: Literal["127.0.0.1", "localhost"] = "127.0.0.1"
     backend_port: int = Field(8000, ge=1, le=65535)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"

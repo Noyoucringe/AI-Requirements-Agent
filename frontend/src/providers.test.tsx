@@ -80,134 +80,145 @@ function stubFetch(handler: (path: string) => unknown) {
   return calls;
 }
 
-function dialog() {
-  HTMLDialogElement.prototype.showModal = vi.fn();
-  HTMLDialogElement.prototype.close = vi.fn();
-}
+const discovered = {
+  provider: "groq",
+  models: ["openai/gpt-oss-120b", "llama-3.3-70b"],
+  reachable: true,
+  source: "discovery",
+  detail: "",
+};
 
-it("lists providers, marks unconfigured ones and shows the endpoint kind", async () => {
-  dialog();
-  stubFetch(() => ({
-    provider: "groq",
-    models: ["openai/gpt-oss-120b", "llama-3.3-70b"],
-    reachable: true,
-    source: "discovery",
-    detail: "",
-  }));
-  render(<Settings prefs={prefs} save={() => {}} close={() => {}} />);
-  const select = screen.getByLabelText("Provider") as HTMLSelectElement;
-  expect([...select.options].map((o) => o.text)).toEqual([
-    "Groq",
-    "OpenAI (not configured)",
-    "LM Studio",
-  ]);
-  expect(screen.getByText("Cloud provider")).toBeTruthy();
-  expect(screen.getByText(/api\.groq\.com/)).toBeTruthy();
+it("lists providers by group, marks unconfigured ones and discovers models", async () => {
+  stubFetch(() => discovered);
+  render(<Settings prefs={prefs} save={() => {}} />);
+  const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+  expect(radios.map((r) => r.value)).toEqual(["groq", "openai", "lmstudio"]);
+  expect(screen.getByText("Cloud providers")).toBeTruthy();
+  expect(screen.getAllByText("Local inference").length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/api\.groq\.com/).length).toBeGreaterThan(0);
+  expect(screen.getByText("Not configured")).toBeTruthy();
   await waitFor(() => {
     const models = screen.getByLabelText("Model") as HTMLSelectElement;
     expect([...models.options].map((o) => o.value)).toContain("llama-3.3-70b");
   });
+  // Credentials are never displayed, only whether one exists on the server.
+  expect(document.body.textContent).not.toMatch(/gsk_|sk-/);
+  expect(screen.getByText("Configured on the server")).toBeTruthy();
 });
 
 it("falls back to manual model entry when discovery is unavailable", async () => {
-  dialog();
   stubFetch(() => ({
     provider: "groq",
     models: [],
-    reachable: false,
+    reachable: true,
     source: "manual",
     detail: "This provider listed no models. Enter one manually.",
   }));
-  render(<Settings prefs={prefs} save={() => {}} close={() => {}} />);
-  await waitFor(() => {
-    expect(screen.getByText(/Enter one manually/)).toBeTruthy();
-  });
+  render(<Settings prefs={prefs} save={() => {}} />);
+  await waitFor(() => expect(screen.getByText(/Enter one manually/)).toBeTruthy());
   const input = screen.getByLabelText("Model") as HTMLInputElement;
   expect(input.tagName).toBe("INPUT");
+  fireEvent.change(input, { target: { value: "-bad model" } });
+  expect(screen.getByText(/Start with a letter or number/)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Test Connection" }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(input, { target: { value: "manual-model" } });
   expect(input.value).toBe("manual-model");
+  expect((screen.getByRole("button", { name: "Save Configuration" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-it("switches to a local provider and remembers its model", async () => {
-  dialog();
-  stubFetch(() => ({
-    provider: "lmstudio",
-    models: [],
-    reachable: true,
-    source: "manual",
-    detail: "",
-  }));
-  render(<Settings prefs={prefs} save={() => {}} close={() => {}} />);
-  fireEvent.change(screen.getByLabelText("Provider"), {
-    target: { value: "lmstudio" },
-  });
-  await waitFor(() => {
-    expect(screen.getByText("Local inference")).toBeTruthy();
-  });
-  expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("local-model");
+it("switches to a local provider, remembers its model and reports reachability", async () => {
+  stubFetch((path) =>
+    path.includes("lmstudio")
+      ? { provider: "lmstudio", models: ["local-model"], reachable: true, source: "discovery", detail: "" }
+      : discovered,
+  );
+  render(<Settings prefs={prefs} save={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: /LM Studio/ }));
+  await waitFor(() => expect(screen.getByText("Local server reachable")).toBeTruthy());
+  expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("local-model");
   expect(screen.getByText("No key required")).toBeTruthy();
 });
 
-it("blocks saving for a provider without a server credential", async () => {
-  dialog();
-  stubFetch(() => ({
-    provider: "openai",
-    models: [],
-    reachable: false,
-    source: "manual",
-    detail: "Not configured. Add this provider's API key to the local .env file.",
-  }));
-  render(<Settings prefs={prefs} save={() => {}} close={() => {}} />);
-  fireEvent.change(screen.getByLabelText("Provider"), {
-    target: { value: "openai" },
-  });
-  await waitFor(() => {
-    expect(screen.getByText(/API key needed in the server/)).toBeTruthy();
-  });
-  expect((screen.getByRole("button", { name: "Save configuration", hidden: true }) as HTMLButtonElement).disabled).toBe(
-    true,
+it("reports an unreachable local server without inventing a status", async () => {
+  stubFetch((path) =>
+    path.includes("lmstudio")
+      ? { provider: "lmstudio", models: [], reachable: false, source: "manual", detail: "Could not reach the local server." }
+      : discovered,
   );
+  render(<Settings prefs={prefs} save={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: /LM Studio/ }));
+  await waitFor(() => expect(screen.getByText("Local server not reachable")).toBeTruthy());
+  expect(screen.queryByText("Local server reachable")).toBeNull();
 });
 
-it("saves the selected provider and reports structured-output support", async () => {
-  dialog();
-  const saved: Prefs[] = [];
+it("blocks saving and testing a provider without a server credential", async () => {
+  stubFetch(() => ({ provider: "openai", models: [], reachable: false, source: "manual", detail: "Not configured." }));
+  render(<Settings prefs={prefs} save={() => {}} />);
+  fireEvent.click(screen.getByRole("radio", { name: /OpenAI/ }));
+  await waitFor(() => expect(screen.getByText(/OpenAI is not configured on the server/)).toBeTruthy());
+  expect((screen.getByRole("button", { name: "Save Configuration" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Test Connection" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("tests the selected provider without saving or changing the active provider", async () => {
   const calls = stubFetch((path) =>
-    path.includes("/settings/test")
+    path === "/api/settings/test"
       ? {
           status: "connected",
-          provider: "groq",
-          model: "openai/gpt-oss-120b",
-          local: false,
+          provider: "lmstudio",
+          model: "local-model",
+          local: true,
           connectivity: "ok",
           structured_output: "ok",
           detail: "",
         }
-      : path.includes("/settings/models")
-        ? { provider: "groq", models: [], reachable: true, source: "manual", detail: "" }
-        : prefs,
+      : path.includes("lmstudio")
+        ? { provider: "lmstudio", models: ["local-model"], reachable: true, source: "discovery", detail: "" }
+        : discovered,
   );
-  render(<Settings prefs={prefs} save={(p) => saved.push(p)} close={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "Save and test connection", hidden: true }));
-  await waitFor(() => {
-    expect(screen.getByRole("status", { hidden: true }).textContent).toContain("Structured output is supported");
-  });
-  const put = calls.find(([, options]) => options?.method === "PUT");
-  expect(put).toBeTruthy();
-  expect(JSON.parse(String(put?.[1]?.body))).toEqual({
+  const saved: Prefs[] = [];
+  render(<Settings prefs={prefs} save={(p) => saved.push(p)} />);
+  fireEvent.click(screen.getByRole("radio", { name: /LM Studio/ }));
+  await waitFor(() => expect(screen.getByText("Local server reachable")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("Structured output is supported"),
+  );
+  const test = calls.find(([path]) => path === "/api/settings/test")!;
+  expect(JSON.parse(String(test[1]?.body))).toEqual({ provider: "lmstudio", model: "local-model" });
+  expect(calls.some(([, o]) => o?.method === "PUT")).toBe(false);
+  expect(saved).toHaveLength(0);
+  expect(screen.getByText("Supported")).toBeTruthy();
+  // The active configuration panel still shows the saved provider.
+  expect(screen.getByText("Groq", { selector: "dd" })).toBeTruthy();
+});
+
+it("saves only provider, model and speech preferences", async () => {
+  const calls = stubFetch((path) =>
+    path === "/api/settings" ? { ...prefs, model: "llama-3.3-70b" } : discovered,
+  );
+  const saved: Prefs[] = [];
+  render(<Settings prefs={prefs} save={(p) => saved.push(p)} />);
+  const save = screen.getByRole("button", { name: "Save Configuration" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  await waitFor(() => expect(screen.getByRole("option", { name: "llama-3.3-70b" })).toBeTruthy());
+  fireEvent.change(screen.getByLabelText("Model"), { target: { value: "llama-3.3-70b" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(saved).toHaveLength(1));
+  const put = calls.find(([, o]) => o?.method === "PUT")!;
+  expect(JSON.parse(String(put[1]?.body))).toEqual({
     provider: "groq",
-    model: "openai/gpt-oss-120b",
+    model: "llama-3.3-70b",
     beam_size: 5,
     vad_filter: true,
   });
-  expect(String(put?.[1]?.body)).not.toContain("base_url");
-  expect(saved).toHaveLength(1);
+  expect(String(put[1]?.body)).not.toContain("base_url");
+  expect(screen.getByRole("status").textContent).toMatch(/New analyses use Groq/);
 });
 
 it("reports a provider that connects but cannot produce structured output", async () => {
-  dialog();
   stubFetch((path) =>
-    path.includes("/settings/test")
+    path === "/api/settings/test"
       ? {
           status: "connected",
           provider: "groq",
@@ -217,15 +228,14 @@ it("reports a provider that connects but cannot produce structured output", asyn
           structured_output: "unsupported",
           detail: "The provider returned invalid structured output.",
         }
-      : path.includes("/settings/models")
-        ? { provider: "groq", models: [], reachable: true, source: "manual", detail: "" }
-        : prefs,
+      : discovered,
   );
-  render(<Settings prefs={prefs} save={() => {}} close={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "Save and test connection", hidden: true }));
+  render(<Settings prefs={prefs} save={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
   await waitFor(() => {
-    const text = screen.getByRole("status", { hidden: true }).textContent ?? "";
+    const text = screen.getByRole("status").textContent ?? "";
     expect(text).toContain("structured output is not supported");
     expect(text).toContain("invalid structured output");
   });
+  expect(screen.getByText("Not supported")).toBeTruthy();
 });

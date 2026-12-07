@@ -19,3 +19,6 @@ dump/
 *.archive
 *.pem
 *.key
+
+# Company brand assets are supplied locally and are not published.
+frontend/public/brand/

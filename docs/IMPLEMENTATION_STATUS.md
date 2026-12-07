@@ -133,3 +133,49 @@ New focused coverage: canonical endpoints and profiles, legacy variable compatib
 ### Outstanding runtime verification and blockers
 
 The six-input Edge media smoke test and the three real speech tests remain blocked by the pre-existing Whisper and OpenBLAS memory allocation failure, which this phase was instructed to leave for Phase 6. Vitest needed --no-file-parallelism on this host because parallel workers exhausted available memory. No live provider was exercised: real Groq, Gemini, OpenAI, OpenRouter, LM Studio and Ollama calls, their discovery responses and their structured-output support still need a manual run with private credentials. Neither LM Studio nor Ollama is installed on this host and no model was downloaded. Restart the backend to load the provider API.
+
+## Phase 5 QCOE enterprise workspace and authentication, 7 December 2026
+
+### Phase 4 corrections (committed separately in cc425bf)
+
+A named provider no longer inherits another provider's endpoint from the legacy `LLM_BASE_URL` default, and a named provider configured with another provider's canonical endpoint is rejected. Local profiles accept loopback addresses only. The evaluation stage receives only the time that remains before the analysis deadline after the persistence reserve; with less than one second left it is skipped with an explicit notice and the requirements are kept without scores. Token totals sum only reported fields, and each field reports complete, partial or unavailable coverage.
+
+### Implemented
+
+| Area | Status |
+| --- | --- |
+| Sign-in | Functional. Split-screen login, server-enforced sessions, CSRF, throttling, sign-out. One local account created with `python -m backend.account` |
+| Application shell | Functional. Sidebar with collapse and mobile drawer, breadcrumbs, workspace context, light and dark themes, profile menu |
+| Control Center | Functional from live catalog counts. Users & access and the four lower panels are labelled previews |
+| Projects | Functional. Search, sort, create and edit projects, features and releases, overview, requirements and analysis tabs. Documents, Project Briefs, Architecture and Release Plans tabs are previews |
+| AI-Assisted Setup | Functional. Context gating, drag-and-drop upload with server limits and kind detection, written context and stakeholder notes, real MediaRecorder recording with level meter that survives navigation, source queue, server-reported processing stages, clarifications from generated records. Connected-system imports and AI recommended setup are previews |
+| Review | Functional master-detail with filters, sorting, evidence, rubric components, flags, rewrite drawer, history drawer, confirmed deletion, mobile list/detail switching |
+| Approved | Functional table with read-only detail drawer |
+| Analysis History | Functional. Current versus originally generated counts, coverage, provider, model, token coverage, duration, detail drawer, confirmed deletion |
+| AI Settings | Functional. Grouped providers, credential availability without values, discovery or validated manual model entry, local reachability, Test Connection without saving, Save Configuration for new analyses, speech preferences |
+| Administration modules | Previews only: Organization Structure, Users & Roles, Enterprise Integrations, Governance & AI Policies, Security & Audit |
+
+Authorization is enforced by an ASGI middleware on every `/api` route except sign-in, session status and health, including catalog, requirements, analyses and provider settings. Sessions are random tokens stored as SHA-256 digests with an expiry and TTL index; the cookie is HttpOnly and SameSite=Strict. State-changing requests require the per-session CSRF token header, which the browser keeps in memory only. Failed sign-ins are throttled per client and email in a bounded table. Passwords are scrypt hashes. Credentials and provider keys never reach the frontend.
+
+Brand: fonts are served locally from Fontsource (SIL Open Font License). The Thought Frameworks logo PNGs from the design handover are used unaltered from `frontend/public/brand/`, which git ignores because the assets are not authorized for publication; a text wordmark replaces them when absent. Handover screenshots, prototype data and demo passwords were not imported.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Frontend tests (Vitest, `--no-file-parallelism`) | 29 passed across five files, including new login, CSRF, Control Center, History, module preview, processing-stage and deletion-confirmation tests |
+| ESLint, TypeScript | Passed |
+| Production Vite build | Passed |
+| Ruff check | Passed |
+| Backend tests, full suite including media and Edge browser tests (live provider excluded) | 95 passed in 114 s |
+| New authentication tests | 11 passed |
+| Edge browser smoke test (`test_browser_six_inputs`) | Passed with sign-in enforced: synthetic account, wrong-password rejection, provider test, project creation, Word, Excel, audio, video, text and a synthetic-microphone recording kept across navigation, local transcription, review, AI rewrite, approval, approved table, history, overflow checks at 1440, 1024 and 390 px, sign-out invalidation |
+| Visual inspection | Performed in the built-in browser against a disposable test database and the loopback provider fixture: Login, Control Center, Projects, AI-Assisted Setup, completed processing view with clarifications, Review, Rewrite drawer, Approved, Analysis History and AI Settings at 1366×768 in light mode; Settings and AI-Assisted Setup in dark mode; Control Center at 390 px. Fixes made from it: sidebar label truncation, History table width at 1366 px, approved ID wrapping, provider radio rendering, pluralization |
+| Live provider inference | Not run. No live quota was consumed |
+
+### Limitations and blockers
+
+- One account only; no registration, roles, single sign-on or password reset. The throttle table is in memory and resets on restart. The cookie is not Secure because the service is HTTP on loopback; HTTPS is required before network exposure.
+- The in-progress processing stages were exercised by the Edge run and unit tests; in visual inspection the loopback fixture completed too fast to capture the running state on screen.
+- Dark mode was not inspected on every screen, and 1920 and 1024 px were checked only by the automated overflow assertions.
+- Live Groq inference, local LM Studio and Ollama inference, the dependency vulnerability review, the technical architecture document and the installation guide remain open from the demonstration blocker list.

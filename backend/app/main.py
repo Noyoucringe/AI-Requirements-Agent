@@ -16,6 +16,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .ai import Provider, Usage
+from .auth import RequireSession, make_router
 from .catalog import CONTEXT, migrate, router, validate
 from .config import STATE, settings
 from .db import Store, now, uid
@@ -106,12 +107,15 @@ def make_app(cfg=None, provider=None):
 
     app = FastAPI(title="Requirements Studio", version="1.0", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(make_router(cfg))
+    # Authorization runs inside the origin and size checks.
+    app.add_middleware(RequireSession, cfg=cfg)
     app.add_middleware(LocalRequests, cfg=cfg)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.origins,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-CSRF-Token"],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 

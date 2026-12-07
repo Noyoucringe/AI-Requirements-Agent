@@ -133,19 +133,28 @@ async def listing(kind: Kind, request: Request, project_id: str | None = None):
     db = request.app.state.store.db
     query = {"project_id": project_id} if project_id else {}
     rows = await db[kind].find(query, {"_id": 0}).sort("name", 1).to_list()
-    if kind == "projects":
-        for row in rows:
-            scope = {"project_id": row["project_id"]}
-            counts = {
-                s: await db.requirements.count_documents(dict(scope, status=s))
-                for s in ("pending", "approved", "rejected")
-            }
-            row["counts"] = {
-                **counts,
-                "total": sum(counts.values()),
-                "features": await db.features.count_documents(scope),
-                "releases": await db.releases.count_documents(scope),
-            }
+    key = KEYS[kind]
+    for row in rows:
+        # Requirements exist only once an analysis completes, so failed or unfinished analyses
+        # never inflate these counts.
+        scope = {key: row[key]}
+        counts = {
+            s: await db.requirements.count_documents(dict(scope, status=s))
+            for s in ("pending", "approved", "rejected")
+        }
+        row["counts"] = {**counts, "total": sum(counts.values())}
+        if kind == "projects":
+            row["counts"].update(
+                features=await db.features.count_documents(scope),
+                releases=await db.releases.count_documents(scope),
+                analyses=await db.analysis_sessions.count_documents(
+                    dict(scope, status="completed")
+                ),
+                failed=await db.analysis_sessions.count_documents(dict(scope, status="failed")),
+                active=await db.analysis_sessions.count_documents(
+                    dict(scope, status={"$in": ["queued", "processing", "failing"]})
+                ),
+            )
     return rows
 
 

@@ -488,6 +488,7 @@ def test_extraction_near_the_deadline_keeps_requirements(provider_server):
         # The reserve consumes the whole window, so no evaluation time remains.
         analysis_timeout_seconds=30,
         persistence_reserve_seconds=30,
+        auth_required=False,
     )
     try:
         with TestClient(make_app(cfg), base_url="http://localhost") as c:

@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { Review } from "./Review";
+import { emptyContext } from "./Projects";
 import type { Evaluation, RecordItem } from "./api";
 
 afterEach(() => {
@@ -104,9 +105,9 @@ function serve(rows: RecordItem[]) {
 
 it("shows the score, justification, assumptions and the review disclaimer", async () => {
   const fetcher = serve([record()]);
-  render(<Review approved={false} sid="s" setSid={() => {}} />);
+  render(<Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
   const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
-    .closest("section")!;
+    .closest("aside")!;
   expect(within(panel).getByText("72")).toBeTruthy();
   expect(within(panel).getAllByText("Mostly supported").length).toBeGreaterThan(0);
   expect(within(panel).getByText(/Status · evaluated/)).toBeTruthy();
@@ -117,8 +118,8 @@ it("shows the score, justification, assumptions and the review disclaimer", asyn
   expect(within(panel).getByText("Unsupported claims")).toBeTruthy();
   expect(within(panel).getByText(/two second limit/)).toBeTruthy();
   expect(within(panel).getByText("Clarification questions")).toBeTruthy();
-  expect(within(panel).getByText("Score limits applied")).toBeTruthy();
-  expect(within(panel).getByText(/source grounding/)).toBeTruthy();
+  expect(within(panel).getByText(/Score limits applied/)).toBeTruthy();
+  expect(within(panel).getByText(/source grounding/i)).toBeTruthy();
   expect(
     within(panel).getByText(/heuristic review aid, not a calibrated/),
   ).toBeTruthy();
@@ -126,9 +127,9 @@ it("shows the score, justification, assumptions and the review disclaimer", asyn
   expect(screen.getByText(/180 total tokens/)).toBeTruthy();
   expect(screen.getByText(/10 requests · 2 retries/)).toBeTruthy();
   expect(screen.getByText(/9.3s processing · 4.5s inference/)).toBeTruthy();
-  expect(screen.getByText("evaluated").closest("span")!.textContent).toContain("1");
+  expect(screen.getByText("Evaluated").closest("div")!.textContent).toBe("Evaluated1");
 
-  fireEvent.click(within(panel).getByRole("button", { name: "Reevaluate" }));
+  fireEvent.click(screen.getByRole("button", { name: "Reevaluate" }));
   await waitFor(() =>
     expect(
       fetcher.mock.calls.some(([url]) =>
@@ -167,9 +168,9 @@ it.each(["failed", "unavailable", "required"] as const)(
         },
       }),
     ]);
-    render(<Review approved={false} sid="s" setSid={() => {}} />);
+    render(<Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
     const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
-      .closest("section")!;
+      .closest("aside")!;
     expect(within(panel).getAllByText("Not evaluated").length).toBeGreaterThan(0);
     expect(within(panel).getByText(/quota or rate limit/)).toBeTruthy();
     expect(within(panel).queryByText("72")).toBeNull();
@@ -179,25 +180,29 @@ it.each(["failed", "unavailable", "required"] as const)(
 
 it("treats a legacy record without evaluation fields as not evaluated", async () => {
   serve([record({ evaluation: undefined })]);
-  render(<Review approved={false} sid="s" setSid={() => {}} />);
+  render(<Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
   const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
-    .closest("section")!;
+    .closest("aside")!;
   expect(within(panel).getAllByText("Not evaluated").length).toBeGreaterThan(0);
   expect(within(panel).getByText(/Status · not evaluated/)).toBeTruthy();
   expect(
     within(panel).getByText(/No evaluation has been recorded/),
   ).toBeTruthy();
-  expect(within(panel).getByRole("button", { name: "Reevaluate" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Reevaluate" })).toBeTruthy();
 });
 
 it("hides rewrite and reevaluate controls on approved requirements", async () => {
   serve([record({ status: "approved", approved_at: new Date().toISOString() })]);
-  render(<Review approved sid="s" setSid={() => {}} />);
-  await screen.findByRole("heading", { name: "Context alignment" });
-  expect(screen.getByText("Frozen")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Rewrite" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Reevaluate" })).toBeNull();
-  // The score stays visible on a frozen record, in the card and in the detail panel.
+  render(<Review approved sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />);
+  // Approved requirements are listed in a table; the detail opens read-only.
+  fireEvent.click(await screen.findByRole("button", { name: "Renew loans" }));
+  const drawer = screen.getByRole("dialog");
+  await within(drawer).findByRole("heading", { name: "Context alignment" });
+  expect(within(drawer).getAllByText("Frozen").length).toBeGreaterThan(0);
+  for (const name of ["Rewrite", "Reevaluate", "Approve", "Reject"])
+    expect(within(drawer).queryByRole("button", { name })).toBeNull();
+  expect(within(drawer).getByRole("button", { name: "History" })).toBeTruthy();
+  // The score stays visible on a frozen record, in the table and in the detail panel.
   expect(screen.getAllByText("72").length).toBe(2);
 });
 
@@ -234,11 +239,11 @@ it("filters by alignment band and sorts the weakest requirements first", async (
   ];
   serve(rows);
   const { container } = render(
-    <Review approved={false} sid="s" setSid={() => {}} />,
+    <Review approved={false} sid="s" setSid={() => {}} context={emptyContext} onContext={() => {}} />,
   );
   await screen.findAllByText("Strong record");
   const titles = () =>
-    Array.from(container.querySelectorAll(".record-list strong")).map(
+    Array.from(container.querySelectorAll(".rq-t")).map(
       (n) => n.textContent,
     );
   expect(titles()).toEqual([

@@ -1,72 +1,786 @@
-import {useEffect,useState} from "react";
-import {api,errorMessage,json} from "./api";
+import { useEffect, useMemo, useState } from "react";
+import {
+  ClipboardList,
+  Folder,
+  FolderPlus,
+  History as HistoryIcon,
+  Pencil,
+  Plus,
+  Search,
+  WandSparkles,
+} from "lucide-react";
+import {
+  alignmentOf,
+  api,
+  errorMessage,
+  json,
+  shortDate,
+  type CatalogEntry,
+  type RecordItem,
+  type Session,
+} from "./api";
+import { AlignmentBar, Drawer, Empty, Note, PageHeader, Panel, Status, useToast } from "./ui";
 
-export type Context={project_id:string,feature_id:string,release_id:string};
-export const emptyContext:Context={project_id:"",feature_id:"",release_id:""};
-type Kind="projects"|"features"|"releases";
-type Entry={name:string,description:string,project_id:string,feature_id?:string,release_id?:string,counts?:Record<string,number>};
-const kinds:Kind[]=["projects","features","releases"];
-const keys={projects:"project_id",features:"feature_id",releases:"release_id"} as const;
-const labels={projects:"Project",features:"Feature",releases:"Release"};
-type Catalog=Record<Kind,Entry[]>;
-const empty:Catalog={projects:[],features:[],releases:[]};
+export type Context = { project_id: string; feature_id: string; release_id: string };
+export const emptyContext: Context = { project_id: "", feature_id: "", release_id: "" };
+type Kind = "projects" | "features" | "releases";
+type Catalog = Record<Kind, CatalogEntry[]>;
+const kinds: Kind[] = ["projects", "features", "releases"];
+const keys = { projects: "project_id", features: "feature_id", releases: "release_id" } as const;
+const labels = { projects: "Project", features: "Feature", releases: "Release" };
+const empty: Catalog = { projects: [], features: [], releases: [] };
 
-export function useCatalog(){
-  const [catalog,setCatalog]=useState<Catalog>(empty);
-  const [error,setError]=useState("");
-  const [tick,setTick]=useState(0);
-  useEffect(()=>{const refresh=()=>setTick(n=>n+1);window.addEventListener("catalog-changed",refresh);return ()=>window.removeEventListener("catalog-changed",refresh);},[]);
-  useEffect(()=>{let live=true;
-    Promise.all(kinds.map(k=>api<Entry[]>("/catalog/"+k))).then(rows=>{
-      if(live){setCatalog({projects:rows[0],features:rows[1],releases:rows[2]});setError("");}
-    }).catch(e=>{if(live)setError(errorMessage(e));});
-    return ()=>{live=false};
-  },[tick]);
-  return {catalog,error,reload:()=>setTick(n=>n+1)};
+export function useCatalog() {
+  const [catalog, setCatalog] = useState<Catalog>(empty);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const refresh = () => setTick((n) => n + 1);
+    window.addEventListener("catalog-changed", refresh);
+    return () => window.removeEventListener("catalog-changed", refresh);
+  }, []);
+  useEffect(() => {
+    let live = true;
+    Promise.all(kinds.map((k) => api<CatalogEntry[]>("/catalog/" + k)))
+      .then((rows) => {
+        if (live) {
+          setCatalog({ projects: rows[0], features: rows[1], releases: rows[2] });
+          setError("");
+        }
+      })
+      .catch((e) => {
+        if (live) setError(errorMessage(e));
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [tick]);
+  return { catalog, error, loading, reload: () => setTick((n) => n + 1) };
 }
 
-export function ContextName({value,catalog}:{value:Partial<Context>,catalog:Catalog}){
-  return <p className="muted">{kinds.map(k=>catalog[k].find(r=>r[keys[k]]===value[keys[k]])?.name||"Unmapped "+labels[k].toLowerCase()).join(" · ")}</p>;
+export const announceCatalog = () => window.dispatchEvent(new Event("catalog-changed"));
+
+export function contextNames(value: Partial<Context>, catalog: Catalog) {
+  return kinds.map(
+    (k) =>
+      catalog[k].find((r) => r[keys[k]] === value[keys[k]])?.name ||
+      "Unmapped " + labels[k].toLowerCase(),
+  );
 }
 
-export function ContextPicker({value,onChange,manage=false,create=false,disabled=false}:{value:Context,onChange:(v:Context)=>void,manage?:boolean,create?:boolean,disabled?:boolean}){
-  const {catalog,error,reload}=useCatalog();
-  const [editor,setEditor]=useState<{kind:Kind,id?:string,name:string,description:string}|null>(null);
-  const [problem,setProblem]=useState("");
-  const [saving,setSaving]=useState(false);
-  async function save(){
-    if(!editor)return;
-    setSaving(true);setProblem("");
-    try{
-      const body={name:editor.name,description:editor.description};
-      const row=await api<Entry>("/catalog/"+editor.kind+(editor.id?"/"+editor.id:""),json(editor.id?body:{...body,project_id:value.project_id||null},editor.id?"PUT":"POST"));
-      if(!editor.id)onChange(editor.kind==="projects"?{...emptyContext,project_id:row.project_id}:{...value,[keys[editor.kind]]:row[keys[editor.kind]]});
-      setEditor(null);reload();window.dispatchEvent(new Event("catalog-changed"));
-    }catch(e){setProblem(errorMessage(e));}finally{setSaving(false);}
+export function ContextName({ value, catalog }: { value: Partial<Context>; catalog: Catalog }) {
+  return <p className="meta">{contextNames(value, catalog).join(" › ")}</p>;
+}
+
+type Editing = { kind: Kind; id?: string; name: string; description: string; project_id?: string };
+
+/** Create or edit project, feature or release metadata through the existing catalog API. */
+function Editor({
+  editing,
+  onClose,
+  onSaved,
+}: {
+  editing: Editing;
+  onClose: () => void;
+  onSaved: (row: CatalogEntry) => void;
+}) {
+  const [draft, setDraft] = useState(editing);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState("");
+  const label = labels[draft.kind].toLowerCase();
+  async function save() {
+    setSaving(true);
+    setProblem("");
+    try {
+      const body = { name: draft.name.trim(), description: draft.description };
+      const row = await api<CatalogEntry>(
+        "/catalog/" + draft.kind + (draft.id ? "/" + draft.id : ""),
+        json(draft.id ? body : { ...body, project_id: draft.project_id || null }, draft.id ? "PUT" : "POST"),
+      );
+      announceCatalog();
+      onSaved(row);
+    } catch (e) {
+      setProblem(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
   }
-  const project=catalog.projects.find(r=>r.project_id===value.project_id);
-  return <section className={manage?"panel":""}>
-    <fieldset disabled={disabled||saving}><div className="filters">
-    {kinds.map(kind=>{const key=keys[kind];const rows=catalog[kind].filter(r=>kind==="projects"||r.project_id===value.project_id);
-      const selected=rows.find(r=>r[key]===value[key]);
-      return <div key={kind}><label>{labels[kind]}<select aria-label={"Select "+labels[kind]} value={value[key]} disabled={kind!=="projects"&&!value.project_id}
-        onChange={e=>{setEditor(null);onChange(kind==="projects"?{...emptyContext,project_id:e.target.value}:{...value,[key]:e.target.value});}}>
-        <option value="">{manage||create?"Select ":"All "}{labels[kind]}</option>{rows.map(r=><option key={r[key]} value={r[key]}>{r.name}</option>)}</select></label>
-        {(manage||create)&&<button disabled={kind!=="projects"&&!value.project_id} onClick={()=>{setProblem("");setEditor({kind,name:"",description:""});}}>New {labels[kind].toLowerCase()}</button>}
-        {manage&&selected&&<><button onClick={()=>{setProblem("");setEditor({kind,id:selected[key],name:selected.name,description:selected.description});}}>Edit {labels[kind].toLowerCase()}</button><p>{selected.description}</p></>}
-      </div>;
-    })}</div></fieldset>
-    {(error||problem)&&<p role="alert" className="notice error">{error||problem}</p>}
-    {manage&&!catalog.projects.length&&<p>Create a project to organize features, releases and requirements.</p>}
-    {manage&&project?.counts&&<div className="counts">{Object.entries(project.counts).map(([k,n])=><span key={k}><b>{n}</b> {k}</span>)}</div>}
-    {editor&&<form className="subsection" onSubmit={e=>{e.preventDefault();void save();}}><h3>{editor.id?"Edit":"New"} {labels[editor.kind].toLowerCase()}</h3>
-      <label>Name<input required maxLength={240} value={editor.name} onChange={e=>setEditor({...editor,name:e.target.value})}/></label>
-      <label>Description<textarea maxLength={4000} value={editor.description} onChange={e=>setEditor({...editor,description:e.target.value})}/></label>
-      <div className="actions"><button className="primary" disabled={saving||!editor.name.trim()}>Save</button><button type="button" disabled={saving} onClick={()=>setEditor(null)}>Cancel</button></div></form>}
-  </section>;
+  return (
+    <Drawer
+      title={(draft.id ? "Edit " : "New ") + label}
+      subtitle={draft.kind === "projects" ? "Names must be unique." : "Names must be unique within the project."}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} disabled={saving}>
+            Cancel
+          </button>
+          <button
+            className="btn primary"
+            form="catalog-editor"
+            type="submit"
+            disabled={saving || !draft.name.trim()}
+          >
+            {saving && <span className="spin" aria-hidden />}
+            Save
+          </button>
+        </>
+      }
+    >
+      <form
+        id="catalog-editor"
+        className="stack-v"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        {problem && (
+          <Note tone="bad" role="alert">
+            {problem}
+          </Note>
+        )}
+        <div className="field">
+          <label htmlFor="cat-name">Name</label>
+          <input
+            id="cat-name"
+            className="input"
+            required
+            maxLength={240}
+            value={draft.name}
+            autoFocus
+            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="cat-desc">Description</label>
+          <textarea
+            id="cat-desc"
+            className="textarea sm"
+            maxLength={4000}
+            value={draft.description}
+            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+          />
+          <span className="hint">Optional · up to 4,000 characters</span>
+        </div>
+      </form>
+    </Drawer>
+  );
 }
 
-export function Projects(){
-  const [value,setValue]=useState(emptyContext);
-  return <><div className="page-heading"><h1>Projects</h1></div><ContextPicker value={value} onChange={setValue} manage/></>;
+export function ContextPicker({
+  value,
+  onChange,
+  manage = false,
+  create = false,
+  disabled = false,
+}: {
+  value: Context;
+  onChange: (v: Context) => void;
+  manage?: boolean;
+  create?: boolean;
+  disabled?: boolean;
+}) {
+  const { catalog, error } = useCatalog();
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const complete = Object.values(value).every(Boolean);
+  return (
+    <>
+      <fieldset className="ctx-grid" disabled={disabled} style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="sr-only">Generation context</legend>
+        {kinds.map((kind) => {
+          const key = keys[kind];
+          const rows = catalog[kind].filter((r) => kind === "projects" || r.project_id === value.project_id);
+          const selected = rows.find((r) => r[key] === value[key]);
+          const locked = kind !== "projects" && !value.project_id;
+          return (
+            <div className="field" key={kind}>
+              <label htmlFor={"ctx-" + kind}>{labels[kind]}</label>
+              <select
+                id={"ctx-" + kind}
+                className="select"
+                aria-label={"Select " + labels[kind]}
+                value={value[key]}
+                disabled={locked}
+                onChange={(e) =>
+                  onChange(
+                    kind === "projects"
+                      ? { ...emptyContext, project_id: e.target.value }
+                      : { ...value, [key]: e.target.value },
+                  )
+                }
+              >
+                <option value="">
+                  {manage || create ? "Select a " : "All "}
+                  {labels[kind].toLowerCase()}
+                  {manage || create ? "" : "s"}
+                </option>
+                {rows.map((r) => (
+                  <option key={r[key]} value={r[key]}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+              {(manage || create) && (
+                <div className="row gap-sm">
+                  <button
+                    type="button"
+                    className="linkbtn ctx-new"
+                    disabled={locked}
+                    onClick={() =>
+                      setEditing({ kind, name: "", description: "", project_id: value.project_id })
+                    }
+                  >
+                    <Plus aria-hidden />
+                    New {labels[kind].toLowerCase()}
+                  </button>
+                  {manage && selected && (
+                    <button
+                      type="button"
+                      className="linkbtn ctx-new"
+                      onClick={() =>
+                        setEditing({
+                          kind,
+                          id: selected[key],
+                          name: selected.name,
+                          description: selected.description,
+                        })
+                      }
+                    >
+                      <Pencil aria-hidden />
+                      Edit {labels[kind].toLowerCase()}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {(manage || create) && (
+          <span className={"ctx-state st " + (complete ? "ok" : "warn")}>
+            {complete
+              ? "Context complete"
+              : !value.project_id
+                ? "Select a project"
+                : "Select a feature and release"}
+          </span>
+        )}
+      </fieldset>
+      {error && (
+        <div className="mt-sm">
+          <Note tone="bad" role="alert">
+            {error}
+          </Note>
+        </div>
+      )}
+      {editing && (
+        <Editor
+          editing={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(row) => {
+            if (!editing.id)
+              onChange(
+                editing.kind === "projects"
+                  ? { ...emptyContext, project_id: row.project_id }
+                  : { ...value, [keys[editing.kind]]: row[keys[editing.kind]] as string },
+              );
+            setEditing(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+const tabs = [
+  { id: "overview", label: "Overview" },
+  { id: "features", label: "Features" },
+  { id: "releases", label: "Releases" },
+  { id: "requirements", label: "Requirements" },
+  { id: "history", label: "Analysis History" },
+  { id: "documents", label: "Documents", soon: true },
+  { id: "briefs", label: "Project Briefs", soon: true },
+  { id: "architecture", label: "Architecture", soon: true },
+  { id: "plans", label: "Release Plans", soon: true },
+];
+
+function Counts({ counts }: { counts?: Record<string, number> }) {
+  return (
+    <div className="pc-stats">
+      <span>
+        <b>{counts?.total ?? 0}</b> requirements
+      </span>
+      <span>
+        <b className="c-ok">{counts?.approved ?? 0}</b> approved
+      </span>
+      <span>
+        <b className="c-warn">{counts?.pending ?? 0}</b> pending
+      </span>
+      <span>
+        <b>{counts?.rejected ?? 0}</b> rejected
+      </span>
+    </div>
+  );
+}
+
+function ChildTable({
+  kind,
+  rows,
+  onEdit,
+  onNew,
+}: {
+  kind: "features" | "releases";
+  rows: CatalogEntry[];
+  onEdit: (row: CatalogEntry) => void;
+  onNew: () => void;
+}) {
+  const label = labels[kind];
+  return (
+    <Panel
+      title={label + "s"}
+      description={
+        kind === "features"
+          ? "Features belong to this project and can span several releases."
+          : "Releases belong to this project; any feature can be delivered in any release."
+      }
+      actions={
+        <button className="btn sm" onClick={onNew}>
+          <Plus aria-hidden />
+          New {label.toLowerCase()}
+        </button>
+      }
+      bodyClass="tbl-wrap"
+    >
+      {rows.length ? (
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Description</th>
+              <th className="num">Requirements</th>
+              <th className="num">Approved</th>
+              <th className="num">Pending</th>
+              <th>Updated</th>
+              <th>
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r[keys[kind]]}>
+                <td>
+                  <b style={{ fontWeight: 500 }}>{r.name}</b>
+                </td>
+                <td className="t2">{r.description || "—"}</td>
+                <td className="num tnum">{r.counts?.total ?? 0}</td>
+                <td className="num tnum">{r.counts?.approved ?? 0}</td>
+                <td className="num tnum">{r.counts?.pending ?? 0}</td>
+                <td className="meta nowrap">{shortDate(r.updated_at)}</td>
+                <td className="num">
+                  <button className="btn sm ghost" aria-label={"Edit " + r.name} onClick={() => onEdit(r)}>
+                    <Pencil aria-hidden />
+                    Edit
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <Empty icon={Folder} title={"No " + label.toLowerCase() + "s yet"}>
+          Create one to use it as generation context.
+        </Empty>
+      )}
+    </Panel>
+  );
+}
+
+function ProjectRequirements({
+  project,
+  onReview,
+}: {
+  project: string;
+  onReview: (session?: string) => void;
+}) {
+  const [rows, setRows] = useState<RecordItem[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api<RecordItem[]>("/requirements?project_id=" + encodeURIComponent(project))
+      .then((r) => live && setRows(r))
+      .catch((e) => live && setError(errorMessage(e)));
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  if (error) return <Note tone="bad" role="alert">{error}</Note>;
+  if (!rows) return <p className="meta">Loading requirements…</p>;
+  return (
+    <Panel
+      title="Requirements"
+      description={rows.length + " requirements generated for this project"}
+      actions={
+        <button className="btn sm" onClick={() => onReview()}>
+          <ClipboardList aria-hidden />
+          Open in Review
+        </button>
+      }
+      bodyClass="tbl-wrap"
+    >
+      {rows.length ? (
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Title</th>
+              <th>Category</th>
+              <th>Version</th>
+              <th>Status</th>
+              <th>Alignment</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.requirement_id}>
+                <td className="mono nowrap">{r.requirement_id}</td>
+                <td>{r.title}</td>
+                <td className="t2">{r.category}</td>
+                <td className="tnum">v{r.version}</td>
+                <td>
+                  <Status value={r.status} />
+                </td>
+                <td>
+                  <AlignmentBar score={alignmentOf(r)} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <Empty icon={ClipboardList} title="No requirements yet">
+          Generate requirements with this project as context.
+        </Empty>
+      )}
+    </Panel>
+  );
+}
+
+function ProjectAnalyses({ project, onReview }: { project: string; onReview: (session: string) => void }) {
+  const [rows, setRows] = useState<Session[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api<Session[]>("/analyses?project_id=" + encodeURIComponent(project))
+      .then((r) => live && setRows(r))
+      .catch((e) => live && setError(errorMessage(e)));
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  if (error) return <Note tone="bad" role="alert">{error}</Note>;
+  if (!rows) return <p className="meta">Loading analyses…</p>;
+  return (
+    <Panel title="Analysis History" description={rows.length + " analyses for this project"} bodyClass="tbl-wrap">
+      {rows.length ? (
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Analysis</th>
+              <th>Created</th>
+              <th>Status</th>
+              <th className="num">Sources</th>
+              <th className="num">Requirements</th>
+              <th>
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((s) => (
+              <tr key={s.session_id}>
+                <td>{s.session_title || "Untitled analysis"}</td>
+                <td className="meta nowrap">{shortDate(s.created_at)}</td>
+                <td>
+                  <Status value={s.status} />
+                </td>
+                <td className="num tnum">{s.source_count}</td>
+                <td className="num tnum">{s.status === "completed" ? s.count : "—"}</td>
+                <td className="num">
+                  {s.status === "completed" && (
+                    <button className="btn sm ghost" onClick={() => onReview(s.session_id)}>
+                      Review
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <Empty icon={HistoryIcon} title="No analyses yet" />
+      )}
+    </Panel>
+  );
+}
+
+export function Projects({
+  selected,
+  onSelect,
+  onGenerate,
+  onReview,
+}: {
+  selected: string;
+  onSelect: (id: string) => void;
+  onGenerate: (c: Context) => void;
+  onReview: (c: Context, session?: string) => void;
+}) {
+  const { catalog, error, loading } = useCatalog();
+  const [q, setQ] = useState("");
+  const [order, setOrder] = useState("name");
+  const [tab, setTab] = useState("overview");
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const toast = useToast();
+  const project = catalog.projects.find((p) => p.project_id === selected);
+  const features = catalog.features.filter((f) => f.project_id === selected);
+  const releases = catalog.releases.filter((r) => r.project_id === selected);
+  const rows = useMemo(
+    () =>
+      catalog.projects
+        .filter((p) => (p.name + " " + p.description).toLowerCase().includes(q.toLowerCase()))
+        .sort((a, b) =>
+          order === "pending"
+            ? (b.counts?.pending ?? 0) - (a.counts?.pending ?? 0)
+            : order === "total"
+              ? (b.counts?.total ?? 0) - (a.counts?.total ?? 0)
+              : order === "updated"
+                ? String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? ""))
+                : a.name.localeCompare(b.name),
+        ),
+    [catalog.projects, q, order],
+  );
+  const base = { ...emptyContext, project_id: selected };
+  return (
+    <>
+      <PageHeader
+        title="Projects"
+        description="Projects own their features and releases. Select one to manage its metadata and requirements."
+        actions={
+          <button
+            className="btn primary"
+            onClick={() => setEditing({ kind: "projects", name: "", description: "" })}
+          >
+            <FolderPlus aria-hidden />
+            Create New Project
+          </button>
+        }
+      />
+      {error && (
+        <div className="mb">
+          <Note tone="bad" role="alert">
+            {error}
+          </Note>
+        </div>
+      )}
+      <Panel
+        title="All projects"
+        description={catalog.projects.length + " projects"}
+        actions={
+          <div className="filters">
+            <label className="search">
+              <Search className="ic" aria-hidden />
+              <input aria-label="Search projects" placeholder="Search projects" value={q} onChange={(e) => setQ(e.target.value)} />
+            </label>
+            <select className="select" aria-label="Sort projects" value={order} onChange={(e) => setOrder(e.target.value)}>
+              <option value="name">Sort: Name</option>
+              <option value="updated">Sort: Recently updated</option>
+              <option value="pending">Sort: Most pending</option>
+              <option value="total">Sort: Most requirements</option>
+            </select>
+          </div>
+        }
+        bodyClass="tbl-wrap"
+        className="mb"
+      >
+        {loading ? (
+          <div className="panel-b">
+            <div className="skel" />
+          </div>
+        ) : rows.length ? (
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Project</th>
+                <th className="num">Features</th>
+                <th className="num">Releases</th>
+                <th className="num">Requirements</th>
+                <th className="num">Approved</th>
+                <th className="num">Pending</th>
+                <th>
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((p) => (
+                <tr key={p.project_id} className={p.project_id === selected ? "sel" : ""}>
+                  <td>
+                    <button className="rowlink" aria-pressed={p.project_id === selected} onClick={() => { onSelect(p.project_id); setTab("overview"); }}>
+                      {p.name}
+                    </button>
+                    <span className="meta">Updated {shortDate(p.updated_at)}</span>
+                  </td>
+                  <td className="num tnum">{p.counts?.features ?? 0}</td>
+                  <td className="num tnum">{p.counts?.releases ?? 0}</td>
+                  <td className="num tnum">{p.counts?.total ?? 0}</td>
+                  <td className="num tnum">{p.counts?.approved ?? 0}</td>
+                  <td className="num tnum">{p.counts?.pending ?? 0}</td>
+                  <td className="num nowrap">
+                    <button className="btn sm ghost" onClick={() => onGenerate({ ...emptyContext, project_id: p.project_id })}>
+                      <WandSparkles aria-hidden />
+                      Generate
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <Empty
+            icon={Folder}
+            title={q ? "No matching projects" : "No projects yet"}
+            action={
+              !q && (
+                <button className="btn primary" onClick={() => setEditing({ kind: "projects", name: "", description: "" })}>
+                  Create New Project
+                </button>
+              )
+            }
+          >
+            {q ? "Adjust the search." : "Create a project to organize features, releases and requirements."}
+          </Empty>
+        )}
+      </Panel>
+      {project && (
+        <section className="panel" aria-label={project.name + " workspace"}>
+          <div className="panel-h">
+            <Folder aria-hidden />
+            <div className="grow">
+              <h2 className="sh">{project.name}</h2>
+              <p className="meta">{project.description || "No description"}</p>
+            </div>
+            <button
+              className="btn sm"
+              onClick={() =>
+                setEditing({ kind: "projects", id: project.project_id, name: project.name, description: project.description })
+              }
+            >
+              <Pencil aria-hidden />
+              Edit project
+            </button>
+            <button className="btn sm primary" onClick={() => onGenerate(base)}>
+              <WandSparkles aria-hidden />
+              Generate
+            </button>
+          </div>
+          <div className="tabs" role="tablist" style={{ padding: "0 12px" }}>
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                role="tab"
+                aria-selected={tab === t.id}
+                className={"tab" + (tab === t.id ? " on" : "")}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+                {t.soon && <span className="soon">Soon</span>}
+              </button>
+            ))}
+          </div>
+          <div className="panel-b stack-v" role="tabpanel">
+            {tab === "overview" && (
+              <>
+                <Counts counts={project.counts} />
+                <div className="lower">
+                  <Panel title="Features" description={features.length + (features.length === 1 ? " feature" : " features")} bodyClass="">
+                    <ul className="mini-list">
+                      {features.map((f) => (
+                        <li key={f.feature_id}>
+                          <span className="grow">{f.name}</span>
+                          <span className="meta">{f.counts?.total ?? 0} req.</span>
+                        </li>
+                      ))}
+                      {!features.length && <li className="meta">No features yet</li>}
+                    </ul>
+                  </Panel>
+                  <Panel title="Releases" description={releases.length + (releases.length === 1 ? " release" : " releases")} bodyClass="">
+                    <ul className="mini-list">
+                      {releases.map((r) => (
+                        <li key={r.release_id}>
+                          <span className="grow">{r.name}</span>
+                          <span className="meta">{r.counts?.total ?? 0} req.</span>
+                        </li>
+                      ))}
+                      {!releases.length && <li className="meta">No releases yet</li>}
+                    </ul>
+                  </Panel>
+                </div>
+                <dl className="kv">
+                  <dt>Completed analyses</dt>
+                  <dd>{project.counts?.analyses ?? 0}</dd>
+                  <dt>Failed analyses</dt>
+                  <dd>{project.counts?.failed ?? 0}</dd>
+                  <dt>Created</dt>
+                  <dd>{shortDate(project.created_at)}</dd>
+                </dl>
+              </>
+            )}
+            {tab === "features" && (
+              <ChildTable
+                kind="features"
+                rows={features}
+                onNew={() => setEditing({ kind: "features", name: "", description: "", project_id: selected })}
+                onEdit={(r) => setEditing({ kind: "features", id: r.feature_id, name: r.name, description: r.description })}
+              />
+            )}
+            {tab === "releases" && (
+              <ChildTable
+                kind="releases"
+                rows={releases}
+                onNew={() => setEditing({ kind: "releases", name: "", description: "", project_id: selected })}
+                onEdit={(r) => setEditing({ kind: "releases", id: r.release_id, name: r.name, description: r.description })}
+              />
+            )}
+            {tab === "requirements" && <ProjectRequirements project={selected} onReview={(s) => onReview(base, s)} />}
+            {tab === "history" && <ProjectAnalyses project={selected} onReview={(s) => onReview(base, s)} />}
+            {tabs.find((t) => t.id === tab)?.soon && (
+              <Empty icon={Folder} title={tabs.find((t) => t.id === tab)!.label + " · planned capability"}>
+                This project area is planned and not available in this release. No content is shown
+                because none exists yet.
+              </Empty>
+            )}
+          </div>
+        </section>
+      )}
+      {!project && catalog.projects.length > 0 && (
+        <p className="meta">Select a project to manage its features, releases and requirements.</p>
+      )}
+      {editing && (
+        <Editor
+          editing={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(row) => {
+            if (editing.kind === "projects" && !editing.id) onSelect(row.project_id);
+            toast.show((editing.id ? "Saved " : "Created ") + row.name);
+            setEditing(null);
+          }}
+        />
+      )}
+      {toast.node}
+    </>
+  );
 }
