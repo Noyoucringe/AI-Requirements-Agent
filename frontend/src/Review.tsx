@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import {
   BookOpen,
   Check,
+  Gauge,
   ClipboardCheck,
   FileText,
   History,
@@ -12,16 +13,23 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  ScanSearch,
   Search,
   Sparkles,
   X,
 } from "lucide-react";
 import {
+  alignmentLabel,
+  alignmentOf,
+  alignmentTone,
   api,
+  bands,
   categories,
   date,
   errorMessage,
+  evaluationState,
   json,
+  notEvaluated,
   type Content,
   type EventItem,
   type RecordItem,
@@ -65,6 +73,97 @@ function Body({ value }: { value: Content }) {
         </>
       )}
     </>
+  );
+}
+function Score({ item, compact = false }: { item: RecordItem; compact?: boolean }) {
+  const score = alignmentOf(item);
+  return (
+    <span
+      className={"alignment " + alignmentTone(score)}
+      title="Heuristic Context Alignment Score"
+    >
+      <b>{score === null ? "--" : score}</b>
+      {!compact && <span>{alignmentLabel(item)}</span>}
+    </span>
+  );
+}
+function List({ title, values }: { title: string; values: string[] }) {
+  if (!values.length) return null;
+  return (
+    <>
+      <h4>{title}</h4>
+      <ul>
+        {values.map((v, i) => (
+          <li key={i}>{v}</li>
+        ))}
+      </ul>
+    </>
+  );
+}
+function Alignment({
+  item,
+  busy,
+  onReevaluate,
+}: {
+  item: RecordItem;
+  busy: boolean;
+  onReevaluate: (() => void) | null;
+}) {
+  const ev = item.evaluation;
+  const score = alignmentOf(item);
+  return (
+    <section className="subsection evaluation">
+      <div className="panel-title">
+        <Gauge />
+        <h3>Context alignment</h3>
+        <Score item={item} />
+      </div>
+      <div className="meta">
+        <span>Status · {evaluationState(item)}</span>
+        {ev && <span>Content v{ev.content_version}</span>}
+        {ev?.evaluator_model && <span>{ev.evaluator_model}</span>}
+        {ev?.evaluated_at && <span>{date(ev.evaluated_at)}</span>}
+      </div>
+      {score === null ? (
+        <p>
+          <strong>{notEvaluated}.</strong>{" "}
+          {ev?.error ??
+            ev?.alignment_reason ??
+            "No evaluation has been recorded for this content version."}
+        </p>
+      ) : (
+        <>
+          <p>{ev?.alignment_reason}</p>
+          {ev?.components && (
+            <div className="counts">
+              {Object.entries(ev.components).map(([k, n]) => (
+                <span key={k}>
+                  <b>{n}</b> {k.replaceAll("_", " ")}
+                </span>
+              ))}
+            </div>
+          )}
+          <List title="Score limits applied" values={ev?.score_caps ?? []} />
+        </>
+      )}
+      <List title="AI assumptions" values={ev?.assumptions ?? []} />
+      <List title="Unsupported claims" values={ev?.unsupported_claims ?? []} />
+      <List
+        title="Clarification questions"
+        values={ev?.clarification_questions ?? []}
+      />
+      <p className="muted">
+        The Context Alignment Score is a heuristic review aid, not a calibrated
+        probability of correctness. It never approves a requirement. Confirm every
+        requirement against its source evidence.
+      </p>
+      {onReevaluate && (
+        <button disabled={busy} onClick={onReevaluate}>
+          <ScanSearch />
+          Reevaluate
+        </button>
+      )}
+    </section>
   );
 }
 function Detail({ item, refresh }: { item: RecordItem; refresh: () => void }) {
@@ -125,6 +224,19 @@ function Detail({ item, refresh }: { item: RecordItem; refresh: () => void }) {
           </footer>
         </blockquote>
       ))}
+      <Alignment
+        item={item}
+        busy={busy}
+        onReevaluate={
+          item.status === "approved"
+            ? null
+            : () =>
+                void run(async () => {
+                  await api(base + "/reevaluation", json(guard));
+                  refresh();
+                })
+        }
+      />
       <small className="session-id">Analysis · {item.session_title || "Untitled analysis"}</small>
       {item.approved_at && <p>Approved {date(item.approved_at)}</p>}
       <div className="actions">
@@ -385,6 +497,8 @@ export function Review({
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("");
   const [status, setStatus] = useState("");
+  const [alignment, setAlignment] = useState("");
+  const [order, setOrder] = useState("updated");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
@@ -445,15 +559,31 @@ export function Review({
       live = false;
     };
   }, [approved, sid, setSid, tick, scope]);
-  const filtered = rows.filter(
-    (r) =>
-      (!cat || r.category === cat) &&
-      (!status || r.status === status) &&
-      [r.title, r.description, visibleNumber(r), r.session_title || ""]
-        .join(" ")
-        .toLowerCase()
-        .includes(q.toLowerCase()),
-  );
+  // Unevaluated records sort as -1 so the lowest-first order surfaces them for manual review.
+  const rank = (r: RecordItem) => alignmentOf(r) ?? -1;
+  const filtered = rows
+    .filter(
+      (r) =>
+        (!cat || r.category === cat) &&
+        (!status || r.status === status) &&
+        (!alignment ||
+          (alignment === notEvaluated
+            ? alignmentOf(r) === null
+            : alignmentLabel(r) === alignment)) &&
+        [r.title, r.description, visibleNumber(r), r.session_title || ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(q.toLowerCase()),
+    )
+    .sort((a, b) =>
+      order === "lowest"
+        ? rank(a) - rank(b)
+        : order === "highest"
+          ? rank(b) - rank(a)
+          : order === "id"
+            ? visibleNumber(a).localeCompare(visibleNumber(b))
+            : 0,
+    );
   const current =
     filtered.find((r) => r.requirement_id === selected) ?? filtered[0];
   return (
@@ -521,7 +651,42 @@ export function Review({
                 {k}
               </span>
             ))}
+            <span>
+              <b>{rows.filter((r) => alignmentOf(r) !== null).length}</b> evaluated
+            </span>
+            <span>
+              <b>{rows.filter((r) => alignmentOf(r) === null).length}</b> unevaluated
+            </span>
           </div>
+          {session.usage && (
+            <div className="meta usage">
+              <span>
+                {session.usage.provider ?? "provider"} ·{" "}
+                {session.usage.model ?? "model"}
+              </span>
+              <span>
+                {session.usage.tokens_available
+                  ? session.usage.input_tokens +
+                    " in · " +
+                    session.usage.output_tokens +
+                    " out · " +
+                    session.usage.total_tokens +
+                    " total tokens"
+                  : "Token usage unavailable"}
+              </span>
+              <span>
+                {session.usage.requests}{" "}
+                {session.usage.requests === 1 ? "request" : "requests"}
+                {session.usage.retries ? " · " + session.usage.retries + " retries" : ""}
+              </span>
+              <span>
+                {(session.usage.analysis_seconds ?? session.usage.inference_seconds).toFixed(
+                  1,
+                )}
+                s processing · {session.usage.inference_seconds.toFixed(1)}s inference
+              </span>
+            </div>
+          )}
         </section>
       )}
       <div className="filters">
@@ -559,6 +724,26 @@ export function Review({
             ))}
           </select>
         )}
+        <select
+          aria-label="Alignment filter"
+          value={alignment}
+          onChange={(e) => setAlignment(e.target.value)}
+        >
+          <option value="">All alignment</option>
+          {[...bands, notEvaluated].map((b) => (
+            <option key={b}>{b}</option>
+          ))}
+        </select>
+        <select
+          aria-label="Sort requirements"
+          value={order}
+          onChange={(e) => setOrder(e.target.value)}
+        >
+          <option value="updated">Recently updated</option>
+          <option value="lowest">Lowest alignment first</option>
+          <option value="highest">Highest alignment first</option>
+          <option value="id">Requirement ID</option>
+        </select>
       </div>
       {error && (
         <p role="alert" className="notice error">
@@ -583,6 +768,9 @@ export function Review({
                 </small>
                 <strong>{r.title}</strong>
                 <span>{r.category}</span>
+                <span className="card-score">
+                  <Score item={r} />
+                </span>
               </button><button className="icon delete-record" aria-label={'Delete '+visibleNumber(r)+' '+r.title} disabled={deleting} onClick={()=>void remove('/requirements/'+r.requirement_id,visibleNumber(r)+' '+r.title)}><Trash2/></button></div>
             ))}
           </div>
@@ -602,14 +790,14 @@ export function Review({
         <div className="panel empty-queue">
           <ClipboardCheck />
           <strong>
-            {q || cat || status
+            {q || cat || status || alignment
               ? "No matching requirements"
               : approved
                 ? "No approved requirements yet"
                 : "No requirements to review"}
           </strong>
           <p>
-            {q || cat || status
+            {q || cat || status || alignment
               ? "Adjust the search or filters."
               : approved
                 ? "Approve a requirement in Review to see it here."

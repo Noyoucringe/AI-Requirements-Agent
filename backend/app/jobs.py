@@ -3,10 +3,12 @@ import multiprocessing as mp
 import re
 import shutil
 from contextlib import suppress
+from time import perf_counter
 
-from .ai import analyze
+from .ai import Usage, analyze
 from .config import STATE
 from .db import now
+from .evaluation import assess
 from .models import Problem
 from .processors import extract
 
@@ -149,6 +151,8 @@ class Jobs:
         session = await db.analysis_sessions.find_one({"session_id": sid})
         cfg = self.store.cfg
         prefs = session["configuration"]
+        clock = perf_counter()
+        usage = Usage(session.get("provider") or cfg.llm_provider, sid)
 
         async def stage(name):
             await db.analysis_sessions.update_one(
@@ -172,11 +176,30 @@ class Jobs:
                 {"source_id": key}, {"$set": {"status": "extracted", "segments": len(rows)}}
             )
         summary, rows = await analyze(
-            self.provider, prefs["model"], segments, sources, cfg.chunk_characters, stage
+            self.provider, prefs["model"], segments, sources, cfg.chunk_characters, stage, usage
+        )
+        # Scoring never gates extraction: a failed evaluation still yields reviewable requirements.
+        evaluations = await assess(
+            self.provider,
+            prefs["model"],
+            rows,
+            {row["segment_id"]: row for row in segments},
+            cfg.chunk_characters,
+            stage,
+            usage,
         )
         await stage("Saving requirements")
-        for number, (content, refs) in enumerate(rows, 1):
-            await self.store.add(sid, content, refs, number, summary["session_title"])
+        for number, ((content, refs), evaluation) in enumerate(
+            zip(rows, evaluations, strict=True), 1
+        ):
+            await self.store.add(
+                sid, content, refs, number, summary["session_title"], evaluation
+            )
+        evaluated = sum(1 for row in evaluations if row["evaluation_status"] == "evaluated")
+        totals = usage.totals()
+        totals["analysis_seconds"] = round(perf_counter() - clock, 3)
+        if usage.records:
+            await db.llm_requests.insert_many([dict(row) for row in usage.records])
         await db.analysis_sessions.update_one(
             {"session_id": sid},
             {
@@ -185,6 +208,9 @@ class Jobs:
                     "stage": "Ready for review",
                     **summary,
                     "count": len(rows),
+                    "usage": totals,
+                    "evaluated_count": evaluated,
+                    "unevaluated_count": len(rows) - evaluated,
                     "updated_at": now(),
                 }
             },

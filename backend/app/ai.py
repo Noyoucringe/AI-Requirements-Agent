@@ -1,6 +1,8 @@
 import asyncio
 import json
+from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from pydantic import ValidationError
@@ -10,18 +12,52 @@ from .models import Extraction, Groups, Problem, SessionSummary
 PROMPTS = Path(__file__).parent / "prompts"
 
 
+class Usage:
+    """Session-scoped provider metrics. Unreported token counts stay null, never invented."""
+
+    def __init__(self, provider, session_id=None):
+        self.provider = provider
+        self.session_id = session_id
+        self.records = []
+
+    def record(self, **row):
+        self.records.append(dict(row, provider=self.provider, session_id=self.session_id))
+
+    def totals(self):
+        counted = [r for r in self.records if r["total_tokens"] is not None]
+
+        def total(key):
+            return sum(r[key] or 0 for r in counted) if counted else None
+
+        stages = {}
+        for row in self.records:
+            stages[row["stage"]] = stages.get(row["stage"], 0) + 1
+        return {
+            "provider": self.provider,
+            "model": self.records[-1]["model"] if self.records else None,
+            "input_tokens": total("input_tokens"),
+            "output_tokens": total("output_tokens"),
+            "total_tokens": total("total_tokens"),
+            "requests": len(self.records),
+            "retries": sum(row["retries"] for row in self.records),
+            "inference_seconds": round(sum(row["duration_seconds"] for row in self.records), 3),
+            "tokens_available": bool(counted),
+            "stages": stages,
+        }
+
+
 class Provider:
     def __init__(self, cfg):
         self.cfg = cfg
         self.slots = asyncio.Semaphore(2)
 
-    async def ask(self, model, system, payload, schema):
+    async def ask(self, model, system, payload, schema, usage=None, stage="inference"):
         if self.slots.locked():
             raise Problem("The local provider queue is busy. Try again shortly.", 429)
         async with self.slots:
-            return await self._request(model, system, payload, schema)
+            return await self._request(model, system, payload, schema, usage, stage)
 
-    async def _request(self, model, system, payload, schema):
+    async def _request(self, model, system, payload, schema, usage=None, stage="inference"):
         cfg = self.cfg
         key = cfg.llm_api_key.get_secret_value()
         if not key and not cfg.local_inference:
@@ -41,11 +77,41 @@ class Provider:
             {"role": "system", "content": system + " Return JSON matching this schema: " + json.dumps(shape)},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
         ]
+        started = perf_counter()
+        tokens = {"input_tokens": None, "output_tokens": None, "total_tokens": None}
+        attempts = 0
+
+        def tally(answer):
+            # Retry attempts consume tokens too, so every attempt accumulates into one record.
+            reported = getattr(answer, "usage", None)
+            for key, attr in (
+                ("input_tokens", "prompt_tokens"),
+                ("output_tokens", "completion_tokens"),
+                ("total_tokens", "total_tokens"),
+            ):
+                value = getattr(reported, attr, None)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    tokens[key] = (tokens[key] or 0) + value
+
+        def finish(outcome):
+            if usage is None:
+                return
+            usage.record(
+                model=model,
+                stage=stage,
+                outcome=outcome,
+                retries=max(attempts - 1, 0),
+                duration_seconds=round(perf_counter() - started, 3),
+                at=datetime.now(UTC),
+                **tokens,
+            )
+
         async with AsyncOpenAI(
             base_url=cfg.llm_base_url, api_key=key or "local", timeout=cfg.llm_timeout_seconds, max_retries=0
         ) as client:
             for attempt in range(cfg.llm_retries + 1):
                 try:
+                    attempts += 1
                     answer = await client.chat.completions.create(
                         model=model,
                         messages=messages,
@@ -53,9 +119,13 @@ class Provider:
                         max_tokens=cfg.llm_token_budget,
                         **fmt,
                     )
-                    return schema.model_validate_json(answer.choices[0].message.content or "")
+                    tally(answer)
+                    result = schema.model_validate_json(answer.choices[0].message.content or "")
+                    finish("succeeded")
+                    return result
                 except (ValidationError, IndexError, TypeError):
                     if attempt == cfg.llm_retries:
+                        finish("invalid_output")
                         raise Problem(
                             "Provider returned invalid structured output. Check the model and token budget.",
                             502,
@@ -67,8 +137,10 @@ class Provider:
                         }
                     )
                 except APITimeoutError:
+                    finish("timed_out")
                     raise Problem("Provider timed out. Retry or increase LLM_TIMEOUT_SECONDS.", 504) from None
                 except APIConnectionError:
+                    finish("unreachable")
                     raise Problem(
                         "Cannot reach the configured provider. Check the server endpoint.", 503
                     ) from None
@@ -92,6 +164,7 @@ class Provider:
                         429: "Provider quota or rate limit reached.",
                     }
 
+                    finish("quota_exhausted" if exc.status_code == 429 else "rejected")
                     raise Problem(
                         labels.get(
                             exc.status_code,
@@ -99,8 +172,16 @@ class Provider:
                         ),
                         429 if exc.status_code == 429 else 502,
                     ) from None
-    async def template(self, model, name, data, schema):
-        return await self.ask(model, (PROMPTS / (name + ".txt")).read_text(encoding="utf8"), data, schema)
+
+    async def template(self, model, name, data, schema, usage=None, stage="inference"):
+        return await self.ask(
+            model,
+            (PROMPTS / (name + ".txt")).read_text(encoding="utf8"),
+            data,
+            schema,
+            usage,
+            stage,
+        )
 
 
 def batches(items, budget, weight):
@@ -154,13 +235,13 @@ def combine(target, other):
             target[1].append(ref)
 
 
-async def analyze(provider, model, segments, sources, budget, stage):
+async def analyze(provider, model, segments, sources, budget, stage, usage=None):
     rows = []
     summaries = []
     for i, chunk in enumerate(batches(segments, budget, lambda s: len(s["text"]) + 100), 1):
         await stage(f"Analyzing source chunk {i}")
         data = [{k: s[k] for k in ("segment_id", "text")} for s in chunk]
-        result = await provider.template(model, "extract", data, Extraction)
+        result = await provider.template(model, "extract", data, Extraction, usage, "extraction")
         summaries.append({"session_title": result.session_title, "summary": result.summary})
         lookup = {s["segment_id"]: s for s in chunk}
         for item in result.requirements:
@@ -204,6 +285,8 @@ async def analyze(provider, model, segments, sources, budget, stage):
                 "groups",
                 [{"title": rows[i][0]["title"], "description": rows[i][0]["description"]} for i in ids],
                 Groups,
+                usage,
+                "consolidation",
             )
             for group in result.groups:
                 if len(group) < 2 or any(i < 0 or i >= len(ids) for i in group):
@@ -220,7 +303,11 @@ async def analyze(provider, model, segments, sources, budget, stage):
     while len(summaries) > 1:
         # Pairwise reduction guarantees progress even for long partial summaries.
         summaries = [
-            (await provider.template(model, "summary", summaries[i : i + 2], SessionSummary)).model_dump()
+            (
+                await provider.template(
+                    model, "summary", summaries[i : i + 2], SessionSummary, usage, "summary"
+                )
+            ).model_dump()
             if i + 1 < len(summaries)
             else summaries[i]
             for i in range(0, len(summaries), 2)

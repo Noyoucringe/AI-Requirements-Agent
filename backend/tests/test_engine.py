@@ -27,7 +27,7 @@ def test_cross_chunk_merge(cfg):
     ]
 
     class SemanticTestProvider:
-        async def template(self, model, name, data, schema):
+        async def template(self, model, name, data, schema, usage=None, stage="inference"):
             if name == "extract":
                 first = data[0]
                 return Extraction(

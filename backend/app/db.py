@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from pymongo import ASCENDING, AsyncMongoClient, ReturnDocument
 
+from .evaluation import pending
 from .models import Problem
 
 
@@ -39,6 +40,8 @@ class Store:
         await db.analysis_sessions.create_index("created_at")
         await db.sources.create_index("session_id")
         await db.source_segments.create_index("session_id")
+        await db.llm_requests.create_index("session_id")
+        await db.requirements.create_index("evaluation.alignment_score")
         await db.requirement_revisions.create_index(
             [("requirement_id", ASCENDING), ("sequence", ASCENDING)], unique=True
         )
@@ -83,7 +86,7 @@ class Store:
             "vad_filter": self.cfg.whisper_vad_filter,
         }
 
-    async def add(self, session, content, sources, number, title):
+    async def add(self, session, content, sources, number, title, evaluation=None):
         count = await self.db.counters.find_one_and_update(
             {"_id": "requirements"}, {"$inc": {"value": 1}}, upsert=True, return_document=ReturnDocument.AFTER
         )
@@ -104,8 +107,16 @@ class Store:
             updated_at=t,
             approved_at=None,
             clarification_required=bool(content["clarification_notes"]),
+            evaluation=evaluation or pending(1, "This requirement has not been evaluated."),
         )
-        event = dict(sequence=1, version=1, action="extracted", at=t, content=content)
+        event = dict(
+            sequence=1,
+            version=1,
+            action="extracted",
+            at=t,
+            content=content,
+            evaluation=record["evaluation"],
+        )
         await self.db.requirements.insert_one(dict(record, history=[event]))
         await self.mirror(record["requirement_id"], event)
 
@@ -143,11 +154,14 @@ class Store:
             updates.update(
                 **content, version=version, clarification_required=bool(content["clarification_notes"])
             )
+            updates["evaluation"] = pending(version)
         event = dict(
             sequence=old["sequence"] + 1, version=version, action="revised" if content else status, at=t
         )
         if content:
             event["content"] = content
+            event["evaluation"] = updates["evaluation"]
+            event["previous_evaluation"] = old.get("evaluation")
         query = dict(
             requirement_id=rid, version=guard.version, status=guard.expected_status, sequence=guard.sequence
         )
@@ -163,6 +177,25 @@ class Store:
                 return latest
             raise Problem("Another reviewer changed this record. Refresh and review again.", 409)
         await self.mirror(rid, event)
+        return result
+
+    async def apply_evaluation(self, rid, guard, evaluation):
+        """Persist an evaluation only if the record still matches the guard it was computed for."""
+        result = await self.db.requirements.find_one_and_update(
+            {
+                "requirement_id": rid,
+                "version": guard.version,
+                "sequence": guard.sequence,
+                "status": guard.expected_status,
+            },
+            {"$set": {"evaluation": evaluation, "updated_at": now()}},
+            projection={"_id": 0, "history": 0},
+            return_document=ReturnDocument.AFTER,
+        )
+        if result is None:
+            raise Problem(
+                "Requirement changed while it was being evaluated. Refresh and evaluate again.", 409
+            )
         return result
 
     async def reconcile(self):
@@ -204,7 +237,7 @@ class Store:
         )
         async for req in self.db.requirements.find({"session_id": sid}, {"requirement_id": 1}):
             await self.delete_requirement(req["requirement_id"])
-        for name in ("sources", "source_segments"):
+        for name in ("sources", "source_segments", "llm_requests"):
             await self.db[name].delete_many({"session_id": sid})
         await self.db.analysis_sessions.delete_one({"session_id": sid})
         await self.db.deletions.delete_one({"_id": "session:" + sid})

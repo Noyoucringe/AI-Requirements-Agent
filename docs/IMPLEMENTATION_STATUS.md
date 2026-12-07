@@ -55,3 +55,52 @@ Focused tests passed 20 backend cases and six frontend cases. TypeScript and the
 The additional full six-input Edge smoke test encountered a stopped media worker under host memory pressure (about 400 MB free physical memory and 330 MB virtual-memory headroom). The complete media browser workflow remains unverified for this Phase 2 run. The currently running backend needs restarting to load the catalog API.
 
 A retry with OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 reached a cached Whisper initialization failure. The waiting browser test was stopped after its analysis had failed. The full media smoke test therefore remains a verification blocker. Restarting the existing backend process was attempted and Windows returned Access is denied; restart it from its owning terminal to load Phase 2.
+
+## Phase 3 context alignment, assumptions and usage tracking, 7 December 2026
+
+### Implemented
+
+A dedicated evaluation stage runs after extraction and consolidation and before requirement persistence, reusing the existing Provider abstraction, strict Pydantic schemas, analyzed source segments and locally verified quotations. Requirements are evaluated in bounded batches that carry only the cited segments, never whole documents, and candidate indices are validated for completeness, uniqueness and range before any evaluation is associated with a requirement.
+
+The evaluator reports four rubric components and the server computes the total: source grounding 0-40, semantic faithfulness 0-30, specificity and completeness 0-20, independence from unsupported assumptions 0-10. Bands are 90-100 Strongly supported, 70-89 Mostly supported, 40-69 Requires clarification and 0-39 Weakly supported. The score is labelled a heuristic Context Alignment Score throughout and never approves a requirement or changes review status.
+
+Deterministic ceilings are applied server-side after component validation, lowest applicable ceiling first: 39 without verified source evidence, because grounding cannot be confirmed at all; 89 when unsupported claims remain, a quotation failed verification or sources conflict, because a material gap prevents a strong rating; 99 when AI assumptions or open clarification questions remain, because unresolved review questions prevent a perfect score. Suggested acceptance criteria are not treated as unsupported claims, and an unsupported claim restating a suggested criterion is discarded before scoring. Invalid, incomplete or missing evaluator responses never become scores.
+
+Extraction and evaluation prompts separate explicit requirements, inferred implementation details, AI assumptions, ambiguity, missing information, conflicting stakeholder statements, unsupported claims and suggested criteria. Extraction records the non-explicit kinds as prefixed clarification notes and keeps assumptions out of requirement text. Exact quotations, segment references and the existing prompt-injection protections are preserved.
+
+Evaluation failure keeps the application usable: extracted requirements are preserved, the evaluation records failed or unavailable with a sanitized reason, the interface shows Not evaluated instead of a number, only the affected batch is marked, and a scoring failure never fails an otherwise successful extraction. Nothing retries indefinitely beyond the provider's existing bounded retries.
+
+Server-managed evaluation fields are stored separately from editable requirement content and record the exact content_version they apply to. Confirming a rewrite preserves the superseded evaluation in revision history, invalidates the current score and marks the new version as requiring evaluation. POST /api/requirements/{id}/reevaluation takes the same version, sequence and expected_status guard as a review action and rechecks it immediately before persisting. Approved requirements and their evaluations stay frozen and expose no Rewrite or Reevaluate control. No destructive migration was introduced.
+
+Review and Approved requirements show the global requirement ID and version, project, feature and release, the score with restrained green, amber, red and neutral indicators always paired with the band name in text, evaluation status, justification, assumptions, unsupported claims, clarification questions, verified source evidence and a short disclaimer. Alignment filtering and four sort orders prioritize records needing manual review. Light and dark themes are preserved and no enterprise redesign was attempted.
+
+The provider request lifecycle records provider, model, input, output and total tokens, duration, outcome, stage, retry count, timestamp and session, including tokens consumed by schema-validation retries. Tracking is session-scoped, with rewrite proposals and reevaluations attributed to their requirement. Unreported token counts stay null with an explicit unavailable state. Analysis duration is tracked separately from inference duration. Per-request rows live in llm_requests, the aggregate on the analysis session, and both are removed with the session. No keys, headers, prompts, payloads or raw provider error bodies are recorded.
+
+backend/benchmark.py is an opt-in developer utility that drives the real pipeline over synthetic input with configurable repeated runs, reporting requirement counts, overlap between runs, alignment distributions, token consumption, response times and optional precision, recall and F1 against a reference list. Matching is normalized token-set Jaccard with greedy one-to-one pairing; the module, the README and the report state that lexical similarity is not proof of semantic equivalence. No embedding models or heavyweight evaluation dependencies were added, nothing schedules it, and automated tests exercise it with mocked inference only.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Backend tests, excluding media and live markers | 37 passed, 6 deselected |
+| New evaluation and benchmark tests | 17 passed |
+| Existing workflow and catalog tests | 9 passed, unchanged behaviour |
+| Frontend tests | 13 passed across three files |
+| ESLint, TypeScript and Ruff | Passed |
+| Production Vite build | Passed, 1,676 modules transformed |
+| Python dependency check | No broken requirements found |
+| Provider protocol | Loopback synthetic HTTP fixture only. It exercises evaluation batches, malformed and failing evaluation responses, reported and absent token usage, and schema-validation retries |
+| Benchmark utility | Exercised with mocked inference. Argument validation checked from the command line. No live inference was run |
+| Live provider inference | Not run for this phase |
+
+New focused coverage: evaluation association by index, invalid, duplicated and incomplete indices, component range rejection, every deterministic ceiling, suggested criteria excluded from unsupported claims, batch failure preserving other batches, end-to-end evaluation and token aggregation, absent provider usage with retry accounting, failed and malformed evaluation without extraction loss, rewrite invalidation with the old evaluation retained in history, reevaluation of pending and rejected records, stale guard rejection at persistence, approved immutability, legacy records without evaluation fields, and frontend score display, filtering, sorting, unavailable states and control visibility.
+
+### Outstanding runtime verification and blockers
+
+The full six-input Edge media smoke test and the three real speech tests remain blocked by the pre-existing Whisper and OpenBLAS memory allocation failure on this host, which this phase was instructed not to address. Those four tests fail with "Whisper model unavailable" and "OpenBLAS error: Memory allocation still failed after 10 retries"; the fault is in local model loading under host memory pressure, not in Phase 3 code, and no file involved in media processing was modified. Setting OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 made the remaining analysis-driven tests pass reliably. The complete browser workflow therefore remains unverified for this phase, as it did for Phase 2.
+
+Note that frontend/tests/browser.mjs asserts one button per record in the review list while each record has carried both a select and a delete control since before Phase 1. That assertion was not reached in this phase and was left unchanged.
+
+No live provider evaluation was exercised: real alignment scores from Gemini, Groq or a local model, their score distributions and their token accounting still need a manual run with private credentials, followed by a benchmark run. Restart the backend to load the evaluation stage, the reevaluation endpoint and the usage aggregate. Scores on existing records appear only after an explicit reevaluation, since the 108 historical requirements are deliberately not evaluated automatically. Cross-requirement evaluation adds inference requests and provider usage per analysis.
+
+The existing local Truststore SSL changes in backend/app/ai.py and backend/requirements.txt remain outside the Phase 3 commit.

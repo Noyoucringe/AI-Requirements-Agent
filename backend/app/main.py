@@ -15,12 +15,22 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .ai import Provider
+from .ai import Provider, Usage
 from .catalog import CONTEXT, migrate, router, validate
 from .config import STATE, settings
 from .db import Store, now, uid
+from .evaluation import assess
 from .jobs import Jobs
-from .models import Content, Decision, Instruction, Preferences, Problem, Revision, Summary
+from .models import (
+    Content,
+    Decision,
+    Guard,
+    Instruction,
+    Preferences,
+    Problem,
+    Revision,
+    Summary,
+)
 from .processors import FORMATS
 
 
@@ -414,16 +424,67 @@ def make_app(cfg=None, provider=None):
         ):
             raise Problem("Requirement changed. Refresh and try again.", 409)
         prefs = await app.state.store.prefs()
-        return await provider.template(
-            prefs["model"],
-            "rewrite",
-            {
-                "original": {k: item[k] for k in Content.model_fields},
-                "sources": item["sources"],
-                "instructions": body.instructions,
-            },
-            Content,
-        )
+        usage = Usage(cfg.llm_provider, item["session_id"])
+        try:
+            return await provider.template(
+                prefs["model"],
+                "rewrite",
+                {
+                    "original": {k: item[k] for k in Content.model_fields},
+                    "sources": item["sources"],
+                    "instructions": body.instructions,
+                },
+                Content,
+                usage,
+                "rewrite",
+            )
+        finally:
+            await metrics(usage, rid, "rewrite")
+
+    async def metrics(usage, rid, kind):
+        if usage.records:
+            await app.state.store.db.llm_requests.insert_many(
+                [dict(row, requirement_id=rid, kind=kind) for row in usage.records]
+            )
+
+    @app.post("/api/requirements/{rid}/reevaluation")
+    async def reevaluation(rid: str, body: Guard):
+        store = app.state.store
+        item = await ready(rid)
+        if item["status"] == "approved":
+            raise Problem("Approved requirements are frozen.", 409)
+        if (
+            item["version"] != body.version
+            or item["status"] != body.expected_status
+            or item["sequence"] != body.sequence
+        ):
+            raise Problem("Requirement changed. Refresh and try again.", 409)
+        prefs = await store.prefs()
+        usage = Usage(cfg.llm_provider, item["session_id"])
+        content = {k: item[k] for k in Content.model_fields}
+        content["version"] = item["version"]
+        ids = [s["segment_id"] for s in item["sources"] if s.get("segment_id")]
+        segments = {
+            row["segment_id"]: row
+            async for row in store.db.source_segments.find(
+                {"segment_id": {"$in": ids}}, {"_id": 0}
+            )
+        }
+        try:
+            evaluation = (
+                await assess(
+                    provider,
+                    prefs["model"],
+                    [(content, item["sources"])],
+                    segments,
+                    cfg.chunk_characters,
+                    usage=usage,
+                )
+            )[0]
+        finally:
+            await metrics(usage, rid, "reevaluation")
+        # Guards are rechecked here so a concurrent review change cannot store a stale score.
+        return await store.apply_evaluation(rid, body, evaluation)
 
     @app.post("/api/requirements/{rid}/revision")
     async def revision(rid: str, body: Revision):

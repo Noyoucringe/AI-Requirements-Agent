@@ -29,8 +29,40 @@ export type Source = {
   size: number;
   status: string;
 };
+export type Evaluation = {
+  evaluation_status: "evaluated" | "failed" | "unavailable" | "required";
+  alignment_score: number | null;
+  alignment_band: string | null;
+  alignment_reason: string;
+  components: Record<string, number> | null;
+  assumptions: string[];
+  unsupported_claims: string[];
+  clarification_questions: string[];
+  score_caps: string[];
+  evaluated_at: string | null;
+  evaluator_model: string | null;
+  evaluation_version: number;
+  content_version: number;
+  error: string | null;
+};
+export type UsageTotals = {
+  provider: string | null;
+  model: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  requests: number;
+  retries: number;
+  inference_seconds: number;
+  analysis_seconds?: number;
+  tokens_available: boolean;
+  stages?: Record<string, number>;
+};
 export type Session = {
   session_id: string;
+  usage?: UsageTotals;
+  evaluated_count?: number;
+  unevaluated_count?: number;
   project_id?:string; feature_id?:string; release_id?:string;
   session_title?: string;
   created_at: string;
@@ -64,6 +96,7 @@ export type RecordItem = Content & {
   version: number;
   approved_at: string | null;
   clarification_required: boolean;
+  evaluation?: Evaluation;
   sources: {
     segment_id: string;
     filename: string;
@@ -112,3 +145,29 @@ export const size = (n: number) =>
 export const date = (s: string) => new Date(s).toLocaleString();
 
 export const visibleNumber = (r: RecordItem) => r.requirement_id;
+
+export const notEvaluated = "Not evaluated";
+export const bands = [
+  "Strongly supported",
+  "Mostly supported",
+  "Requires clarification",
+  "Weakly supported",
+];
+/** A score is shown only when an evaluation actually succeeded for this content version. */
+export const alignmentOf = (r: RecordItem) =>
+  r.evaluation?.evaluation_status === "evaluated" &&
+  typeof r.evaluation.alignment_score === "number"
+    ? r.evaluation.alignment_score
+    : null;
+export const alignmentTone = (score: number | null) =>
+  score === null
+    ? "neutral"
+    : score >= 90
+      ? "strong"
+      : score >= 40
+        ? "partial"
+        : "weak";
+export const alignmentLabel = (r: RecordItem) =>
+  alignmentOf(r) === null ? notEvaluated : (r.evaluation?.alignment_band ?? notEvaluated);
+export const evaluationState = (r: RecordItem) =>
+  r.evaluation?.evaluation_status ?? "not evaluated";

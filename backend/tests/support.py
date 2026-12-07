@@ -37,9 +37,28 @@ def sample_files(directory):
     doc.save(directory / "library.docx")
 
 
+FULL = {
+    "source_grounding": 40,
+    "semantic_faithfulness": 30,
+    "specificity": 20,
+    "assumption_independence": 10,
+}
+
+
 @contextmanager
 def endpoint():
-    state = {"bad": 0, "requests": 0, "code": 200}
+    state = {
+        "bad": 0,
+        "requests": 0,
+        "code": 200,
+        # Evaluation controls, so tests can shape assessments without live inference.
+        "usage": True,
+        "assessment": {},
+        "eval_code": None,
+        "eval_bad": 0,
+        "eval_drop": 0,
+        "eval_duplicate": False,
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -73,6 +92,31 @@ def endpoint():
                 )
             elif prompt.startswith("Identify duplicate"):
                 result = {"groups": [], "clarification_notes": {}}
+            elif prompt.startswith("Evaluate how faithfully"):
+                if state["eval_code"]:
+                    self.send_error(state["eval_code"])
+                    return
+                rows = data[state["eval_drop"] :]
+                if state["eval_duplicate"] and rows:
+                    rows = [rows[0]] * len(data)
+                result = {
+                    "assessments": [
+                        {
+                            "index": item["index"],
+                            "components": dict(FULL, **state["assessment"].get("components", {})),
+                            "alignment_reason": "The cited segment states this obligation.",
+                            "assumptions": state["assessment"].get("assumptions", []),
+                            "unsupported_claims": state["assessment"].get("unsupported_claims", []),
+                            "clarification_questions": state["assessment"].get(
+                                "clarification_questions", []
+                            ),
+                        }
+                        for item in rows
+                    ]
+                }
+                if state["eval_bad"]:
+                    state["eval_bad"] -= 1
+                    result = {"assessments": [{"index": 0, "components": "wrong"}]}
             else:
                 result = {"summary": "Library loan renewal."}
                 if "session_title" in prompt:
@@ -94,6 +138,12 @@ def endpoint():
                     }
                 ],
             }
+            if state["usage"]:
+                response["usage"] = {
+                    "prompt_tokens": 11,
+                    "completion_tokens": 7,
+                    "total_tokens": 18,
+                }
             self.send_response(state["code"])
             self.send_header("Content-Type", "application/json")
             self.end_headers()

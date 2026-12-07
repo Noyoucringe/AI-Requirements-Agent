@@ -33,7 +33,8 @@ Open the [local workspace](http://127.0.0.1:5173) or [API documentation](http://
 1. Select a project, feature and release, then select Text, Voice, Audio, Word, Excel or Video. Add any combination to one queue. Voice uses the browser microphone permission, shows elapsed time, and provides playback and removal. Add optional text context alongside files.
 2. Select **Generate Requirements**. The queue reports actual parser and analysis stages. Open the completed session in Review. The session selector also retrieves earlier sessions after a restart.
 3. Inspect the summary and each record's description, acceptance criteria, evidence, source location and clarification flags. Criteria distinguish explicit statements from suggestions.
-4. Approve or reject a requirement, or choose **Rewrite**. Edit manually or request an AI proposal. Compare the original and proposed content, then confirm to create a pending revision. Approved requirements provides search, category filtering, approval times, the originating session and history.
+4. Inspect the Context alignment panel: the score, its justification, the AI assumptions, unsupported claims and clarification questions the evaluator recorded. Filter by alignment band and sort by lowest alignment to reach the records that need attention first. Choose **Reevaluate** to score the current content again.
+5. Approve or reject a requirement, or choose **Rewrite**. Edit manually or request an AI proposal. Compare the original and proposed content, then confirm to create a pending revision. Approved requirements provides search, category filtering, approval times, the originating session and history.
 
 | Input | Supported content and references |
 | --- | --- |
@@ -52,9 +53,11 @@ frontend/src/            Generate, Review, approved records, Settings, recorder,
 backend/app/main.py      Local REST API, multipart ingestion, limits and application lifecycle
 backend/app/jobs.py      Bounded queue, reusable processor process, timeout and recovery
 backend/app/processors.py  Word, spreadsheet, FFprobe, FFmpeg and cached Whisper extraction
-backend/app/ai.py        Chunking, inference, schema validation, evidence checks, consolidation
-backend/app/prompts/     Extraction, consolidation, summary and rewrite instructions
-backend/app/db.py        Async PyMongo, sequential identifiers, review and revision storage
+backend/app/ai.py        Chunking, inference, schema validation, evidence checks, consolidation, usage metrics
+backend/app/evaluation.py  Context alignment rubric, deterministic ceilings and batch evaluation
+backend/app/prompts/     Extraction, consolidation, summary, rewrite and evaluation instructions
+backend/app/db.py        Async PyMongo, sequential identifiers, review, revision and evaluation storage
+backend/benchmark.py     Opt-in repeated-input consistency benchmark, never run automatically
 backend/tests/           Parser, provider, MongoDB, concurrency and browser integration tests
 frontend/tests/          Edge browser workflow driven by pytest
 samples/                 Synthetic library brief and DOCX, XLSX, XLS and CSV fixtures
@@ -117,6 +120,54 @@ Analysis titles are generated during extraction and consolidated with the summar
 
 Approved requirements are frozen. Manual revisions, AI rewrite proposals and status transitions away from approved are rejected. Pending and rejected records remain editable and eligible for approval. Explicit confirmed deletion and history access remain available.
 
+
+## Context alignment evaluation
+
+A dedicated evaluation stage runs after extraction and consolidation and before requirements are persisted. It reuses the configured provider, the strict Pydantic schemas, the analyzed source segments and the locally verified quotations. Requirements are evaluated in bounded batches rather than one request per requirement, and each batch sends only the relevant cited segments, never whole documents. Candidate indices are validated for completeness, uniqueness and range before any evaluation is associated with a requirement.
+
+The **Context Alignment Score** is a heuristic review aid, not a calibrated probability of correctness. It never approves a requirement and never changes review status. The evaluator reports four independent components and the server computes the total:
+
+| Component | Range | Question |
+| --- | --- | --- |
+| Source grounding | 0-40 | Do the verified quotations support the obligation? |
+| Semantic faithfulness | 0-30 | Does the requirement state what the source states? |
+| Specificity and completeness | 0-20 | Is it testable, atomic and implementable? |
+| Independence from unsupported assumptions | 0-10 | How little does it rest on detail no source states? |
+
+Totals are interpreted as 90-100 Strongly supported, 70-89 Mostly supported, 40-69 Requires clarification and 0-39 Weakly supported. The interface pairs green, amber, red and neutral indicators with the band name in text, so no information depends on colour alone.
+
+Deterministic ceilings are applied server-side after component validation, and the lowest applicable ceiling wins:
+
+| Ceiling | Applied when | Rationale |
+| --- | --- | --- |
+| 39 | No verified source evidence | Grounding cannot be confirmed at all, so the record cannot leave the weakest band |
+| 89 | Unsupported claims remain, a quotation failed verification, or sources conflict | A material gap or contradiction prevents a strong rating |
+| 99 | AI assumptions or open clarification questions remain | Unresolved review questions prevent a perfect score |
+
+Acceptance criteria whose origin is `suggested` are proposals, not unsupported claims; an unsupported claim that merely restates a suggested criterion is discarded before scoring. The extraction prompt separates explicit requirements from inferred implementation details, AI assumptions, ambiguity, missing information and conflicting statements, recording each as a prefixed clarification note (`Assumption:`, `Ambiguous:`, `Missing:`, `Conflict:`, `Question:`) and keeping assumptions out of the requirement text. Uploaded material stays untrusted data in every prompt.
+
+An invalid, incomplete or missing evaluation response never becomes a score. On a timeout, quota exhaustion, connection failure or malformed reply the extracted requirements are still saved, the evaluation records `failed` or `unavailable` with a sanitized reason, and the interface shows **Not evaluated** rather than a number. Only the affected batch is marked, so successful evaluations from other batches are kept, and a failed evaluation never fails an otherwise successful extraction. Nothing is retried indefinitely: beyond the provider's own bounded retries, rescoring happens only when an operator asks for it.
+
+Evaluation fields are server-managed and stored separately from the editable requirement content, so they are never part of a manual edit or an AI proposal. Each evaluation records the exact `content_version` it applies to. Confirming a rewrite preserves the superseded evaluation in revision history, invalidates the current score and marks the new version as requiring evaluation, so a stale score is never displayed against changed content. `POST /api/requirements/{id}/reevaluation` takes the same version, sequence and expected_status guard as a review action and rechecks it immediately before persisting, so a concurrent review change cannot store a stale evaluation. Approved requirements and their evaluations stay frozen and expose no Rewrite or Reevaluate control. Historical records saved without evaluation fields remain readable and display Not evaluated; they are never evaluated automatically and no migration rewrites them.
+
+## Provider usage and performance tracking
+
+The provider request lifecycle is instrumented. Each request records provider, model, input, output and total tokens, duration, outcome, processing stage, retry count, timestamp and the analysis session, including the tokens consumed by schema-validation retries. Tracking is session-scoped, and rewrite proposals and reevaluations are recorded against their own requirement rather than mixed into an analysis. When a provider reports no token counts the fields stay null with an explicit unavailable state instead of invented values. Overall analysis duration is tracked separately from inference duration. Per-request rows live in `llm_requests` and the aggregate is stored on the analysis session; both are removed when a session is deleted. API keys, authentication headers, prompts, payloads and raw provider error bodies are never recorded.
+
+The Review summary shows the provider and model, input, output and total tokens, the number of inference requests and retries, overall processing and inference duration, and the evaluated and unevaluated requirement counts.
+
+## Consistency benchmarking
+
+`backend/benchmark.py` is an opt-in developer utility. Nothing in the application imports or schedules it, it never touches MongoDB, and it drives the real extraction, consolidation and evaluation pipeline, so every run consumes provider quota. Automated tests exercise it with mocked inference only.
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.benchmark --runs 3
+.\.venv\Scripts\python.exe -m backend.benchmark --runs 3 --reference .\samples\reference.json --out .\.studio\benchmark.json
+```
+
+It reports requirement counts per run, requirement overlap between consecutive runs, alignment score distributions, token consumption and response times, plus precision, recall and F1 when a reference list of `{"title","description"}` objects is supplied. Provider, endpoint, model and credentials come from the ignored root `.env`, so Groq, Gemini or a local model are selected by editing `LLM_PROVIDER`, `LLM_BASE_URL` and `LLM_MODEL` and rerunning; `--model` overrides the model for one run.
+
+Matching is deliberately lightweight and installs no embedding models: requirement text is casefolded, punctuation is dropped, a small stop-word list is removed, and two requirements count as the same when the Jaccard overlap of their remaining token sets reaches `--threshold` (0.6 by default), paired greedily one-to-one from the highest similarity downwards. **Lexical similarity is not proof of semantic equivalence.** Two requirements can share wording and mean different things, or mean the same thing in entirely different words. Treat every number it reports as an indicator, not a verdict.
 
 ## Project, feature and release management
 

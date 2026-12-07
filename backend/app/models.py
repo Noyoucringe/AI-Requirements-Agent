@@ -43,6 +43,28 @@ class Extraction(SessionSummary):
     requirements: list[Candidate] = Field(max_length=100)
 
 
+class Components(Strict):
+    """Evaluator-supplied rubric components. The server computes the total."""
+
+    source_grounding: int = Field(ge=0, le=40)
+    semantic_faithfulness: int = Field(ge=0, le=30)
+    specificity: int = Field(ge=0, le=20)
+    assumption_independence: int = Field(ge=0, le=10)
+
+
+class Assessment(Strict):
+    index: int = Field(ge=0)
+    components: Components
+    alignment_reason: Body
+    assumptions: list[Body] = Field(default_factory=list, max_length=20)
+    unsupported_claims: list[Body] = Field(default_factory=list, max_length=20)
+    clarification_questions: list[Body] = Field(default_factory=list, max_length=20)
+
+
+class Assessments(Strict):
+    assessments: list[Assessment] = Field(max_length=100)
+
+
 class Groups(Strict):
     groups: list[list[int]]
     clarification_notes: dict[str, Body]

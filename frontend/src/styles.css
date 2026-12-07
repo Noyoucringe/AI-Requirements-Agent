@@ -13,6 +13,7 @@
   --cta: #d2caff;
   --ctaText: #272137;
   --good: #96d4b1;
+  --warn: #e8cf96;
   --bad: #ffb2aa;
   font-family: Inter, "Segoe UI", sans-serif;
   font-size: 16px;
@@ -31,6 +32,7 @@
   --cta: #514192;
   --ctaText: #fff;
   --good: #216b47;
+  --warn: #7a5312;
   --bad: #9b352b;
 }
 * {
@@ -684,3 +686,51 @@ dialog .panel-title .icon {
 .session-controls{display:flex;align-items:end;gap:.5rem}.session-controls label{flex:1}
 .requirement-card{position:relative}.record-list .requirement-card>button:first-child{padding-right:2.5rem}
 .record-list .requirement-card>.delete-record{position:absolute;right:.25rem;top:.25rem;width:auto;padding:.4rem}
+
+/* Restrained alignment indicators. Every colour is paired with a textual label. */
+.alignment {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 5px;
+  font-size: 0.77rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.alignment b {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.alignment.strong {
+  border-left-color: var(--good);
+}
+.alignment.strong b {
+  color: var(--good);
+}
+.alignment.partial {
+  border-left-color: var(--warn);
+}
+.alignment.partial b {
+  color: var(--warn);
+}
+.alignment.weak {
+  border-left-color: var(--bad);
+}
+.alignment.weak b {
+  color: var(--bad);
+}
+.alignment.neutral {
+  border-left-color: var(--line);
+}
+.card-score {
+  margin-top: 0.3rem;
+}
+.evaluation .panel-title .alignment {
+  margin-left: auto;
+}
+.usage {
+  margin-top: 0.4rem;
+}
