@@ -12,6 +12,21 @@ from .evaluation import assess, unavailable
 from .models import Problem
 from .processors import extract
 
+# Below this, starting an evaluation request is pointless: it cannot finish before the
+# persistence reserve is reached.
+MIN_EVALUATION_SECONDS = 1.0
+
+
+def evaluation_allowance(cfg, spent):
+    """Seconds evaluation may run, or None when it must be skipped.
+
+    The allowance never exceeds the time left before the overall analysis deadline minus the
+    persistence reserve, so extracted requirements are always saved.
+    """
+    remaining = cfg.analysis_timeout_seconds - spent - cfg.persistence_reserve_seconds
+    allowance = min(float(cfg.evaluation_timeout_seconds), remaining)
+    return allowance if allowance >= MIN_EVALUATION_SECONDS else None
+
 
 def _serve(pipe):
     try:
@@ -185,16 +200,11 @@ class Jobs:
         # A bounded evaluation deadline reserves time for persistence, so a slow evaluator can
         # never cost the analysis its extracted and consolidated requirements.
         evaluations = [None] * len(rows)
-        spent = perf_counter() - clock
-        allowance = max(
-            30.0,
-            min(
-                float(cfg.evaluation_timeout_seconds),
-                cfg.analysis_timeout_seconds - spent - cfg.persistence_reserve_seconds,
-            ),
-        )
+        allowance = evaluation_allowance(cfg, perf_counter() - clock)
         expired = None
         try:
+            if allowance is None:
+                raise TimeoutError
             async with asyncio.timeout(allowance):
                 await assess(
                     self.provider,
@@ -210,7 +220,10 @@ class Jobs:
             # Only the evaluation deadline is absorbed here. Shutdown cancellation and database
             # failures still propagate.
             expired = (
-                "Evaluation exceeded its time limit. The requirements were saved without "
+                "Evaluation was skipped because too little time remained before the analysis "
+                "deadline. The requirements were saved without alignment scores."
+                if allowance is None
+                else "Evaluation exceeded its time limit. The requirements were saved without "
                 "complete alignment scores."
             )
         for i, result in enumerate(evaluations):
@@ -221,12 +234,8 @@ class Jobs:
                     expired or "Evaluation did not run.",
                 )
         await stage("Saving requirements")
-        for number, ((content, refs), evaluation) in enumerate(
-            zip(rows, evaluations, strict=True), 1
-        ):
-            await self.store.add(
-                sid, content, refs, number, summary["session_title"], evaluation
-            )
+        for number, ((content, refs), evaluation) in enumerate(zip(rows, evaluations, strict=True), 1):
+            await self.store.add(sid, content, refs, number, summary["session_title"], evaluation)
         evaluated = sum(1 for row in evaluations if row["evaluation_status"] == "evaluated")
         totals = usage.totals()
         totals["analysis_seconds"] = round(perf_counter() - clock, 3)

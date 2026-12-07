@@ -116,9 +116,7 @@ def test_snapshots_carry_no_credentials_and_survive_settings_changes():
     snapshot = cfg.resolve("groq").snapshot()
     assert "legacy-secret" not in str(snapshot)
     assert not [k for k in snapshot if "api_key" in k or "secret" in k or "credential" in k]
-    later = Settings(
-        _env_file=None, llm_provider="lmstudio", llm_base_url="", llm_api_key=SecretStr("")
-    )
+    later = Settings(_env_file=None, llm_provider="lmstudio", llm_base_url="", llm_api_key=SecretStr(""))
     rebuilt = later.restore(snapshot)
     assert rebuilt.provider == "groq" and rebuilt.model == "openai/gpt-oss-120b"
     assert rebuilt.base_url == CANONICAL["groq"]
@@ -227,9 +225,9 @@ def test_connection_test_separates_connectivity_from_structured_output(cfg, prov
 
 def test_sessions_record_an_immutable_provider_snapshot(cfg, provider_server):
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
-        sid = c.post(
-            "/api/analyses", data={**context_for(c), "context": "Members must renew books."}
-        ).json()["session_id"]
+        sid = c.post("/api/analyses", data={**context_for(c), "context": "Members must renew books."}).json()[
+            "session_id"
+        ]
         info = wait(c, sid)
         assert info["status"] == "completed", info
         configuration = info["configuration"]
@@ -261,9 +259,9 @@ def test_queued_analyses_keep_their_own_provider(cfg, provider_server):
 
 def test_evaluation_coverage_reflects_current_records(cfg, provider_server):
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
-        sid = c.post(
-            "/api/analyses", data={**context_for(c), "context": "Members must renew books."}
-        ).json()["session_id"]
+        sid = c.post("/api/analyses", data={**context_for(c), "context": "Members must renew books."}).json()[
+            "session_id"
+        ]
         assert wait(c, sid)["status"] == "completed"
         item = c.get("/api/analyses/" + sid).json()
         assert item["evaluated_count"] == 1 and item["unevaluated_count"] == 0
@@ -395,9 +393,7 @@ def test_evaluation_deadline_keeps_finished_batches(cfg):
         # Long requirements force one batch each, so the deadline lands between batches.
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.4):
-                await assess(
-                    Slow(), cfg.resolve(), rows, {"s.1": {"text": "renew"}}, 2000, results=results
-                )
+                await assess(Slow(), cfg.resolve(), rows, {"s.1": {"text": "renew"}}, 2000, results=results)
         return results
 
     results = asyncio.run(run())
@@ -405,3 +401,141 @@ def test_evaluation_deadline_keeps_finished_batches(cfg):
     assert results[1] is None
     filled = unavailable(1, "unavailable", "Evaluation exceeded its time limit.")
     assert filled["alignment_score"] is None and filled["evaluation_status"] == "unavailable"
+
+
+# Phase 4 review corrections ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["groq", "openai", "openrouter", "lmstudio", "ollama"])
+def test_named_provider_never_inherits_the_default_gemini_endpoint(name):
+    cfg = Settings(_env_file=None, llm_provider=name, llm_api_key=SecretStr("k"))
+    assert cfg.provider_base_url(name) == CANONICAL[name]
+    assert cfg.resolve(name).base_url == CANONICAL[name]
+    assert cfg.legacy_provider == name
+
+
+def test_custom_without_an_explicit_endpoint_is_not_configured():
+    cfg = Settings(_env_file=None, llm_provider="custom", llm_api_key=SecretStr("k"))
+    assert cfg.legacy_provider == "custom"
+    assert cfg.provider_base_url("custom") == "" and not cfg.configured("custom")
+    # The key configures custom only; Gemini must not receive it.
+    assert cfg.provider_key("gemini") == ""
+
+
+def test_named_provider_cannot_point_at_another_providers_endpoint():
+    with pytest.raises(ValidationError, match="endpoint"):
+        Settings(
+            _env_file=None,
+            llm_provider="gemini",
+            llm_base_url=CANONICAL["groq"],
+            llm_api_key=SecretStr("gemini-secret"),
+        )
+    with pytest.raises(ValidationError, match="endpoint"):
+        Settings(_env_file=None, openai_base_url=CANONICAL["openrouter"])
+
+
+def test_authorized_server_side_override_is_preserved():
+    cfg = Settings(
+        _env_file=None,
+        llm_provider="lmstudio",
+        llm_base_url="",
+        openai_base_url="https://gateway.internal.example/v1",
+        openai_api_key=SecretStr("openai-secret"),
+    )
+    assert cfg.resolve("openai").base_url == "https://gateway.internal.example/v1"
+
+
+@pytest.mark.parametrize("field", ["lmstudio_base_url", "ollama_base_url"])
+def test_local_providers_stay_on_loopback(field):
+    with pytest.raises(ValidationError, match="loopback"):
+        Settings(_env_file=None, **{field: "https://models.example.com/v1"})
+
+
+def test_groq_custom_configuration_still_shares_only_its_own_key():
+    cfg = groq_as_custom()
+    assert cfg.provider_base_url("custom") == CANONICAL["groq"]
+    assert cfg.provider_key("gemini") == "" and cfg.provider_base_url("gemini") == CANONICAL["gemini"]
+
+
+def test_evaluation_allowance_never_exceeds_the_remaining_deadline():
+    from backend.app.jobs import evaluation_allowance
+
+    cfg = Settings(
+        _env_file=None,
+        llm_provider="lmstudio",
+        analysis_timeout_seconds=600,
+        persistence_reserve_seconds=60,
+        evaluation_timeout_seconds=900,
+    )
+    assert evaluation_allowance(cfg, 0) == 540
+    assert evaluation_allowance(cfg, 530) == 10
+    # Extraction finished close to the deadline: no unsafe minimum, evaluation is skipped.
+    assert evaluation_allowance(cfg, 539.5) is None
+    assert evaluation_allowance(cfg, 700) is None
+
+
+def test_extraction_near_the_deadline_keeps_requirements(provider_server):
+    from uuid import uuid4
+
+    name = "requirements_studio_test_" + uuid4().hex
+    cfg = Settings(
+        _env_file=None,
+        mongodb_database=name,
+        llm_provider="lmstudio",
+        llm_model="test-model",
+        llm_api_key=SecretStr(""),
+        llm_base_url=provider_server[0],
+        # The reserve consumes the whole window, so no evaluation time remains.
+        analysis_timeout_seconds=30,
+        persistence_reserve_seconds=30,
+    )
+    try:
+        with TestClient(make_app(cfg), base_url="http://localhost") as c:
+            sid = c.post(
+                "/api/analyses", data={**context_for(c), "context": "Members must renew books."}
+            ).json()["session_id"]
+            info = wait(c, sid)
+            assert info["status"] == "completed", info
+            assert "skipped" in info["evaluation_error"]
+            rows = c.get("/api/requirements", params={"session_id": sid}).json()
+            assert rows and rows[0]["evaluation"]["evaluation_status"] == "unavailable"
+            assert rows[0]["evaluation"]["alignment_score"] is None
+            assert info["usage"]["stages"].get("evaluation") is None
+    finally:
+        with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
+            mongo.drop_database(name)
+
+
+def test_partially_reported_token_fields_are_not_complete():
+    usage = Usage("lmstudio", "fields")
+    usage.record(
+        model="m",
+        stage="extraction",
+        outcome="succeeded",
+        duration_seconds=0.1,
+        input_tokens=11,
+        output_tokens=None,
+        total_tokens=None,
+        tokens_reported=0,
+        tokens_missing=["output_tokens", "total_tokens"],
+    )
+    totals = usage.totals()
+    assert totals["token_coverage"] == "partial" and not totals["tokens_complete"]
+    assert totals["input_tokens"] == 11
+    assert totals["output_tokens"] is None and totals["total_tokens"] is None
+    assert totals["token_fields"] == {
+        "input_tokens": "partial",
+        "output_tokens": "unavailable",
+        "total_tokens": "unavailable",
+    }
+
+
+def test_provider_reporting_only_some_fields_is_partial(cfg, provider_server):
+    provider_server[1]["usage"] = "partial"
+    usage = Usage("lmstudio", "fields")
+    provider = Provider(cfg)
+    assert asyncio.run(provider.ask(cfg.resolve(), "test", {}, Summary, usage)).summary
+    asyncio.run(provider.close())
+    totals = usage.totals()
+    assert totals["token_coverage"] == "partial" and not totals["tokens_complete"]
+    assert totals["input_tokens"] == 11 and totals["total_tokens"] is None

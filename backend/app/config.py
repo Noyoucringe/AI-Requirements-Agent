@@ -31,9 +31,7 @@ class Settings(BaseSettings):
     mongodb_database: str = Field("requirements_agent", pattern=r"^[a-zA-Z0-9_-]{1,63}$")
     # Legacy single-provider configuration. It still selects the active provider and supplies
     # that one provider's endpoint, credential and model.
-    llm_provider: Literal[
-        "groq", "gemini", "openai", "openrouter", "lmstudio", "ollama", "custom"
-    ] = "gemini"
+    llm_provider: Literal["groq", "gemini", "openai", "openrouter", "lmstudio", "ollama", "custom"] = "gemini"
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_model: str = Field("gemini-3.5-flash", min_length=1)
     llm_api_key: SecretStr = SecretStr("")
@@ -102,7 +100,18 @@ class Settings(BaseSettings):
         """
         if self.llm_provider != "custom":
             return self.llm_provider
-        return canonical(self.llm_base_url) or "custom"
+        return canonical(self._legacy_url) or "custom"
+
+    @property
+    def _legacy_url(self):
+        """LLM_BASE_URL only when it was actually configured.
+
+        The field's built-in default is Gemini's endpoint; treating that default as configured
+        would send another named provider's requests and credential to Gemini.
+        """
+        if "llm_base_url" not in self.model_fields_set:
+            return ""
+        return (self.llm_base_url or "").strip()
 
     @property
     def _legacy_names(self):
@@ -115,8 +124,8 @@ class Settings(BaseSettings):
         own = self._own(name, "base_url")
         if own:
             return own
-        if name in self._legacy_names and self.llm_base_url:
-            return self.llm_base_url.strip()
+        if name in self._legacy_names and self._legacy_url:
+            return self._legacy_url
         return PROFILES[name].base_url
 
     def provider_key(self, name):
@@ -213,8 +222,20 @@ class Settings(BaseSettings):
     def endpoints(self):
         for name in NAMES:
             url = self.provider_base_url(name)
-            if url:
-                validate_endpoint(url, f"{PROFILES[name].label} base URL")
+            if not url:
+                continue
+            label = PROFILES[name].label
+            validate_endpoint(url, f"{label} base URL")
+            # A named provider's endpoint may be overridden server-side, but never pointed at
+            # another named provider's canonical endpoint: its credential would go there.
+            owner = canonical(url)
+            if name != "custom" and owner and owner != name:
+                raise ValueError(
+                    f"{label} is configured with the {PROFILES[owner].label} endpoint. "
+                    "Use that provider's own settings instead."
+                )
+            if PROFILES[name].local and not loopback(url):
+                raise ValueError(f"{label} must use a loopback address.")
         if normalize(self.llm_base_url):
             validate_endpoint(self.llm_base_url)
         if any(urlparse(s).hostname not in LOOPBACK for s in self.origins):

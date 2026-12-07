@@ -94,9 +94,7 @@ def classify_status(exc):
     if code == 404:
         if any(term in text for term in MODEL_TERMS):
             return Issue("model_not_found", "The selected model is unavailable for this provider.", 502)
-        return Issue(
-            "endpoint_unavailable", "The provider endpoint is unavailable. Check its base URL.", 502
-        )
+        return Issue("endpoint_unavailable", "The provider endpoint is unavailable. Check its base URL.", 502)
     if code == 429:
         if any(term in text for term in QUOTA_TERMS):
             return Issue(
@@ -159,12 +157,23 @@ class Usage:
 
     def totals(self):
         records = self.records
-        counted = [r for r in records if r.get("total_tokens") is not None]
         attempts = sum(r.get("attempts", 1) for r in records)
         reported = sum(r.get("tokens_reported", 0) for r in records)
+        keys = ("input_tokens", "output_tokens", "total_tokens")
+        counted = [r for r in records if any(r.get(k) is not None for k in keys)]
 
         def total(key):
-            return sum(r[key] or 0 for r in counted) if counted else None
+            # A field nobody reported stays unavailable rather than becoming zero.
+            values = [r[key] for r in records if r.get(key) is not None]
+            return sum(values) if values else None
+
+        def field(key):
+            have = sum(
+                1 for r in records if r.get(key) is not None and key not in r.get("tokens_missing", ())
+            )
+            if not have:
+                return "unavailable"
+            return "complete" if have == len(records) and reported >= attempts else "partial"
 
         stages, failures = {}, {}
         for row in records:
@@ -187,6 +196,7 @@ class Usage:
             "tokens_available": bool(counted),
             "tokens_complete": coverage == "complete",
             "token_coverage": coverage,
+            "token_fields": {key: field(key) for key in keys},
             "stages": stages,
             "failures": failures,
         }
@@ -296,12 +306,19 @@ class Provider:
         ]
         started = perf_counter()
         tokens = {"input_tokens": None, "output_tokens": None, "total_tokens": None}
-        state = {"attempts": 0, "schema": 0, "transient": 0, "reported": 0, "waited": 0.0}
+        state = {
+            "attempts": 0,
+            "schema": 0,
+            "transient": 0,
+            "reported": 0,
+            "waited": 0.0,
+            "missing": set(),
+        }
 
         def tally(answer):
             # Every attempt consumes tokens, including schema-validation retries.
             reported = getattr(answer, "usage", None)
-            seen = False
+            seen = 0
             for key, attr in (
                 ("input_tokens", "prompt_tokens"),
                 ("output_tokens", "completion_tokens"),
@@ -310,8 +327,11 @@ class Provider:
                 value = getattr(reported, attr, None)
                 if isinstance(value, int) and not isinstance(value, bool):
                     tokens[key] = (tokens[key] or 0) + value
-                    seen = True
-            state["reported"] += 1 if seen else 0
+                    seen += 1
+                else:
+                    state["missing"].add(key)
+            # Only an attempt reporting every field counts as fully reported.
+            state["reported"] += 1 if seen == 3 else 0
 
         def finish(outcome):
             if usage is None:
@@ -323,6 +343,7 @@ class Provider:
                 outcome=outcome,
                 attempts=state["attempts"],
                 tokens_reported=state["reported"],
+                tokens_missing=sorted(state["missing"]),
                 retries=max(state["attempts"] - 1, 0),
                 duration_seconds=round(perf_counter() - started, 3),
                 at=datetime.now(UTC),
@@ -394,7 +415,10 @@ class Provider:
                 )
             except APITimeoutError:
                 issue = Issue(
-                    "connection_timeout", "Provider timed out. Retry or increase LLM_TIMEOUT_SECONDS.", 504, True
+                    "connection_timeout",
+                    "Provider timed out. Retry or increase LLM_TIMEOUT_SECONDS.",
+                    504,
+                    True,
                 )
                 if await give_up(issue):
                     raise issue.problem() from None
@@ -542,8 +566,9 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
         batches(
             range(len(rows)),
             headroom("groups", Groups, budget) // 2,
-            lambda i: serialized({"title": rows[i][0]["title"], "description": rows[i][0]["description"]})
-            + 50,
+            lambda i: (
+                serialized({"title": rows[i][0]["title"], "description": rows[i][0]["description"]}) + 50
+            ),
         )
     )
     for a, block in enumerate(blocks):

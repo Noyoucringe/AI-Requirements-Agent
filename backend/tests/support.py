@@ -169,7 +169,9 @@ def endpoint():
                     }
                 ],
             }
-            if state["usage"]:
+            if state["usage"] == "partial":
+                response["usage"] = {"prompt_tokens": 11}
+            elif state["usage"]:
                 response["usage"] = {
                     "prompt_tokens": 11,
                     "completion_tokens": 7,
