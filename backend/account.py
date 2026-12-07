@@ -37,6 +37,9 @@ def main(argv=None):
     cfg = settings()
     with MongoClient(cfg.mongodb_uri.get_secret_value()) as client:
         db = client[cfg.mongodb_database]
+        org = db.organizations.find_one({"status": "active"}, sort=[("created_at", 1)])
+        # Before the first startup there is no organization yet; startup assigns it then.
+        owner = {"organization_id": org["organization_id"]} if org else {}
         db.accounts.update_one(
             {"_id": email},
             {
@@ -44,6 +47,7 @@ def main(argv=None):
                     "password_hash": hash_password(password),
                     "name": args.name.strip() or email.split("@")[0],
                     "updated_at": datetime.now(UTC),
+                    **owner,
                 },
                 "$setOnInsert": {"created_at": datetime.now(UTC)},
             },

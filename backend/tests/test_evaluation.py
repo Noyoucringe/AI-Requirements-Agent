@@ -292,20 +292,27 @@ def test_rewrite_invalidates_and_reevaluation_restores(cfg, provider_server):
         again = c.post(base + "/reevaluation", json=guard).json()
         assert again["evaluation"]["evaluation_status"] == "evaluated"
         assert again["evaluation"]["content_version"] == 2
-        assert again["version"] == 2 and again["sequence"] == 2 and again["status"] == "pending"
+        # A reevaluation is a recorded review event, so it advances the sequence.
+        assert again["version"] == 2 and again["sequence"] == 3 and again["status"] == "pending"
+        events = c.get(base + "/history").json()
+        assert [e["action"] for e in events] == ["extracted", "revised", "reevaluated"]
+        assert events[-1]["evaluation"]["content_version"] == 2
+        assert events[-1]["previous_evaluation"]["evaluation_status"] == "required"
 
         # Rejected requirements may still be reevaluated.
+        guard = {"version": 2, "sequence": 3, "expected_status": "pending"}
         c.post(base + "/decision", json=dict(guard, status="rejected")).raise_for_status()
-        rejected = {"version": 2, "sequence": 3, "expected_status": "rejected"}
+        rejected = {"version": 2, "sequence": 4, "expected_status": "rejected"}
         assert (
             c.post(base + "/reevaluation", json=rejected).json()["evaluation"]["alignment_score"]
             == 100
         )
 
         # Approved requirements and their evaluations stay frozen.
+        rejected["sequence"] = 5
         c.post(base + "/decision", json=dict(rejected, status="approved")).raise_for_status()
         frozen = c.get(base).json()
-        approved_guard = {"version": 2, "sequence": 4, "expected_status": "approved"}
+        approved_guard = {"version": 2, "sequence": 6, "expected_status": "approved"}
         assert c.post(base + "/reevaluation", json=approved_guard).status_code == 409
         assert c.get(base).json()["evaluation"] == frozen["evaluation"]
 
@@ -367,7 +374,10 @@ def test_legacy_records_display_not_evaluated(cfg):
     for _ in range(2):
         with TestClient(make_app(cfg), base_url="http://localhost") as c:
             record = c.get("/api/requirements/REQ-000007").json()
-            assert "evaluation" not in record
+            # Schema 2 backfills an unscored evaluation for the record's own content version.
+            evaluation = record["evaluation"]
+            assert evaluation["evaluation_status"] == "required"
+            assert evaluation["alignment_score"] is None and evaluation["content_version"] == 3
             assert record["version"] == 3 and record["title"] == "Legacy"
             assert c.get("/api/requirements", params={"session_id": "old"}).json()[0]["version"] == 3
 

@@ -1,0 +1,440 @@
+"""Database schema: validators, indexes, workspace organization and legacy migration.
+
+Every step is idempotent and safe to run on each startup. Nothing here deletes user data; a
+workspace reset is a separate operator command (backend.reset_workspace).
+
+Order on startup:
+  1. initialize_organization   one workspace organization, created once and never replaced
+  2. migrate_legacy            additive backfills for records written by earlier versions
+  3. initialize_indexes        indexes from actual query patterns; superseded ones are dropped
+  4. initialize_validators     MongoDB $jsonSchema validators (validationLevel moderate)
+  5. schema_metadata           records the active schema version and applied migrations
+"""
+
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import OperationFailure
+
+SCHEMA_VERSION = 2
+# History embedded in each requirement keeps updates atomic on a standalone server. Only the
+# most recent events stay embedded; requirement_revisions holds the complete history.
+EMBEDDED_HISTORY_LIMIT = 50
+
+REVIEW = ["pending", "approved", "rejected"]
+ANALYSIS = ["queued", "processing", "failing", "failed", "completed"]
+SOURCE = ["queued", "processing", "extracted", "failed"]
+ACTIONS = ["extracted", "revised", "approved", "rejected", "pending", "reevaluated"]
+CATEGORIES = ["Functional", "Non-functional", "Constraint", "Business", "Interface", "Data"]
+
+# Collections an operator reset may clear. Accounts, organizations, preferences, counters and
+# schema_metadata are deliberately absent.
+WORKSPACE_DATA = (
+    "projects",
+    "features",
+    "releases",
+    "analysis_sessions",
+    "sources",
+    "source_segments",
+    "requirements",
+    "requirement_revisions",
+    "llm_requests",
+    "deletions",
+)
+PRESERVED = ("organizations", "accounts", "preferences", "counters", "schema_metadata")
+COLLECTIONS = (*PRESERVED[:2], "auth_sessions", *WORKSPACE_DATA, *PRESERVED[2:])
+
+
+def now():
+    return datetime.now(UTC)
+
+
+S = {"bsonType": "string", "minLength": 1}
+TEXT = {"bsonType": "string"}
+DATE = {"bsonType": "date"}
+INT = {"bsonType": ["int", "long"]}
+COUNT = {"bsonType": ["int", "long"], "minimum": 0}
+OPT_DATE = {"bsonType": ["date", "null"]}
+OPT_S = {"bsonType": ["string", "null"]}
+
+
+def doc(required, **properties):
+    return {"$jsonSchema": {"bsonType": "object", "required": list(required), "properties": properties}}
+
+
+def named(key, parents=()):
+    return doc(
+        [key, "organization_id", *parents, "name", "normalized_name", "created_at", "updated_at"],
+        **{key: S, "organization_id": S, **{p: S for p in parents}},
+        name={"bsonType": "string", "minLength": 1, "maxLength": 240},
+        normalized_name=S,
+        description={"bsonType": "string", "maxLength": 4000},
+        created_at=DATE,
+        updated_at=DATE,
+    )
+
+
+CONTEXT = {"project_id": S, "feature_id": S, "release_id": S}
+
+VALIDATORS = {
+    "organizations": doc(
+        ["organization_id", "name", "status", "created_at", "updated_at"],
+        organization_id=S,
+        name={"bsonType": "string", "minLength": 1, "maxLength": 240},
+        description=TEXT,
+        status={"enum": ["active"]},
+        created_at=DATE,
+        updated_at=DATE,
+    ),
+    "accounts": doc(
+        ["_id", "password_hash", "name"],
+        _id={"bsonType": "string", "minLength": 3, "maxLength": 254},
+        password_hash={"bsonType": "string", "pattern": "^scrypt\\$"},
+        name=TEXT,
+        organization_id=S,
+        created_at=DATE,
+        updated_at=DATE,
+    ),
+    "auth_sessions": doc(
+        ["_id", "email", "csrf", "created_at", "expires_at"],
+        _id=S,
+        email=S,
+        csrf=S,
+        created_at=DATE,
+        expires_at=DATE,
+    ),
+    "projects": named("project_id"),
+    "features": named("feature_id", ["project_id"]),
+    "releases": named("release_id", ["project_id"]),
+    "analysis_sessions": doc(
+        ["session_id", "organization_id", *CONTEXT, "status", "stage", "created_at", "updated_at"],
+        session_id=S,
+        organization_id=S,
+        **CONTEXT,
+        status={"enum": ANALYSIS},
+        stage=TEXT,
+        session_title=TEXT,
+        summary=TEXT,
+        count=COUNT,
+        generated_count=COUNT,
+        source_count=COUNT,
+        configuration={"bsonType": "object"},
+        created_by=OPT_S,
+        created_at=DATE,
+        updated_at=DATE,
+        completed_at=OPT_DATE,
+    ),
+    "sources": doc(
+        ["source_id", "session_id", "source_type", "filename", "status", "size", "position"],
+        source_id=S,
+        session_id=S,
+        source_type={"enum": ["text", "word", "excel", "audio", "video", "voice"]},
+        filename=S,
+        status={"enum": SOURCE},
+        size=COUNT,
+        position=COUNT,
+        segments=COUNT,
+    ),
+    "source_segments": doc(
+        ["segment_id", "source_id", "session_id", "text", "reference"],
+        segment_id=S,
+        source_id=S,
+        session_id=S,
+        text=TEXT,
+        reference={"bsonType": "object"},
+    ),
+    "requirements": doc(
+        [
+            "requirement_id",
+            "organization_id",
+            *CONTEXT,
+            "session_id",
+            "title",
+            "category",
+            "description",
+            "acceptance_criteria",
+            "clarification_notes",
+            "sources",
+            "status",
+            "version",
+            "sequence",
+            "evaluation",
+            "created_at",
+            "updated_at",
+        ],
+        requirement_id={"bsonType": "string", "pattern": "^REQ-[0-9]{6,}$"},
+        organization_id=S,
+        **CONTEXT,
+        session_id=S,
+        session_number={"bsonType": ["int", "long"], "minimum": 1},
+        title=S,
+        category={"enum": CATEGORIES},
+        description=S,
+        acceptance_criteria={"bsonType": "array", "maxItems": 30},
+        clarification_notes={"bsonType": "array", "maxItems": 30},
+        sources={"bsonType": "array"},
+        status={"enum": REVIEW},
+        version={"bsonType": ["int", "long"], "minimum": 1},
+        sequence={"bsonType": ["int", "long"], "minimum": 1},
+        evaluation={
+            "bsonType": "object",
+            "required": ["content_version", "evaluation_status"],
+            "properties": {"content_version": {"bsonType": ["int", "long"], "minimum": 1}},
+        },
+        history={"bsonType": "array", "maxItems": EMBEDDED_HISTORY_LIMIT},
+        created_at=DATE,
+        updated_at=DATE,
+        approved_at=OPT_DATE,
+        approved_by=OPT_S,
+    ),
+    "requirement_revisions": doc(
+        ["requirement_id", "sequence", "version", "action", "at"],
+        requirement_id=S,
+        sequence={"bsonType": ["int", "long"], "minimum": 1},
+        version={"bsonType": ["int", "long"], "minimum": 1},
+        action={"enum": ACTIONS},
+        status={"enum": REVIEW},
+        actor=OPT_S,
+        at=DATE,
+    ),
+    "llm_requests": doc(["provider"], provider=S, session_id=OPT_S, requirement_id=S, kind=S),
+    "schema_metadata": doc(["_id"], _id=S),
+}
+
+INDEXES = {
+    "organizations": [("organization_id_unique", [("organization_id", ASCENDING)], {"unique": True})],
+    "auth_sessions": [
+        # Expired sessions are also rejected at lookup; the TTL index only removes them.
+        ("expires_at_ttl", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
+        ("email", [("email", ASCENDING)], {}),
+    ],
+    "projects": [
+        ("project_id_unique", [("project_id", ASCENDING)], {"unique": True}),
+        (
+            "organization_name_unique",
+            [("organization_id", ASCENDING), ("normalized_name", ASCENDING)],
+            {"unique": True},
+        ),
+    ],
+    "features": [
+        ("feature_id_unique", [("feature_id", ASCENDING)], {"unique": True}),
+        ("project_name_unique", [("project_id", ASCENDING), ("normalized_name", ASCENDING)], {"unique": True}),
+    ],
+    "releases": [
+        ("release_id_unique", [("release_id", ASCENDING)], {"unique": True}),
+        ("project_name_unique", [("project_id", ASCENDING), ("normalized_name", ASCENDING)], {"unique": True}),
+    ],
+    "analysis_sessions": [
+        ("session_id_unique", [("session_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"session_id": {"$type": "string"}}}),
+        (
+            "context_created",
+            [("project_id", 1), ("feature_id", 1), ("release_id", 1), ("created_at", DESCENDING)],
+            {},
+        ),
+        ("created_at", [("created_at", DESCENDING)], {}),
+        ("status", [("status", ASCENDING)], {}),
+    ],
+    "sources": [
+        ("source_id_unique", [("source_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"source_id": {"$type": "string"}}}),
+        ("session_position", [("session_id", ASCENDING), ("position", ASCENDING)], {}),
+    ],
+    "source_segments": [
+        ("segment_id_unique", [("segment_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"segment_id": {"$type": "string"}}}),
+        ("session_source", [("session_id", ASCENDING), ("source_id", ASCENDING)], {}),
+    ],
+    "requirements": [
+        ("requirement_id_unique", [("requirement_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"requirement_id": {"$type": "string"}}}),
+        (
+            "session_position_unique",
+            [("session_id", ASCENDING), ("session_number", ASCENDING)],
+            {"unique": True, "partialFilterExpression": {"session_number": {"$type": "number"}}},
+        ),
+        ("session_id", [("session_id", ASCENDING)], {}),
+        (
+            "context_status",
+            [("project_id", 1), ("feature_id", 1), ("release_id", 1), ("status", 1)],
+            {},
+        ),
+        ("alignment_score", [("evaluation.alignment_score", ASCENDING)], {}),
+    ],
+    "requirement_revisions": [
+        (
+            "requirement_sequence_unique",
+            [("requirement_id", ASCENDING), ("sequence", ASCENDING)],
+            {"unique": True},
+        ),
+    ],
+    "llm_requests": [
+        ("session_id", [("session_id", ASCENDING)], {}),
+        ("requirement_id", [("requirement_id", ASCENDING)], {"sparse": True}),
+    ],
+}
+
+
+async def _index_signature(collection):
+    return {
+        name: info
+        for name, info in (await collection.index_information()).items()
+        if name != "_id_"
+    }
+
+
+async def initialize_indexes(db):
+    """Create the declared indexes and drop indexes superseded by them.
+
+    An existing index with the same key pattern but another name is dropped first, so the
+    declared names stay authoritative. Undeclared indexes are removed only when listed as
+    superseded, never in bulk.
+    """
+    for name, specs in INDEXES.items():
+        collection = db[name]
+        existing = await _index_signature(collection)
+        wanted = {index_name: keys for index_name, keys, _ in specs}
+        for index_name, info in existing.items():
+            key = [(k, v) for k, v in info["key"]]
+            for target, keys in wanted.items():
+                if index_name != target and key == [(k, v) for k, v in keys]:
+                    await collection.drop_index(index_name)
+        for index_name in SUPERSEDED.get(name, ()):
+            if index_name in existing:
+                await collection.drop_index(index_name)
+        existing = await _index_signature(collection)
+        for index_name, keys, options in specs:
+            if index_name in existing:
+                continue
+            await collection.create_index(keys, name=index_name, **options)
+
+
+# Indexes created by schema version 1 that the declared indexes replace.
+SUPERSEDED = {
+    "projects": ("normalized_name_1",),
+    "requirements": ("status_1", "category_1", "project_id_1_feature_id_1_release_id_1"),
+    "analysis_sessions": ("project_id_1_feature_id_1_release_id_1", "created_at_1"),
+    "sources": ("session_id_1",),
+    "source_segments": ("session_id_1",),
+}
+
+
+async def initialize_validators(db):
+    names = set(await db.list_collection_names())
+    for name, validator in VALIDATORS.items():
+        options = {"validator": validator, "validationLevel": "moderate", "validationAction": "error"}
+        if name in names:
+            await db.command({"collMod": name, **options})
+        else:
+            try:
+                await db.create_collection(name, **options)
+            except OperationFailure as exc:
+                if exc.code != 48:  # NamespaceExists: created concurrently
+                    raise
+                await db.command({"collMod": name, **options})
+
+
+async def initialize_organization(db, cfg):
+    """The single workspace organization. Created once; its identifier never changes."""
+    existing = await db.organizations.find_one({"status": "active"}, sort=[("created_at", 1)])
+    if existing:
+        return existing
+    t = now()
+    org = {
+        "organization_id": "ORG-" + uuid4().hex,
+        "name": cfg.workspace_name,
+        "description": cfg.workspace_description,
+        "status": "active",
+        "created_at": t,
+        "updated_at": t,
+    }
+    await db.organizations.insert_one(dict(org))
+    return await db.organizations.find_one({"status": "active"}, sort=[("created_at", 1)])
+
+
+async def _migrate_session_titles(db):
+    async for session in db.analysis_sessions.find({}, {"session_id": 1, "session_title": 1}):
+        sid = session.get("session_id")
+        if not sid:
+            continue
+        query = {"session_id": sid}
+        title = session.get("session_title")
+        if not title:
+            first = await db.requirements.find_one(
+                query, {"title": 1}, sort=[("created_at", 1), ("_id", 1)]
+            )
+            source = await db.sources.find_one(query, {"filename": 1}, sort=[("position", 1)])
+            title = (first or {}).get("title") or (source or {}).get("filename") or "Untitled analysis"
+            await db.analysis_sessions.update_one({"_id": session["_id"]}, {"$set": {"session_title": title}})
+        last = await db.requirements.find_one(query, {"session_number": 1}, sort=[("session_number", -1)])
+        number = (last or {}).get("session_number", 0)
+        async for row in db.requirements.find(dict(query, session_number={"$exists": False}), {"_id": 1}).sort(
+            [("created_at", 1), ("_id", 1)]
+        ):
+            number += 1
+            await db.requirements.update_one(
+                {"_id": row["_id"]}, {"$set": {"session_number": number, "session_title": title}}
+            )
+
+
+async def _migrate_counter(db):
+    high = 0
+    async for row in db.requirements.find({"requirement_id": {"$regex": r"^REQ-[0-9]+$"}}, {"requirement_id": 1}):
+        high = max(high, int(row["requirement_id"][4:]))
+    await db.counters.update_one({"_id": "requirements"}, {"$max": {"value": high}}, upsert=True)
+
+
+async def _migrate_organization(db, org_id):
+    missing = {"organization_id": {"$exists": False}}
+    for name in ("accounts", "projects", "features", "releases", "analysis_sessions", "requirements"):
+        await db[name].update_many(missing, {"$set": {"organization_id": org_id}})
+
+
+async def _migrate_session_fields(db):
+    # Before version 2, deleting a requirement overwrote count with the current total, so the
+    # generated count of such analyses is not recoverable. It is copied as stored.
+    async for row in db.analysis_sessions.find(
+        {"generated_count": {"$exists": False}}, {"count": 1, "status": 1, "updated_at": 1}
+    ):
+        update = {"generated_count": row.get("count", 0)}
+        if row.get("status") == "completed":
+            update["completed_at"] = row.get("updated_at")
+        await db.analysis_sessions.update_one({"_id": row["_id"]}, {"$set": update})
+
+
+async def _migrate_evaluations(db):
+    from .evaluation import pending
+
+    async for row in db.requirements.find({"evaluation": {"$exists": False}}, {"version": 1}):
+        await db.requirements.update_one(
+            {"_id": row["_id"], "evaluation": {"$exists": False}},
+            {"$set": {"evaluation": pending(row.get("version") or 1, "Created before alignment evaluation. Request an evaluation.")}},
+        )
+
+
+async def migrate_legacy(db, org_id):
+    """Additive backfills only: no record is removed or has an existing value replaced."""
+    await _migrate_session_titles(db)
+    await _migrate_counter(db)
+    await _migrate_organization(db, org_id)
+    await _migrate_session_fields(db)
+    await _migrate_evaluations(db)
+
+
+async def initialize(db, cfg, migrate_context=None):
+    """Idempotent startup initialization. Returns the workspace organization and migration status."""
+    await db.command("ping")
+    org = await initialize_organization(db, cfg)
+    await migrate_legacy(db, org["organization_id"])
+    migration = await migrate_context(db, org["organization_id"]) if migrate_context else {}
+    # Context mapping may create a legacy project; give it the organization too.
+    await _migrate_organization(db, org["organization_id"])
+    await initialize_indexes(db)
+    await initialize_validators(db)
+    await db.schema_metadata.update_one(
+        {"_id": "schema"},
+        {
+            "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations"]}},
+            "$setOnInsert": {"created_at": now()},
+        },
+        upsert=True,
+    )
+    return org, migration

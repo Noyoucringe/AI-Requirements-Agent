@@ -179,3 +179,42 @@ Brand: fonts are served locally from Fontsource (SIL Open Font License). The Tho
 - The in-progress processing stages were exercised by the Edge run and unit tests; in visual inspection the loopback fixture completed too fast to capture the running state on screen.
 - Dark mode was not inspected on every screen, and 1920 and 1024 px were checked only by the automated overflow assertions.
 - Live Groq inference, local LM Studio and Ollama inference, the dependency vulnerability review, the technical architecture document and the installation guide remain open from the demonstration blocker list.
+
+## Phase 5.1 MongoDB schema and workspace initialization, 7 December 2026
+
+Schema version 2 is documented in [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) and [DATABASE_OPERATIONS.md](DATABASE_OPERATIONS.md).
+
+### Changes
+
+| Area | Change |
+| --- | --- |
+| Organization | One workspace organization created at startup from `WORKSPACE_NAME`; `organization_id` assigned by the server to accounts, projects, features, releases, analyses and requirements; the sidebar reads `GET /api/workspace` instead of a hardcoded name |
+| Ownership | Catalog listings, lookups, edits and analysis submission are scoped to the organization; feature and release must belong to the selected project |
+| Validation | `$jsonSchema` validators (moderate level) on 13 collections for identifiers, statuses, categories, versions and timestamps; Pydantic remains the API boundary |
+| Indexes | Named, declared indexes from query patterns; organization-scoped project names; compound context indexes with status and creation date; superseded version 1 indexes replaced |
+| Analyses | `generated_count` and `completed_at`; deleting a requirement no longer overwrites the generated count; `created_by` recorded |
+| Review history | Reevaluations are recorded events that advance the sequence; decisions snapshot content and evaluation; events carry review status and actor; `approved_by`; embedded history bounded to 50 events with `requirement_revisions` as the complete history, repaired on read and at startup |
+| Dashboard counts | One aggregation per listing, restricted to requirements of completed analyses |
+| Legacy migration | Additive and idempotent: organization, generated counts, completion time, and an "evaluation required" block for requirements created before evaluation existed |
+| Operations | `backend.check_database` integrity report; `backend.reset_workspace` with dry run, verified backup, restore, new-database and in-place modes |
+
+### Audit of the existing workspace (read-only)
+
+The configured `requirements_agent` database was inspected without changes: 2 projects (one legacy), 2 features, 3 releases, 20 analyses, 21 sources, 225 segments, 118 requirements, 125 revisions, 4 LLM usage records, no accounts. Under schema 1 it had no organization, validators or declared indexes, and 113 requirements predating alignment evaluation had no evaluation block. A server-side copy in a disposable test database was migrated twice and then passed the integrity check with no orphans, invalid contexts or validation failures; the copy was dropped. The real records have not been reset.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Backend suite including media and the Edge browser test | 107 passed |
+| New schema tests (`test_schema.py`) | 10 passed: idempotent initialization, superseded indexes, organization and hierarchy ownership, validator rejection, completed-only dashboard counts, history with actor and bounded embedding, approved freezing, evaluation version consistency, orphan detection, reset dry run and refusals, apply with verified backup and restore, new-database workspace, legacy migration |
+| Frontend tests, ESLint, TypeScript, production build | 32 passed; passed |
+| Ruff check | Passed |
+| Live provider inference | Not run |
+
+### Limitations
+
+- Cross-collection references are checked by the application and the integrity report, not by MongoDB.
+- Validators use the moderate level, so documents from earlier versions that still fail validation can be updated without it; the integrity check reports them.
+- Generated counts of analyses that lost requirements before schema 2 are not recoverable.
+- The reset utility does not schedule backups and supports loopback MongoDB only.

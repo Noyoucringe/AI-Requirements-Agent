@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     )
     mongodb_uri: SecretStr = SecretStr("mongodb://127.0.0.1:27017")
     mongodb_database: str = Field("requirements_agent", pattern=r"^[a-zA-Z0-9_-]{1,63}$")
+    # Name of the single workspace organization, used when it is first created.
+    workspace_name: str = Field("Thought Frameworks", min_length=1, max_length=240)
+    workspace_description: str = Field("Local Requirements Studio workspace", max_length=4000)
     # Legacy single-provider configuration. It still selects the active provider and supplies
     # that one provider's endpoint, credential and model.
     llm_provider: Literal["groq", "gemini", "openai", "openrouter", "lmstudio", "ollama", "custom"] = "gemini"

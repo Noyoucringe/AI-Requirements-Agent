@@ -83,19 +83,33 @@ backend/app/ai.py        Chunking, inference, schema validation, evidence checks
 backend/app/evaluation.py  Context alignment rubric, deterministic ceilings and batch evaluation
 backend/app/prompts/     Extraction, consolidation, summary, rewrite and evaluation instructions
 backend/app/db.py        Async PyMongo, sequential identifiers, review, revision and evaluation storage
+backend/app/schema.py    Validators, indexes, workspace organization, legacy migration, schema version
+backend/app/integrity.py Read-only orphan, context, validation and index report
+backend/reset_workspace.py  Operator-only backup, restore and fresh-workspace utility (dry run by default)
 backend/benchmark.py     Opt-in repeated-input consistency benchmark, never run automatically
 backend/tests/           Parser, provider, MongoDB, concurrency and browser integration tests
 frontend/tests/          Edge browser workflow driven by pytest
 samples/                 Synthetic library brief and DOCX, XLSX, XLS and CSV fixtures
 scripts/                 Windows setup, startup, media fixture generation and verification
-docs/                    Implementation and verification status
+docs/                    Implementation status, DATABASE_SCHEMA.md and DATABASE_OPERATIONS.md
 ```
 
 All input types produce source segments with backend identifiers. The provider returns candidate requirements with segment IDs and quotations. The service checks each quote against its segment and derives filenames and locations from local records. It flags unverifiable references, compares requirements across chunks and consolidates summaries.
 
 One worker processes a session at a time and holds up to four waiting analyses or uploads. The UI remains responsive during transcription. If the service stops mid-job, startup marks the session failed and cleans partial requirement writes. Resubmit from the retained browser queue, or reselect the original files after a page reload.
 
-Decisions and revision snapshots use atomic single-document updates. Version, event sequence and expected status protect against concurrent edits. A unique revision mirror supports Compass queries and recovers from the embedded history on startup. Approved records are queried from the requirements collection. Sequential IDs can have gaps after interrupted jobs.
+Decisions, reevaluations and revision snapshots use atomic single-document updates. Version, event sequence and expected status protect against concurrent edits. Each requirement embeds its latest 50 events for recovery; the `requirement_revisions` collection holds the complete history and is repaired from the embedded events on read and on startup. Approved records are queried from the requirements collection. Sequential IDs can have gaps after interrupted jobs.
+
+## Database
+
+Startup creates the single workspace organization (`WORKSPACE_NAME`, default Thought Frameworks), applies additive legacy migrations, indexes and MongoDB `$jsonSchema` validators, and records the schema version. It never deletes data. Collections, relationships, indexes and the UI-to-collection mapping are documented in [DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md); backup, restore and fresh-workspace procedures in [DATABASE_OPERATIONS.md](docs/DATABASE_OPERATIONS.md).
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.check_database
+.\.venv\Scripts\python.exe -m backend.reset_workspace
+```
+
+The first reports orphaned references, invalid contexts and schema or index problems. The second is a dry run of a workspace reset; it changes nothing without `--apply` or `--new-database`, the typed database name and, for in-place clearing, a verified backup.
 
 ## Provider and speech configuration
 

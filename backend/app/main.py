@@ -93,8 +93,7 @@ def make_app(cfg=None, provider=None):
         app.state.store = store
         app.state.jobs = jobs
         try:
-            await store.setup()
-            app.state.migration = await migrate(store.db)
+            app.state.migration = await store.setup(migrate)
             await store.recover_deletions()
             await store.reconcile()
             await jobs.start()
@@ -139,6 +138,12 @@ def make_app(cfg=None, provider=None):
     @app.get("/api/health")
     async def health():
         return {"status": "ok"}
+
+    @app.get("/api/workspace")
+    async def workspace():
+        """The workspace organization shown in the application shell."""
+        org = app.state.store.organization
+        return {k: org.get(k) for k in ("organization_id", "name", "description", "status")}
 
     @app.get("/api/health/database")
     async def db_health():
@@ -324,7 +329,9 @@ def make_app(cfg=None, provider=None):
                 max_fields=cfg.max_files_per_analysis + 5,
                 max_part_size=512 * 1024,
             ) as form:
-                association = await validate(store.db, {key: form.get(key) for key in CONTEXT})
+                association = await validate(
+                    store.db, {key: form.get(key) for key in CONTEXT}, store.org_id
+                )
                 files = form.getlist("files")
                 kinds = form.getlist("kinds")
                 context = form.get("context", "")
@@ -389,13 +396,17 @@ def make_app(cfg=None, provider=None):
             t = now()
             session = dict(
                 **association,
+                organization_id=store.org_id,
                 session_id=sid,
+                created_by=getattr(request.state, "account", None),
+                completed_at=None,
                 created_at=t,
                 updated_at=t,
                 status="queued",
                 stage="Queued",
                 summary="",
                 count=0,
+                generated_count=0,
                 source_count=len(sources),
                 configuration={
                     **target.snapshot(),
@@ -570,12 +581,16 @@ def make_app(cfg=None, provider=None):
 
     @app.get("/api/requirements/{rid}/history")
     async def revisions(rid: str):
-        return (await app.state.store.get(rid, True))["history"]
+        await ready(rid)
+        return await app.state.store.history(rid)
+
+    def actor(request):
+        return getattr(request.state, "account", None)
 
     @app.post("/api/requirements/{rid}/decision")
-    async def decision(rid: str, body: Decision):
+    async def decision(rid: str, body: Decision, request: Request):
         await ready(rid)
-        return await app.state.store.change(rid, body, body.status)
+        return await app.state.store.change(rid, body, body.status, actor=actor(request))
 
     @app.post("/api/requirements/{rid}/proposal")
     async def proposal(rid: str, body: Instruction):
@@ -614,7 +629,7 @@ def make_app(cfg=None, provider=None):
             )
 
     @app.post("/api/requirements/{rid}/reevaluation")
-    async def reevaluation(rid: str, body: Guard):
+    async def reevaluation(rid: str, body: Guard, request: Request):
         store = app.state.store
         item = await ready(rid)
         if item["status"] == "approved":
@@ -649,12 +664,14 @@ def make_app(cfg=None, provider=None):
         finally:
             await metrics(usage, rid, "reevaluation")
         # Guards are rechecked here so a concurrent review change cannot store a stale score.
-        return await store.apply_evaluation(rid, body, evaluation)
+        return await store.apply_evaluation(rid, body, evaluation, actor=actor(request))
 
     @app.post("/api/requirements/{rid}/revision")
-    async def revision(rid: str, body: Revision):
+    async def revision(rid: str, body: Revision, request: Request):
         await ready(rid)
-        return await app.state.store.change(rid, body, "pending", body.content.model_dump())
+        return await app.state.store.change(
+            rid, body, "pending", body.content.model_dump(), actor=actor(request)
+        )
 
     return app
 

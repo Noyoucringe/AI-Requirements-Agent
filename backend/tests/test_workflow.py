@@ -139,8 +139,9 @@ def test_upload_and_recovery(cfg):
         assert wait(c, sid)["status"] == "failed"
         assert not c.get("/api/requirements", params={"session_id": sid}).json()
     with MongoClient(cfg.mongodb_uri.get_secret_value()) as client:
+        # A record from an earlier version: deliberately incomplete, so validation is bypassed.
         client[cfg.mongodb_database].analysis_sessions.insert_one(
-            {"session_id": "interrupted", "status": "processing"}
+            {"session_id": "interrupted", "status": "processing"}, bypass_document_validation=True
         )
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
         assert "interrupted" in c.get("/api/analyses/interrupted").json()["error"]
@@ -216,7 +217,10 @@ def test_deletion_cleanup_and_isolation(cfg):
         rid = rows[0]["requirement_id"]
         assert c.delete("/api/requirements/" + rid).status_code == 200
         assert c.delete("/api/requirements/" + rid).status_code == 200
-        assert c.get("/api/analyses/" + ids[0]).json()["count"] == 0
+        # The generated count is kept; current counts come from the remaining requirements.
+        info = c.get("/api/analyses/" + ids[0]).json()
+        assert info["count"] == info["generated_count"] == 1
+        assert info["evaluated_count"] + info["unevaluated_count"] == 0
         assert c.get("/api/requirements/" + rows[1]["requirement_id"]).json() == rows[1]
         assert c.delete("/api/analyses/" + ids[0]).status_code == 200
         assert c.delete("/api/analyses/" + ids[0]).status_code == 200
@@ -225,7 +229,9 @@ def test_deletion_cleanup_and_isolation(cfg):
             for name in ("analysis_sessions", "requirements", "sources", "source_segments"):
                 assert db[name].count_documents({"session_id": ids[0]}) == 0
             assert db.requirement_revisions.count_documents({"requirement_id": rid}) == 0
-            db.analysis_sessions.insert_one({"session_id": "active", "status": "processing"})
+            db.analysis_sessions.insert_one(
+                {"session_id": "active", "status": "processing"}, bypass_document_validation=True
+            )
         assert c.delete("/api/analyses/active").status_code == 409
         assert c.delete("/api/analyses/" + ids[1]).status_code == 200
 

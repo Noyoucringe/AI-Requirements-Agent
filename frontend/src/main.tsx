@@ -27,6 +27,7 @@ import {
   errorMessage,
   setCsrf,
   type AuthState,
+  type Workspace,
   type Page,
   type Prefs,
 } from "./api";
@@ -100,6 +101,12 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
   const [menu, setMenu] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("studio-theme") ?? "light");
+  const [org, setOrg] = useState<Workspace | null>(null);
+  useEffect(() => {
+    api<Workspace>("/workspace")
+      .then(setOrg)
+      .catch(() => setOrg(null));
+  }, []);
   const { catalog } = useCatalog();
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -163,12 +170,12 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           <LogoMark className="wm-markimg" />
           <span className="wm-prod">QCOE</span>
         </button>
-        <div className="org" title="Organization context">
+        <div className="org" title={org?.description || "Workspace organization"} aria-label="Workspace organization">
           <span className="org-badge" aria-hidden>
-            TF
+            {org ? initials(org.name) : "—"}
           </span>
           <span className="org-meta">
-            <b>Thought Frameworks</b>
+            <b>{org?.name ?? "Loading workspace…"}</b>
             <span>Local workspace</span>
           </span>
         </div>

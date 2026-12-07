@@ -1,10 +1,14 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from pymongo import ASCENDING, AsyncMongoClient, ReturnDocument
+from pymongo import AsyncMongoClient, ReturnDocument
 
+from . import schema
 from .evaluation import pending
 from .models import Problem
+
+CONTENT = ("title", "category", "description", "acceptance_criteria", "clarification_notes")
+HISTORY = {"$each": [], "$slice": -schema.EMBEDDED_HISTORY_LIMIT}
 
 
 def now():
@@ -23,63 +27,14 @@ class Store:
         self.db = self.client[cfg.mongodb_database]
         self.cfg = cfg
 
-    async def setup(self):
-        db = self.db
-        await db.command("ping")
-        # Expired sign-in sessions are also rejected at lookup; the TTL index only tidies up.
-        await db.auth_sessions.create_index("expires_at", expireAfterSeconds=0)
-        for collection, key in [
-            ("requirements", "requirement_id"),
-            ("analysis_sessions", "session_id"),
-            ("sources", "source_id"),
-            ("source_segments", "segment_id"),
-        ]:
-            await db[collection].create_index(
-                key, unique=True, partialFilterExpression={key: {"$type": "string"}}
-            )
-        for name in ["session_id", "status", "category"]:
-            await db.requirements.create_index(name)
-        await db.analysis_sessions.create_index("created_at")
-        await db.sources.create_index("session_id")
-        await db.source_segments.create_index("session_id")
-        await db.llm_requests.create_index("session_id")
-        await db.requirements.create_index("evaluation.alignment_score")
-        await db.requirement_revisions.create_index(
-            [("requirement_id", ASCENDING), ("sequence", ASCENDING)], unique=True
-        )
-        await db.requirements.create_index(
-            [("session_id", 1), ("session_number", 1)],
-            unique=True,
-            partialFilterExpression={"session_number": {"$type": "number"}},
-        )
-        async for session in db.analysis_sessions.find({}, {"session_id": 1, "session_title": 1}):
-            sid = session["session_id"]
-            query = {"session_id": sid}
-            title = session.get("session_title")
-            if not title:
-                first = await db.requirements.find_one(
-                    query, {"title": 1}, sort=[("created_at", 1), ("_id", 1)]
-                )
-                source = await db.sources.find_one(query, {"filename": 1}, sort=[("position", 1)])
-                title = (first or {}).get("title") or (source or {}).get("filename") or "Untitled analysis"
-                await db.analysis_sessions.update_one(
-                    {"_id": session["_id"]}, {"$set": {"session_title": title}}
-                )
-            last = await db.requirements.find_one(query, {"session_number": 1}, sort=[("session_number", -1)])
-            number = (last or {}).get("session_number", 0)
-            async for row in db.requirements.find(
-                dict(query, session_number={"$exists": False}), {"_id": 1}
-            ).sort([("created_at", 1), ("_id", 1)]):
-                number += 1
-                await db.requirements.update_one(
-                    {"_id": row["_id"]}, {"$set": {"session_number": number, "session_title": title}}
-                )
-        high = 0
-        async for row in db.requirements.find(
-            {"requirement_id": {"$regex": r"^REQ-[0-9]+$"}}, {"requirement_id": 1}
-        ):
-            high = max(high, int(row["requirement_id"][4:]))
-        await db.counters.update_one({"_id": "requirements"}, {"$max": {"value": high}}, upsert=True)
+    async def setup(self, migrate_context=None):
+        """Idempotent schema, index, organization and legacy initialization. Never deletes data."""
+        self.organization, migration = await schema.initialize(self.db, self.cfg, migrate_context)
+        return migration
+
+    @property
+    def org_id(self):
+        return self.organization["organization_id"]
 
     async def prefs(self):
         """Non-secret preferences only. Credentials stay in server configuration."""
@@ -104,6 +59,7 @@ class Store:
         record = dict(
             content,
             **{key: session_context[key] for key in ("project_id", "feature_id", "release_id")},
+            organization_id=session_context.get("organization_id") or self.org_id,
             requirement_id=f"REQ-{count['value']:06d}",
             session_id=session,
             session_number=number,
@@ -115,6 +71,7 @@ class Store:
             created_at=t,
             updated_at=t,
             approved_at=None,
+            approved_by=None,
             clarification_required=bool(content["clarification_notes"]),
             evaluation=evaluation or pending(1, "This requirement has not been evaluated."),
         )
@@ -122,6 +79,8 @@ class Store:
             sequence=1,
             version=1,
             action="extracted",
+            status="pending",
+            actor=session_context.get("created_by"),
             at=t,
             content=content,
             evaluation=record["evaluation"],
@@ -145,7 +104,7 @@ class Store:
             raise Problem("Requirement was not found.", 404)
         return item
 
-    async def change(self, rid, guard, status, content=None):
+    async def change(self, rid, guard, status, content=None, actor=None):
         old = await self.get(rid)
         if old["status"] == "approved" and (content is not None or status != "approved"):
             raise Problem("Approved requirements are frozen.", 409)
@@ -156,7 +115,13 @@ class Store:
         if old["status"] != guard.expected_status or old["sequence"] != guard.sequence:
             raise Problem("Review status changed. Refresh and review again.", 409)
         t = now()
-        updates = dict(status=status, updated_at=t, approved_at=t if status == "approved" else None)
+        approved = status == "approved"
+        updates = dict(
+            status=status,
+            updated_at=t,
+            approved_at=t if approved else None,
+            approved_by=actor if approved else None,
+        )
         version = old["version"]
         if content:
             version += 1
@@ -165,18 +130,27 @@ class Store:
             )
             updates["evaluation"] = pending(version)
         event = dict(
-            sequence=old["sequence"] + 1, version=version, action="revised" if content else status, at=t
+            sequence=old["sequence"] + 1,
+            version=version,
+            action="revised" if content else status,
+            status=status,
+            actor=actor,
+            at=t,
         )
         if content:
             event["content"] = content
             event["evaluation"] = updates["evaluation"]
             event["previous_evaluation"] = old.get("evaluation")
+        else:
+            # Review decisions snapshot the content and evaluation they were made on.
+            event["content"] = {k: old[k] for k in CONTENT if k in old}
+            event["evaluation"] = old.get("evaluation")
         query = dict(
             requirement_id=rid, version=guard.version, status=guard.expected_status, sequence=guard.sequence
         )
         result = await self.db.requirements.find_one_and_update(
             query,
-            {"$set": updates, "$inc": {"sequence": 1}, "$push": {"history": event}},
+            {"$set": updates, "$inc": {"sequence": 1}, "$push": {"history": dict(HISTORY, **{"$each": [event]})}},
             projection={"_id": 0, "history": 0},
             return_document=ReturnDocument.AFTER,
         )
@@ -188,24 +162,62 @@ class Store:
         await self.mirror(rid, event)
         return result
 
-    async def apply_evaluation(self, rid, guard, evaluation):
-        """Persist an evaluation only if the record still matches the guard it was computed for."""
+    async def apply_evaluation(self, rid, guard, evaluation, actor=None, record=True):
+        """Persist an evaluation only if the record still matches the guard it was computed for.
+
+        A reevaluation is a review event: it advances the sequence and is recorded in the
+        revision history with the evaluation it replaced.
+        """
+        query = {
+            "requirement_id": rid,
+            "version": guard.version,
+            "sequence": guard.sequence,
+            "status": guard.expected_status,
+        }
+        t = now()
+        update = {"$set": {"evaluation": evaluation, "updated_at": t}}
+        event = None
+        if record:
+            old = await self.db.requirements.find_one(query, {"evaluation": 1})
+            event = dict(
+                sequence=guard.sequence + 1,
+                version=guard.version,
+                action="reevaluated",
+                status=guard.expected_status,
+                actor=actor,
+                at=t,
+                evaluation=evaluation,
+                previous_evaluation=(old or {}).get("evaluation"),
+            )
+            update["$inc"] = {"sequence": 1}
+            update["$push"] = {"history": dict(HISTORY, **{"$each": [event]})}
         result = await self.db.requirements.find_one_and_update(
-            {
-                "requirement_id": rid,
-                "version": guard.version,
-                "sequence": guard.sequence,
-                "status": guard.expected_status,
-            },
-            {"$set": {"evaluation": evaluation, "updated_at": now()}},
-            projection={"_id": 0, "history": 0},
-            return_document=ReturnDocument.AFTER,
+            query, update, projection={"_id": 0, "history": 0}, return_document=ReturnDocument.AFTER
         )
         if result is None:
             raise Problem(
                 "Requirement changed while it was being evaluated. Refresh and evaluate again.", 409
             )
+        if event:
+            await self.mirror(rid, event)
         return result
+
+    async def history(self, rid):
+        """Complete history: the revision collection plus any embedded event not yet mirrored."""
+        row = await self.db.requirements.find_one({"requirement_id": rid}, {"history": 1})
+        if not row:
+            raise Problem("Requirement was not found.", 404)
+        events = {
+            e["sequence"]: e
+            async for e in self.db.requirement_revisions.find(
+                {"requirement_id": rid}, {"_id": 0, "requirement_id": 0}
+            )
+        }
+        for event in row.get("history") or []:
+            if event["sequence"] not in events:
+                await self.mirror(rid, event)
+                events[event["sequence"]] = event
+        return [events[k] for k in sorted(events)]
 
     async def reconcile(self):
         async for row in self.db.requirements.find(
@@ -229,12 +241,7 @@ class Store:
         )
         await self.db.requirement_revisions.delete_many({"requirement_id": rid})
         await self.db.requirements.delete_one({"requirement_id": rid})
-        job = await self.db.deletions.find_one({"_id": "requirement:" + rid})
-        if job.get("session_id"):
-            count = await self.db.requirements.count_documents({"session_id": job["session_id"]})
-            await self.db.analysis_sessions.update_one(
-                {"session_id": job["session_id"]}, {"$set": {"count": count}}
-            )
+        # The analysis keeps its generated count; current counts are computed from requirements.
         await self.db.deletions.delete_one({"_id": "requirement:" + rid})
 
     async def delete_session(self, sid):
@@ -257,9 +264,3 @@ class Store:
                 await self.delete_session(job["target"])
             else:
                 await self.delete_requirement(job["target"])
-                if job.get("session_id"):
-                    sid = job["session_id"]
-                    await self.db.analysis_sessions.update_one(
-                        {"session_id": sid},
-                        {"$set": {"count": await self.db.requirements.count_documents({"session_id": sid})}},
-                    )

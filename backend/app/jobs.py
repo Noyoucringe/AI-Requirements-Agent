@@ -249,6 +249,8 @@ class Jobs:
                     "stage": "Ready for review",
                     **summary,
                     "count": len(rows),
+                    "generated_count": len(rows),
+                    "completed_at": now(),
                     "usage": totals,
                     "evaluated_count": evaluated,
                     "unevaluated_count": len(rows) - evaluated,

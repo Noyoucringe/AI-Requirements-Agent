@@ -22,6 +22,13 @@ export type Page =
   | "security"
   | "help";
 export type Account = { email: string; name: string };
+export type Workspace = {
+  organization_id: string;
+  name: string;
+  description: string;
+  status: string;
+};
+
 export type AuthState = {
   authenticated: boolean;
   enforced: boolean;

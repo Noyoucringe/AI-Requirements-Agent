@@ -27,10 +27,12 @@ def normalized(name):
     return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
 
 
-async def validate(db, context):
+async def validate(db, context, org_id):
+    """Server-side ownership check: the project belongs to the workspace organization and the
+    feature and release both belong to that project. MongoDB validators cannot enforce this."""
     if any(not isinstance(context.get(key), str) or not context[key] for key in CONTEXT):
         raise Problem("Select a project, feature and release.", 422)
-    if not await db.projects.find_one({"project_id": context["project_id"]}):
+    if not await db.projects.find_one({"project_id": context["project_id"], "organization_id": org_id}):
         raise Problem("Project was not found.", 422)
     for kind in ("features", "releases"):
         if not await db[kind].find_one(
@@ -40,7 +42,7 @@ async def validate(db, context):
     return context
 
 
-async def save(db, kind, body, identifier=None):
+async def save(db, kind, body, org_id, identifier=None):
     key = KEYS[kind]
     values = body.model_dump(exclude={"project_id"})
     values.update(normalized_name=normalized(body.name), updated_at=now())
@@ -50,29 +52,29 @@ async def save(db, kind, body, identifier=None):
         raise Problem("Description is limited to 4,000 characters.", 422)
     try:
         if identifier:
-            result = await db[kind].update_one({key: identifier}, {"$set": values})
+            result = await db[kind].update_one(
+                {key: identifier, "organization_id": org_id}, {"$set": values}
+            )
             if not result.matched_count:
                 raise Problem("Record was not found.", 404)
         else:
             if kind != "projects":
-                if not await db.projects.find_one({"project_id": body.project_id}):
+                if not isinstance(body.project_id, str) or not await db.projects.find_one(
+                    {"project_id": body.project_id, "organization_id": org_id}
+                ):
                     raise Problem("Select a valid parent project.", 422)
                 values["project_id"] = body.project_id
             identifier = uid(key.removesuffix("_id").upper())
-            values.update({key: identifier, "created_at": now()})
+            # Ownership is assigned by the server, never taken from the request.
+            values.update({key: identifier, "organization_id": org_id, "created_at": values["updated_at"]})
             await db[kind].insert_one(values)
     except DuplicateKeyError:
         raise Problem("This name already exists in the selected scope.", 409) from None
     return await db[kind].find_one({key: identifier}, {"_id": 0})
 
 
-async def migrate(db):
-    for kind, key in KEYS.items():
-        await db[kind].create_index(key, unique=True)
-        scope = [] if kind == "projects" else [("project_id", 1)]
-        await db[kind].create_index(scope + [("normalized_name", 1)], unique=True)
-    for name in ("requirements", "analysis_sessions"):
-        await db[name].create_index([(key, 1) for key in CONTEXT])
+async def migrate(db, org_id):
+    """Map records written before projects existed to a legacy context. Indexes live in schema."""
     missing = {"$or": [{key: {"$exists": False}} for key in CONTEXT]}
     if await db.analysis_sessions.count_documents(missing) or await db.requirements.count_documents(missing):
         legacy = {}
@@ -89,6 +91,7 @@ async def migrate(db):
                 {
                     "$setOnInsert": {
                         **query,
+                        "organization_id": org_id,
                         KEYS[kind]: uid("LEGACY"),
                         "name": title,
                         "description": "Historical records without explicit project context.",
@@ -128,44 +131,72 @@ async def migration_status(request: Request):
     return request.app.state.migration
 
 
+async def completed_sessions(db):
+    return await db.analysis_sessions.distinct("session_id", {"status": "completed"})
+
+
+async def grouped(db, collection, match, key, field):
+    """{key value: {field value: count}} from one aggregation."""
+    cursor = await db[collection].aggregate(
+        [{"$match": match}, {"$group": {"_id": {"k": "$" + key, "v": "$" + field}, "n": {"$sum": 1}}}]
+    )
+    out = {}
+    for row in await cursor.to_list():
+        out.setdefault(row["_id"]["k"], {})[row["_id"].get("v")] = row["n"]
+    return out
+
+
 @router.get("/{kind}")
 async def listing(kind: Kind, request: Request, project_id: str | None = None):
-    db = request.app.state.store.db
-    query = {"project_id": project_id} if project_id else {}
+    store = request.app.state.store
+    db = store.db
+    query = {"organization_id": store.org_id}
+    if project_id:
+        query["project_id"] = project_id
     rows = await db[kind].find(query, {"_id": 0}).sort("name", 1).to_list()
     key = KEYS[kind]
+    ids = [row[key] for row in rows]
+    # Only requirements of completed analyses count. Requirements of an analysis that is still
+    # saving, or that failed and is being cleaned up, never reach these totals.
+    statuses = await grouped(
+        db,
+        "requirements",
+        {key: {"$in": ids}, "session_id": {"$in": await completed_sessions(db)}},
+        key,
+        "status",
+    )
+    if kind == "projects":
+        features = await grouped(db, "features", {key: {"$in": ids}}, key, "project_id")
+        releases = await grouped(db, "releases", {key: {"$in": ids}}, key, "project_id")
+        analyses = await grouped(db, "analysis_sessions", {key: {"$in": ids}}, key, "status")
     for row in rows:
-        # Requirements exist only once an analysis completes, so failed or unfinished analyses
-        # never inflate these counts.
-        scope = {key: row[key]}
-        counts = {
-            s: await db.requirements.count_documents(dict(scope, status=s))
-            for s in ("pending", "approved", "rejected")
-        }
+        found = statuses.get(row[key], {})
+        counts = {s: found.get(s, 0) for s in ("pending", "approved", "rejected")}
         row["counts"] = {**counts, "total": sum(counts.values())}
         if kind == "projects":
+            runs = analyses.get(row[key], {})
             row["counts"].update(
-                features=await db.features.count_documents(scope),
-                releases=await db.releases.count_documents(scope),
-                analyses=await db.analysis_sessions.count_documents(
-                    dict(scope, status="completed")
-                ),
-                failed=await db.analysis_sessions.count_documents(dict(scope, status="failed")),
-                active=await db.analysis_sessions.count_documents(
-                    dict(scope, status={"$in": ["queued", "processing", "failing"]})
-                ),
+                features=sum(features.get(row[key], {}).values()),
+                releases=sum(releases.get(row[key], {}).values()),
+                analyses=runs.get("completed", 0),
+                failed=runs.get("failed", 0),
+                active=sum(runs.get(s, 0) for s in ("queued", "processing", "failing")),
             )
     return rows
 
 
 @router.post("/{kind}", status_code=201)
 async def create(kind: Kind, body: Creation, request: Request):
-    return await save(request.app.state.store.db, kind, body)
+    store = request.app.state.store
+    return await save(store.db, kind, body, store.org_id)
 
 
 @router.get("/{kind}/{identifier}")
 async def retrieve(kind: Kind, identifier: str, request: Request):
-    row = await request.app.state.store.db[kind].find_one({KEYS[kind]: identifier}, {"_id": 0})
+    store = request.app.state.store
+    row = await store.db[kind].find_one(
+        {KEYS[kind]: identifier, "organization_id": store.org_id}, {"_id": 0}
+    )
     if not row:
         raise Problem("Record was not found.", 404)
     return row
@@ -173,4 +204,5 @@ async def retrieve(kind: Kind, identifier: str, request: Request):
 
 @router.put("/{kind}/{identifier}")
 async def update(kind: Kind, identifier: str, body: Metadata, request: Request):
-    return await save(request.app.state.store.db, kind, body, identifier)
+    store = request.app.state.store
+    return await save(store.db, kind, body, store.org_id, identifier)

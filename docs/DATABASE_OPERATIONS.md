@@ -1,0 +1,117 @@
+# Database operations
+
+All commands run from the repository root with the project virtual environment. They read `MONGODB_URI` and `MONGODB_DATABASE` from `.env`. The reset utility refuses any MongoDB URI that is not a loopback address, and refuses the `admin`, `local` and `config` databases.
+
+## Initialization
+
+Startup runs `schema.initialize` every time. It is idempotent and never deletes user data. Steps, in order:
+
+1. **Organization**: creates the single workspace organization if none exists, named from `WORKSPACE_NAME` (default `Thought Frameworks`) and `WORKSPACE_DESCRIPTION`. An existing organization is never renamed or replaced.
+2. **Legacy migration**: additive backfills only:
+   - analysis titles and requirement positions;
+   - the requirement counter raised to the highest existing ID;
+   - `organization_id` on accounts, projects, features, releases, analyses and requirements;
+   - `generated_count` and `completed_at` on analyses;
+   - a legacy project, feature and release for analyses created before projects existed.
+3. **Indexes**: creates the declared indexes and drops only the listed version 1 indexes they replace.
+4. **Validators**: applies `$jsonSchema` validators with `validationLevel: moderate`.
+5. **Metadata**: records the schema version in `schema_metadata`.
+
+Startup then completes interrupted deletions, repairs the revision mirror, and marks analyses that were interrupted mid-processing as failed.
+
+Create or reset the sign-in account. The password is prompted for and stored only as a hash:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.account --email you@company.com --name "Your Name"
+```
+
+## Integrity check
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.check_database
+```
+
+Read-only. It reports:
+- organization count;
+- records outside the organization;
+- features or releases without a project;
+- analyses with an invalid context;
+- requirements without an analysis, with a mismatched context, belonging to an unfinished analysis, or citing evidence from another analysis;
+- orphaned sources, segments, revisions, LLM usage and sign-in sessions;
+- interrupted deletions;
+- documents failing validation;
+- missing validators and indexes.
+
+Output is counts and identifiers only. Exit code 0 means no problems. Run it while no analysis is processing, because an analysis that is still saving is reported as unfinished. `--json` prints the full report.
+
+## Backup and restore
+
+The reset utility writes backups itself, so no MongoDB Database Tools are needed. Each collection is written as `<dir>/<database>-<UTC time>/<database>/<collection>.bson`, in the same layout `mongodump` produces, with a `manifest.json` holding document counts and SHA-256 digests. After writing, every file is read back and checked against the manifest and the live count. The application lock is held throughout, so nothing writes during the backup.
+
+Backups contain password hashes, requirement content and source text. The utility refuses a backup directory inside the repository; keep backups on private local storage and never commit them.
+
+Backup only (changes nothing):
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.reset_workspace --backup-dir D:\studio-backups
+```
+
+Restore into an empty database (the target must not contain data):
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.reset_workspace --restore D:\studio-backups\requirements_agent-20261207T120000Z --target requirements_agent_restored --confirm requirements_agent_restored
+```
+
+Then set `MONGODB_DATABASE` to the restored name and restart. With MongoDB Database Tools installed, `mongorestore --nsInclude "<db>.*" <backup folder>` reads the same files.
+
+## Fresh workspace
+
+Every write mode requires the application to be stopped (it takes the same file lock as the API worker) and the current database name typed with `--confirm`.
+
+**1. Dry run** (the default). Shows the database, host, each collection's document count and what would happen to it:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.reset_workspace
+```
+
+**2a. Preferred: a new empty database.** The old database is left untouched as a rollback source:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.reset_workspace --new-database requirements_studio --confirm requirements_agent --backup-dir D:\studio-backups
+```
+
+This creates `requirements_studio` with the same organization, accounts, provider preferences and requirement counter, then initializes schema, validators and indexes. No sign-in session is copied. Set `MONGODB_DATABASE=requirements_studio` in `.env` and restart. To roll back, set it back to the old name. `--backup-dir` is optional here because nothing is deleted.
+
+**2b. Alternative: clear in place.** A verified backup is mandatory:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.reset_workspace --apply --confirm requirements_agent --backup-dir D:\studio-backups
+```
+
+What happens to each collection:
+
+| Cleared | Kept |
+| --- | --- |
+| projects, features, releases, analysis_sessions, sources, source_segments, requirements, requirement_revisions, llm_requests, deletions, all sign-in sessions, legacy migration markers | organizations, accounts, preferences, counters, schema_metadata |
+
+Collections outside this list are never touched.
+
+**Requirement counter.** It is kept by default so IDs issued before the reset are never reissued. `--reset-counter` is accepted only with `--new-database`, for an isolated development database.
+
+**Files that are never touched:** `.env`, API keys, model caches, logo assets, source code and other databases.
+
+**3. Verify the fresh workspace:**
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.check_database
+```
+
+Start the application, sign in, and confirm that Control Center, Projects, Analysis History, Review and Approved are empty. No project is recreated automatically.
+
+## Retention limitations
+
+- Deleting a requirement or analysis is permanent. Revisions, sources, segments and LLM usage of a deleted analysis are removed with it. The only recovery is a backup.
+- Embedded history keeps the latest 50 events per requirement; the complete history is in `requirement_revisions`.
+- For analyses created before schema version 2, `generated_count` is copied from the stored count. Earlier versions overwrote that count when a requirement was deleted.
+- Sign-in sessions expire after `AUTH_SESSION_HOURS`. The login throttle is kept in memory only.
+- There is no automatic backup schedule.
