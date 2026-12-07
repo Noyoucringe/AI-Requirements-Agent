@@ -109,4 +109,4 @@ export const size = (n: number) =>
       : (n / 1048576).toFixed(1) + " MB";
 export const date = (s: string) => new Date(s).toLocaleString();
 
-export const visibleNumber = (r: RecordItem) => "REQ-" + String(r.session_number).padStart(3,"0");
+export const visibleNumber = (r: RecordItem) => r.requirement_id;

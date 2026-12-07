@@ -378,6 +378,8 @@ def make_app(cfg=None, provider=None):
     @app.post("/api/requirements/{rid}/proposal")
     async def proposal(rid: str, body: Instruction):
         item = await ready(rid)
+        if item["status"] == "approved":
+            raise Problem("Approved requirements are frozen.", 409)
         if (
             item["version"] != body.version
             or item["status"] != body.expected_status

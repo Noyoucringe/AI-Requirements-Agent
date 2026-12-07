@@ -60,14 +60,14 @@ it("sends one multipart session and exposes backend failures", async () => {
     "Track overdue loans.",
   );
 });
-it("shows approval only after server confirmation and retains evidence on rejection errors", async () => {
+it.each([false,true])("renders frozen controls when approved=%s", async (approved) => {
   const row: RecordItem = {
     requirement_id: "REQ-000001",
     session_id: "s",
     title: "Renew loans",
     category: "Functional",
     description: "Renew online.",
-    status: "pending",
+    status: approved ? "approved" : "pending",
     version: 1,
     sequence: 1,
     session_number: 1,
@@ -108,12 +108,20 @@ it("shows approval only after server confirmation and retains evidence on reject
     }),
   );
   render(<Review approved={false} sid="s" setSid={() => {}} />);
+  await screen.findByRole("button", {name:"History"});
+  if(approved){
+    expect(screen.queryByRole("button",{name:"Rewrite"})).toBeNull();
+    expect(screen.getByText("Frozen")).toBeTruthy();
+    expect((screen.getByRole("button",{name:"Reject"}) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("REQ-000001")).toBeTruthy();
+    return;
+  }
   fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
   await waitFor(() =>
     expect(screen.getByRole("alert").textContent).toMatch(/Another reviewer/),
   );
   expect(screen.getByRole("option", {name:/Library Management System · 1 source · Completed/})).toBeTruthy();
-  expect(screen.getByText("REQ-001")).toBeTruthy();
+  expect(screen.getByText("REQ-000001")).toBeTruthy();
   expect(screen.getByText("Renew a loan.")).toBeTruthy();
   expect(
     (

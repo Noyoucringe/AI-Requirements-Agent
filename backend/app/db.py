@@ -125,6 +125,8 @@ class Store:
 
     async def change(self, rid, guard, status, content=None):
         old = await self.get(rid)
+        if old["status"] == "approved" and (content is not None or status != "approved"):
+            raise Problem("Approved requirements are frozen.", 409)
         if old["version"] != guard.version:
             raise Problem("A newer revision exists. Refresh and review again.", 409)
         if not content and old["status"] == status:
@@ -172,7 +174,13 @@ class Store:
         row = await self.db.requirements.find_one({"requirement_id": rid})
         await self.db.deletions.update_one(
             {"_id": "requirement:" + rid},
-            {"$setOnInsert": {"kind": "requirement", "target": rid, "session_id": (row or {}).get("session_id")}},
+            {
+                "$setOnInsert": {
+                    "kind": "requirement",
+                    "target": rid,
+                    "session_id": (row or {}).get("session_id"),
+                }
+            },
             upsert=True,
         )
         await self.db.requirement_revisions.delete_many({"requirement_id": rid})

@@ -54,16 +54,10 @@ def test_mixed_review_restart(cfg, tmp_path):
         rid = row["requirement_id"]
         base = "/api/requirements/" + rid
         guard = {"expected_status": "pending", "version": 1, "sequence": 1}
-        for _ in range(2):
-            assert c.post(base + "/decision", json=dict(guard, status="approved")).json()["version"] == 1
-        assert len(c.get(base + "/history").json()) == 2
-        assert c.post(base + "/decision", json=dict(guard, status="rejected")).status_code == 409
-        guard["expected_status"] = "approved"
-        guard["sequence"] = 2
-        assert c.post(base + "/decision", json=dict(guard, status="rejected")).json()["status"] == "rejected"
-        assert not c.get("/api/requirements?approved=true").json()
-        guard["expected_status"] = "rejected"
-        guard["sequence"] = 3
+        assert c.post(base + "/revision", json=dict(guard, content=BASE)).status_code == 200
+        guard = {"expected_status": "pending", "version": 2, "sequence": 2}
+        assert c.post(base + "/decision", json=dict(guard, status="rejected")).status_code == 200
+        guard = {"expected_status": "rejected", "version": 2, "sequence": 3}
         proposed = c.post(base + "/proposal", json=dict(guard, instructions="Clarify active loans")).json()
         assert proposed["title"] == "Online loan renewal" and c.get(base).json()["title"] == BASE["title"]
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -75,11 +69,21 @@ def test_mixed_review_restart(cfg, tmp_path):
             )
         assert sorted(results) == [200, 409]
         latest = c.get(base).json()
-        assert latest["version"] == 2 and latest["status"] == "pending" and latest["approved_at"] is None
+        assert latest["version"] == 3 and latest["status"] == "pending" and latest["approved_at"] is None
         c.post(
             base + "/decision",
-            json={"expected_status": "pending", "version": 2, "sequence": 4, "status": "approved"},
+            json={"expected_status": "pending", "version": 3, "sequence": 4, "status": "approved"},
         ).raise_for_status()
+        frozen = c.get(base).json()
+        guard = {"expected_status": "approved", "version": 3, "sequence": 5}
+        for suffix, payload in [
+            ("/revision", dict(guard, content=BASE)),
+            ("/proposal", dict(guard, instructions="Rewrite")),
+            ("/decision", dict(guard, status="rejected")),
+        ]:
+            assert c.post(base + suffix, json=payload).status_code == 409
+        assert c.get(base).json() == frozen
+        assert c.post(base + "/decision", json=dict(guard, status="approved")).status_code == 200
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
         approved = c.get("/api/requirements?approved=true&q=online&category=Functional").json()
         assert len(approved) == 1 and approved[0]["requirement_id"] == rid and approved[0]["approved_at"]
@@ -87,7 +91,7 @@ def test_mixed_review_restart(cfg, tmp_path):
         assert approved[0]["session_number"] == 1
         assert [e["action"] for e in c.get(base + "/history").json()] == [
             "extracted",
-            "approved",
+            "revised",
             "rejected",
             "revised",
             "approved",
@@ -204,3 +208,31 @@ def test_deletion_cleanup_and_isolation(cfg):
             db.analysis_sessions.insert_one({"session_id": "active", "status": "processing"})
         assert c.delete("/api/analyses/active").status_code == 409
         assert c.delete("/api/analyses/" + ids[1]).status_code == 200
+
+
+def test_rejected_approval_and_deleted_id_not_reused(cfg):
+    with TestClient(make_app(cfg), base_url="http://localhost") as c:
+
+        def create():
+            sid = c.post("/api/analyses", data={"context": "Renew library books online."}).json()[
+                "session_id"
+            ]
+            assert wait(c, sid)["status"] == "completed"
+            return c.get("/api/requirements", params={"session_id": sid}).json()[0]
+
+        row = create()
+        base = "/api/requirements/" + row["requirement_id"]
+        c.post(
+            base + "/decision",
+            json={"version": 1, "sequence": 1, "expected_status": "pending", "status": "rejected"},
+        ).raise_for_status()
+        result = c.post(
+            base + "/decision",
+            json={"version": 1, "sequence": 2, "expected_status": "rejected", "status": "approved"},
+        )
+        assert result.json()["requirement_id"] == row["requirement_id"]
+        assert c.get(base + "/history").status_code == 200
+        c.delete(base).raise_for_status()
+        newer = create()
+        assert int(newer["requirement_id"][4:]) > int(row["requirement_id"][4:])
+        assert c.get(base).status_code == 404

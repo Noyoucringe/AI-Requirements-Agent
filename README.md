@@ -105,7 +105,7 @@ For a focused live check after setting a key:
 1. Connect to `mongodb://127.0.0.1:27017` and open `requirements_agent`.
 2. Generate a session from the synthetic samples. In `analysis_sessions`, find its `session_id` and completed status. Use the same session ID to query `sources` and `source_segments`.
 3. Approve a record and filter `requirements` with `{ "status": "approved" }`. Check the ID, source references, version and approval timestamp.
-4. Confirm a revision. Filter `requirement_revisions` by the same `requirement_id`, sorted by `sequence`. The record returns to pending until approved again. Restart the application and reopen Approved requirements to verify persistence.
+4. Before approval, confirm a revision. Filter `requirement_revisions` by the same `requirement_id`, sorted by `sequence`. The record returns to pending until approved again. Restart the application and reopen Approved requirements to verify persistence.
 
 ## Operating limits
 
@@ -113,4 +113,6 @@ This MVP is a single-user, loopback-only application. Defaults allow ten files, 
 
 Video processing covers speech. DOCX image OCR, legacy DOC, encrypted Office files and visual interpretation are outside this implementation. Spreadsheet formulas use stored values where available. Model output still requires human review, including checking that a verified quotation supports the proposed interpretation. See [implementation status](docs/IMPLEMENTATION_STATUS.md) for tested integrations and outstanding verification.
 
-Analysis titles are generated during extraction and consolidated with the summary for multi-chunk input. Each session starts at REQ-001. Review actions and revision history use the globally unique internal record ID. Startup backfills older sessions from local requirement or source names and numbers existing records in creation order.
+Analysis titles are generated during extraction and consolidated with the summary for multi-chunk input. Visible IDs use the existing global requirement_id (REQ-000001, REQ-000002, and onward across sessions). session_number remains internal. Review actions and revision history use the globally unique internal record ID. Startup backfills older sessions from local requirement or source names and numbers existing records in creation order.
+
+Approved requirements are frozen. Manual revisions, AI rewrite proposals and status transitions away from approved are rejected. Pending and rejected records remain editable and eligible for approval. Explicit confirmed deletion and history access remain available.

@@ -39,3 +39,7 @@ MongoDB initially declined test index creation because the service volume had le
 A terminated analysis is marked failed and can be resubmitted with its original sources. Inputs are limited to the documented formats and limits in the README. Cross-chunk comparisons can increase inference time and provider usage for long sessions.
 
 Session and requirement deletion added. Confirmed operations clean dependent MongoDB records, serialize review mutations, and retain recovery jobs until cleanup completes. Focused verification passed six backend workflow tests, three frontend tests, TypeScript and the production build.
+
+## Phase 1 lifecycle update, 7 December 2026
+
+Approved requirements reject manual and AI rewrites and transitions away from approval. UI shows Frozen and global requirement_id throughout existing views. Deletion remains available. Existing IDs, session_number and the counter are preserved without migration. Verification passed 18 focused backend tests across two runs, four frontend tests, TypeScript and the production build. Live inference and media tests were excluded for this change. Existing local Truststore edits were preserved outside the Phase 1 commit.

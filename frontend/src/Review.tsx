@@ -6,6 +6,7 @@ import {
   FileText,
   History,
   ListFilter,
+  LockKeyhole,
   Pencil,
   Plus,
   RefreshCw,
@@ -100,6 +101,7 @@ function Detail({ item, refresh }: { item: RecordItem; refresh: () => void }) {
         <span className={"tag " + item.status}>{item.status}</span>
         <span>{visibleNumber(item)}</span>
         <span>v{item.version}</span>
+        {item.status === "approved" && <span><LockKeyhole size={14}/>Frozen</span>}
       </div>
       <h2>{item.title}</h2>
       <span className="tag">{item.category}</span>
@@ -131,19 +133,19 @@ function Detail({ item, refresh }: { item: RecordItem; refresh: () => void }) {
           Approve
         </button>
         <button
-          disabled={busy || !!draft || item.status === "rejected"}
+          disabled={busy || !!draft || item.status === "rejected" || item.status === "approved"}
           onClick={() => decide("rejected")}
         >
           <X />
           Reject
         </button>
-        <button
+        {item.status !== "approved" && <button
           disabled={busy || !!draft}
           onClick={() => setDraft(structuredClone(content(item)))}
         >
           <Pencil />
           Rewrite
-        </button>
+        </button>}
         <button
           disabled={busy}
           onClick={() =>
@@ -178,7 +180,7 @@ function Detail({ item, refresh }: { item: RecordItem; refresh: () => void }) {
           ))}
         </div>
       )}
-      {draft && (
+      {draft && item.status !== "approved" && (
         <fieldset disabled={busy} className="subsection">
           <legend>Proposed revision</legend>
           <details open>
