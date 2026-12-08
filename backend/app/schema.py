@@ -17,11 +17,13 @@ from uuid import uuid4
 from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import OperationFailure
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
 
+# Federated sign-in providers that may be stored. Only Google can sign in in this build.
+PROVIDERS = ["google.com", "microsoft.com"]
 REVIEW = ["pending", "approved", "rejected"]
 ANALYSIS = ["queued", "processing", "failing", "failed", "completed"]
 SOURCE = ["queued", "processing", "extracted", "failed"]
@@ -93,6 +95,26 @@ VALIDATORS = {
         password_hash={"bsonType": "string", "pattern": "^scrypt\\$"},
         name=TEXT,
         organization_id=S,
+        # Federated identities an operator explicitly linked to this account. An identity that
+        # exists in Firebase grants nothing until it appears here.
+        identities={
+            "bsonType": "array",
+            "maxItems": 8,
+            "items": {
+                "bsonType": "object",
+                "required": ["provider", "key", "firebase_uid", "linked_at"],
+                "properties": {
+                    "provider": {"enum": PROVIDERS},
+                    "key": S,
+                    "firebase_uid": S,
+                    "subject": TEXT,
+                    "email": TEXT,
+                    "linked_at": DATE,
+                },
+            },
+        },
+        last_login_provider={"enum": [*PROVIDERS, "password", None]},
+        last_login_at=OPT_DATE,
         created_at=DATE,
         updated_at=DATE,
     ),
@@ -101,6 +123,8 @@ VALIDATORS = {
         _id=S,
         email=S,
         csrf=S,
+        # Which method issued this session, so unlinking a provider ends only its sessions.
+        provider={"enum": [*PROVIDERS, "password"]},
         created_at=DATE,
         expires_at=DATE,
     ),
@@ -204,10 +228,20 @@ VALIDATORS = {
 
 INDEXES = {
     "organizations": [("organization_id_unique", [("organization_id", ASCENDING)], {"unique": True})],
+    "accounts": [
+        # One Firebase identity belongs to at most one account, so a linked identity can never
+        # be reassigned by linking it somewhere else.
+        (
+            "identity_key_unique",
+            [("identities.key", ASCENDING)],
+            {"unique": True, "partialFilterExpression": {"identities.key": {"$type": "string"}}},
+        ),
+    ],
     "auth_sessions": [
         # Expired sessions are also rejected at lookup; the TTL index only removes them.
         ("expires_at_ttl", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
         ("email", [("email", ASCENDING)], {}),
+        ("email_provider", [("email", ASCENDING), ("provider", ASCENDING)], {}),
     ],
     "projects": [
         ("project_id_unique", [("project_id", ASCENDING)], {"unique": True}),
@@ -409,6 +443,14 @@ async def _migrate_evaluations(db):
         )
 
 
+async def _migrate_identities(db):
+    """Accounts written before federated sign-in get an empty identity list."""
+    await db.accounts.update_many({"identities": {"$exists": False}}, {"$set": {"identities": []}})
+    await db.auth_sessions.update_many(
+        {"provider": {"$exists": False}}, {"$set": {"provider": "password"}}
+    )
+
+
 async def migrate_legacy(db, org_id):
     """Additive backfills only: no record is removed or has an existing value replaced."""
     await _migrate_session_titles(db)
@@ -416,6 +458,7 @@ async def migrate_legacy(db, org_id):
     await _migrate_organization(db, org_id)
     await _migrate_session_fields(db)
     await _migrate_evaluations(db)
+    await _migrate_identities(db)
 
 
 async def initialize(db, cfg, migrate_context=None):
@@ -432,7 +475,7 @@ async def initialize(db, cfg, migrate_context=None):
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

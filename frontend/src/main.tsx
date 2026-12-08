@@ -40,6 +40,7 @@ import { Help, Previews } from "./Modules";
 import { emptyContext, Projects, useCatalog, type Context } from "./Projects";
 import { Review } from "./Review";
 import { Settings } from "./Settings";
+import { AccountSecurity } from "./AccountSecurity";
 import { Confirm, Note } from "./ui";
 import "./qcoe.css";
 import "./styles.css";
@@ -71,6 +72,7 @@ const titles: Record<Page, string> = {
   integrations: "Enterprise Integrations",
   governance: "Governance & AI Policies",
   security: "Security & Audit",
+  account: "Account & Security",
   help: "Help & documentation",
 };
 const inStudio = (p: Page) => studio.some((s) => s.page === p);
@@ -166,7 +168,7 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
     ? ["Requirements Studio", titles[page]]
     : admin.some((a) => a.page === page)
       ? ["Administration", titles[page]]
-      : page === "settings"
+      : page === "settings" || page === "account"
         ? ["Settings", titles[page]]
         : [titles[page]];
 
@@ -314,6 +316,10 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
                   </span>
                 </div>
                 <hr />
+                <button className="pi" role="menuitem" onClick={() => go("account")}>
+                  <ShieldCheck aria-hidden />
+                  Account & Security
+                </button>
                 <button className="pi" role="menuitem" onClick={() => go("settings")}>
                   <Settings2 aria-hidden />
                   AI Settings
@@ -405,6 +411,9 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
             />
           )}
           {page === "settings" && <Settings prefs={prefs} save={setPrefs} />}
+          {page === "account" && (
+            <AccountSecurity email={auth.account?.email} name={auth.account?.name} />
+          )}
           {page === "help" && <Help />}
           <Previews page={page} />
         </main>
@@ -444,7 +453,11 @@ function Root() {
   useEffect(() => {
     const expired = () => {
       setCsrf(null);
-      setAuth((a) => (a?.enforced ? { authenticated: false, enforced: true, configured: true } : a));
+      setAuth((a) =>
+        a?.enforced
+          ? { authenticated: false, enforced: true, configured: true, federated: a.federated }
+          : a,
+      );
     };
     window.addEventListener("auth-required", expired);
     return () => window.removeEventListener("auth-required", expired);
@@ -469,6 +482,7 @@ function Root() {
       <div className="app">
         <Login
           configured={auth.configured !== false}
+          federated={auth.federated}
           onSignedIn={(s) => {
             setCsrf(s.csrf);
             setAuth(s);
@@ -484,7 +498,12 @@ function Root() {
           .catch(() => undefined)
           .finally(() => {
             setCsrf(null);
-            setAuth({ authenticated: false, enforced: true, configured: true });
+            setAuth((a) => ({
+              authenticated: false,
+              enforced: true,
+              configured: true,
+              federated: a?.federated,
+            }));
           });
       }}
     />

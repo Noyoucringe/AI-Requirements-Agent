@@ -45,3 +45,31 @@ export function LogoMark({ className = "" }: { className?: string }) {
     />
   );
 }
+
+/**
+ * Identity provider mark, loaded from a locally supplied brand file in /brand.
+ *
+ * Google and Microsoft require their own official marks on sign-in buttons, and those files are
+ * not redistributed with this repository. Drop google.svg / microsoft.svg into frontend/public
+ * /brand to show them; until then the button carries a plain monogram and its label.
+ */
+export function ProviderMark({ provider, size = 18 }: { provider: string; size?: number }) {
+  const [missing, setMissing] = useState(false);
+  const name = provider.replace(/\..*$/, "");
+  if (missing)
+    return (
+      <span className="pv-mark" style={{ width: size, height: size }} aria-hidden>
+        {name.slice(0, 1).toUpperCase()}
+      </span>
+    );
+  return (
+    <img
+      src={"/brand/" + name + ".svg"}
+      alt=""
+      aria-hidden
+      width={size}
+      height={size}
+      onError={() => setMissing(true)}
+    />
+  );
+}

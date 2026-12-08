@@ -4,7 +4,7 @@ Reports counts and identifiers only, never document content, password hashes or 
 MongoDB validators cannot enforce references between collections, so this check does.
 """
 
-from .schema import INDEXES, VALIDATORS
+from .schema import INDEXES, PROVIDERS, VALIDATORS
 
 CONTEXT = ("project_id", "feature_id", "release_id")
 SAMPLE = 5
@@ -85,6 +85,29 @@ async def check(db):
     add("LLM usage records whose analysis does not exist", await _ids(db, "llm_requests", "session_id", {"session_id": {"$nin": [*sessions, None]}}))
     accounts = await _ids(db, "accounts", "_id")
     add("sign-in sessions whose account does not exist", await _ids(db, "auth_sessions", "email", {"email": {"$nin": list(accounts)}}))
+
+    # Federated identities: one account per Firebase identity, one identity per provider, and
+    # no provider this build cannot verify. Keys name the provider and Firebase UID only.
+    seen, shared, repeated, unknown = {}, set(), set(), set()
+    async for row in db.accounts.find({}, {"identities": 1}):
+        providers = set()
+        for item in row.get("identities") or []:
+            if not isinstance(item, dict):
+                unknown.add(str(row["_id"]))
+                continue
+            provider, key = item.get("provider"), item.get("key")
+            if provider not in PROVIDERS or not key or key != f"{provider}:{item.get('firebase_uid')}":
+                unknown.add(str(row["_id"]))
+                continue
+            if provider in providers:
+                repeated.add(str(row["_id"]))
+            providers.add(provider)
+            if key in seen and seen[key] != row["_id"]:
+                shared.add(key)
+            seen[key] = row["_id"]
+    add("accounts sharing one federated identity", shared)
+    add("accounts with more than one identity for a provider", repeated)
+    add("federated identities that are malformed or use an unsupported provider", unknown)
     pending_deletions = await db.deletions.count_documents({})
     if pending_deletions:
         findings.append({"check": "interrupted deletions (completed on next startup)", "count": pending_deletions, "examples": []})

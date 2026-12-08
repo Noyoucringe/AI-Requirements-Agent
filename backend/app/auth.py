@@ -1,11 +1,15 @@
-"""Limited single-account local authentication.
+"""Limited local authentication, optionally with federated sign-in.
 
 One account (or a few, created by the server operator) is stored in MongoDB with a scrypt
 password hash. Sessions are random tokens held in an HttpOnly, SameSite=Strict cookie; only a
 SHA-256 digest of the token is stored, with an expiry. State-changing requests must also carry
 the session's CSRF token in the X-CSRF-Token header. Login attempts are throttled.
 
-Not implemented on purpose: registration, password reset, roles, SSO and multi-tenancy.
+Google sign-in through Firebase issues exactly the same session, and only for an account that
+already exists and has had that Firebase identity linked to it with its password. See
+federated.py for verification.
+
+Not implemented on purpose: registration, password reset, roles and multi-tenancy.
 """
 
 import base64
@@ -20,9 +24,12 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .federated import KNOWN, PASSWORD, connected, identities_of, label, linked
+from .models import Problem
+
 COOKIE = "qcoe_session"
 CSRF_HEADER = b"x-csrf-token"
-PUBLIC = {"/api/auth/login", "/api/auth/session", "/api/health"}
+PUBLIC = {"/api/auth/login", "/api/auth/federated", "/api/auth/session", "/api/health"}
 SAFE = {"GET", "HEAD", "OPTIONS"}
 SCRYPT = {"n": 2**14, "r": 8, "p": 1}
 # A precomputed hash so an unknown email costs the same as a wrong password.
@@ -108,8 +115,31 @@ class Login(BaseModel):
     password: str = Field(min_length=1, max_length=512)
 
 
+class Federated(BaseModel):
+    """A Firebase ID token. The provider is read from the verified token, never from here."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id_token: str = Field(min_length=20, max_length=8192)
+
+
+class LinkIdentity(Federated):
+    """Linking needs the account's own password as fresh confirmation."""
+
+    password: str = Field(min_length=1, max_length=512)
+
+
+class Confirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    password: str = Field(min_length=1, max_length=512)
+
+
 def public_account(doc):
-    return {"email": doc["_id"], "name": doc.get("name") or doc["_id"].split("@")[0]}
+    return {
+        "email": doc["_id"],
+        "name": doc.get("name") or doc["_id"].split("@")[0],
+        "providers": [row["provider"] for row in identities_of(doc)],
+        "last_login_provider": doc.get("last_login_provider"),
+    }
 
 
 async def current(db, token):
@@ -186,24 +216,86 @@ def make_router(cfg):
             path="/",
         )
 
-    @router.get("/session")
-    async def session(request: Request):
-        if not cfg.auth_required:
-            return {"authenticated": True, "enforced": False, "account": None, "csrf": None}
-        db = request.app.state.store.db
-        found = await current(db, request.cookies.get(COOKIE))
-        configured = await db.accounts.estimated_document_count() > 0
-        if not found:
-            return {"authenticated": False, "enforced": True, "configured": configured}
-        account = await db.accounts.find_one({"_id": found["email"]})
-        if not account:
-            return {"authenticated": False, "enforced": True, "configured": configured}
+    async def start(db, account, response, provider):
+        """Issue one QCOE session. Every sign-in method ends here, federated included."""
+        token = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
+        issued = datetime.now(UTC)
+        expires = issued + timedelta(hours=cfg.auth_session_hours)
+        await db.auth_sessions.insert_one(
+            {
+                "_id": digest(token),
+                "email": account["_id"],
+                "csrf": csrf,
+                "provider": provider,
+                "created_at": issued,
+                "expires_at": expires,
+            }
+        )
+        await db.accounts.update_one(
+            {"_id": account["_id"]},
+            {"$set": {"last_login_provider": provider, "last_login_at": issued}},
+        )
+        issue(response, token)
+        account = await db.accounts.find_one({"_id": account["_id"]})
         return {
             "authenticated": True,
             "enforced": True,
             "account": public_account(account),
+            "csrf": csrf,
+            "expires_at": expires,
+        }
+
+    def verifier(request):
+        return request.app.state.verifier
+
+    async def signed_in(request):
+        """The account of the caller's session. RequireSession has already validated it."""
+        db = request.app.state.store.db
+        email = getattr(request.state, "account", None)
+        account = await db.accounts.find_one({"_id": email}) if email else None
+        if not account:
+            raise Problem("Sign in to continue.", 401)
+        return db, account
+
+    def confirm(request, account, password):
+        """Fresh password confirmation, throttled like a sign-in."""
+        client = request.client.host if request.client else "local"
+        key = f"{client}|confirm|{account['_id']}"
+        if throttle.blocked(key):
+            raise Problem("Too many attempts. Wait a few minutes and try again.", 429)
+        if not verify_password(password, account.get("password_hash") or dummy_hash()):
+            throttle.fail(key)
+            raise Problem("That password is incorrect.", 403)
+        throttle.clear(key)
+
+    @router.get("/session")
+    async def session(request: Request):
+        federated = verifier(request).status()
+        if not cfg.auth_required:
+            return {
+                "authenticated": True,
+                "enforced": False,
+                "account": None,
+                "csrf": None,
+                "federated": federated,
+            }
+        db = request.app.state.store.db
+        found = await current(db, request.cookies.get(COOKIE))
+        configured = await db.accounts.estimated_document_count() > 0
+        base = {"enforced": True, "configured": configured, "federated": federated}
+        if not found:
+            return {"authenticated": False, **base}
+        account = await db.accounts.find_one({"_id": found["email"]})
+        if not account:
+            return {"authenticated": False, **base}
+        return {
+            "authenticated": True,
+            **base,
+            "account": public_account(account),
             "csrf": found["csrf"],
             "expires_at": found["expires_at"],
+            "provider": found.get("provider", PASSWORD),
         }
 
     @router.post("/login")
@@ -233,26 +325,83 @@ def make_router(cfg):
             throttle.fail(key)
             return JSONResponse({"detail": "Incorrect email or password."}, status_code=401)
         throttle.clear(key)
-        token = secrets.token_urlsafe(32)
-        csrf = secrets.token_urlsafe(32)
-        expires = datetime.now(UTC) + timedelta(hours=cfg.auth_session_hours)
-        await db.auth_sessions.insert_one(
-            {
-                "_id": digest(token),
-                "email": email,
-                "csrf": csrf,
-                "created_at": datetime.now(UTC),
-                "expires_at": expires,
-            }
+        return await start(db, account, response, PASSWORD)
+
+    @router.post("/federated")
+    async def federated(body: Federated, request: Request, response: Response):
+        """Sign in with a verified Firebase identity that an account has already linked.
+
+        No account is ever created or matched by email here: without an explicit link the
+        verified identity gets nothing.
+        """
+        if not cfg.auth_required:
+            return JSONResponse({"detail": "Authentication is disabled."}, status_code=404)
+        db = request.app.state.store.db
+        client = request.client.host if request.client else "local"
+        key = f"{client}|federated"
+        if throttle.blocked(key):
+            raise Problem("Too many sign-in attempts. Wait a few minutes and try again.", 429)
+        identity = await verifier(request).verify(body.id_token)
+        account = await db.accounts.find_one({"identities.key": identity.key})
+        if not account:
+            throttle.fail(key)
+            raise Problem(
+                f"No workspace account has linked this {label(identity.provider)} identity. Sign "
+                "in with your email and password, then link it in Account & Security.",
+                403,
+            )
+        throttle.clear(key)
+        return await start(db, account, response, identity.provider)
+
+    @router.get("/identities")
+    async def identities(request: Request):
+        """Connected Accounts for the signed-in account."""
+        _db, account = await signed_in(request)
+        return connected(account, verifier(request))
+
+    @router.post("/identities")
+    async def link(body: LinkIdentity, request: Request):
+        """Link a verified federated identity to the signed-in account."""
+        db, account = await signed_in(request)
+        confirm(request, account, body.password)
+        identity = await verifier(request).verify(body.id_token)
+        if linked(account, identity.provider):
+            raise Problem(f"{label(identity.provider)} is already linked to this account.", 409)
+        owner = await db.accounts.find_one({"identities.key": identity.key}, {"_id": 1})
+        if owner:
+            # Never move an identity between accounts: the other account would silently lose it.
+            raise Problem(
+                f"That {label(identity.provider)} identity is already linked to another "
+                "workspace account.",
+                409,
+            )
+        result = await db.accounts.update_one(
+            {"_id": account["_id"], "identities.provider": {"$ne": identity.provider}},
+            {"$push": {"identities": identity.record()}, "$set": {"updated_at": datetime.now(UTC)}},
         )
-        issue(response, token)
-        return {
-            "authenticated": True,
-            "enforced": True,
-            "account": public_account(account),
-            "csrf": csrf,
-            "expires_at": expires,
-        }
+        if not result.modified_count:
+            raise Problem(f"{label(identity.provider)} is already linked to this account.", 409)
+        return connected(await db.accounts.find_one({"_id": account["_id"]}), verifier(request))
+
+    @router.post("/identities/{provider}/unlink")
+    async def unlink(provider: str, body: Confirmation, request: Request):
+        """Unlink a provider and end the sessions it issued. Password sign-in is unaffected."""
+        db, account = await signed_in(request)
+        if provider not in KNOWN:
+            raise Problem("That sign-in provider is not supported.", 404)
+        confirm(request, account, body.password)
+        if not linked(account, provider):
+            raise Problem(f"{label(provider)} is not linked to this account.", 404)
+        await db.accounts.update_one(
+            {"_id": account["_id"]},
+            {
+                "$pull": {"identities": {"provider": provider}},
+                "$set": {"updated_at": datetime.now(UTC)},
+            },
+        )
+        # Sessions that this provider issued can no longer be trusted, including this one.
+        await db.auth_sessions.delete_many({"email": account["_id"], "provider": provider})
+        return connected(await db.accounts.find_one({"_id": account["_id"]}), verifier(request))
 
     @router.post("/logout")
     async def logout(request: Request, response: Response):

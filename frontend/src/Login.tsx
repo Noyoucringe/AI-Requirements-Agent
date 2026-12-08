@@ -7,8 +7,9 @@ import {
   Layers,
   ShieldCheck,
 } from "lucide-react";
-import { api, errorMessage, json, type AuthState } from "./api";
-import { Logo } from "./Brand";
+import { api, errorMessage, json, type AuthState, type FederatedStatus } from "./api";
+import { Logo, ProviderMark } from "./Brand";
+import { Cancelled, clientConfigured, federatedToken } from "./firebase";
 import { Note } from "./ui";
 
 const capabilities = [
@@ -38,9 +39,11 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function Login({
   configured,
+  federated,
   onSignedIn,
 }: {
   configured: boolean;
+  federated?: FederatedStatus;
   onSignedIn: (state: AuthState) => void;
 }) {
   const [email, setEmail] = useState("");
@@ -49,6 +52,10 @@ export function Login({
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState("");
+  const [sso, setSso] = useState("");
+  // Google is offered only when the server can verify its tokens and this build has the
+  // Firebase web configuration. Either half missing means the button would always fail.
+  const google = Boolean(federated?.providers?.google?.available) && clientConfigured;
   const emailError = !email.trim()
     ? "Enter your email address."
     : !EMAIL.test(email.trim())
@@ -71,6 +78,21 @@ export function Login({
       setPassword("");
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** Run the provider popup, then exchange the verified token for a QCOE session. */
+  async function federatedSignIn() {
+    setError("");
+    setSso("google");
+    try {
+      const id_token = await federatedToken("google");
+      onSignedIn(await api<AuthState>("/auth/federated", json({ id_token })));
+    } catch (err) {
+      // Closing the popup is not an error worth reporting.
+      if (!(err instanceof Cancelled)) setError(errorMessage(err));
+    } finally {
+      setSso("");
     }
   }
 
@@ -178,12 +200,30 @@ export function Login({
           <div className="or">or</div>
           <div className="sso">
             <button type="button" className="btn" disabled aria-disabled="true">
-              Microsoft
+              <span className="sso-row">
+                <ProviderMark provider="microsoft" />
+                Microsoft
+              </span>
               <small>Coming soon</small>
             </button>
-            <button type="button" className="btn" disabled aria-disabled="true">
-              Google
-              <small>Coming soon</small>
+            <button
+              type="button"
+              className="btn"
+              disabled={!google || busy || !!sso}
+              aria-disabled={!google || busy || !!sso}
+              onClick={google ? federatedSignIn : undefined}
+            >
+              <span className="sso-row">
+                {sso === "google" ? (
+                  <span className="spin" aria-hidden />
+                ) : (
+                  <ProviderMark provider="google" />
+                )}
+                Google
+              </span>
+              <small>
+                {sso === "google" ? "Signing in…" : google ? "Continue with Google" : "Coming soon"}
+              </small>
             </button>
           </div>
         </form>

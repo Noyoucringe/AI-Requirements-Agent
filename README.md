@@ -58,13 +58,14 @@ Documents and media are parsed locally. **Cloud inference sends extracted text a
 
 ## Sign-in and sessions
 
-Sign-in is enforced on the server. Every API route except sign-in, session status and health requires a valid session; the frontend login screen is not the protection. One local account is supported; there is no registration, role model, single sign-on or self-service password reset, and the Microsoft and Google buttons are marked unavailable.
+Sign-in is enforced on the server. Every API route except sign-in, federated sign-in, session status and health requires a valid session; the frontend login screen is not the protection. Local email-and-password accounts are the primary method; Google sign-in through Firebase is available once an operator configures it and links it to an account. There is no registration, role model or self-service password reset, and Microsoft is marked unavailable.
 
 - Passwords are verified against scrypt hashes with constant-time comparison. Unknown accounts take the same path and return the same message as wrong passwords.
 - A successful sign-in issues a random session token in an HttpOnly, SameSite=Strict cookie. MongoDB stores only its SHA-256 digest, with an expiry (`AUTH_SESSION_HOURS`, default 8) enforced on every request and by a TTL index. Sign-out deletes the session.
 - State-changing requests must carry the session's CSRF token in the `X-CSRF-Token` header. The browser holds it in memory only. Origin checks and the loopback-only host restrictions still apply.
 - Failed sign-ins are throttled per email and client (`AUTH_MAX_ATTEMPTS` within `AUTH_LOCKOUT_MINUTES`) in a bounded in-memory table, which resets when the backend restarts.
 - The cookie is not marked Secure because the service runs on plain HTTP over loopback. Put it behind HTTPS before any network exposure.
+- Google sign-in issues exactly the same session, and only for an account that has already linked that Firebase identity with its password. No account is ever created or matched by email address, the provider is read from the verified token rather than the request, and enabling a provider in Firebase does not authorize it here. The *Account & Security* screen, in the profile menu, shows every sign-in method and links or unlinks providers after a fresh password confirmation; unlinking ends the sessions that provider issued. Password sign-in keeps working when Firebase is unconfigured or unreachable. See [Firebase authentication](docs/FIREBASE_AUTHENTICATION.md).
 
 ## Interface
 

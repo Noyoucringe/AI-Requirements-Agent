@@ -20,8 +20,43 @@ export type Page =
   | "integrations"
   | "governance"
   | "security"
+  | "account"
   | "help";
-export type Account = { email: string; name: string };
+/** Sign-in providers this build knows about. "password" is the local account itself. */
+export type ProviderKey = "google.com" | "microsoft.com";
+export type Account = {
+  email: string;
+  name: string;
+  /** Providers linked to this account, by identifier. Details live on the Account page. */
+  providers?: string[];
+  last_login_provider?: string | null;
+};
+/** Which federated providers the server can actually verify right now. */
+export type FederatedStatus = {
+  enabled: boolean;
+  providers: Record<
+    string,
+    { available: boolean; configured: boolean; implemented: boolean; label: string }
+  >;
+};
+export type ConnectedProvider = {
+  provider: ProviderKey;
+  key: string | null;
+  label: string;
+  linked: boolean;
+  email: string | null;
+  linked_at: string | null;
+  available: boolean;
+  configured: boolean;
+  implemented: boolean;
+  unsupported_reason: string | null;
+};
+export type Connected = {
+  password: { linked: boolean; label: string };
+  providers: ConnectedProvider[];
+  last_login_provider: string | null;
+  last_login_at: string | null;
+};
 export type Workspace = {
   organization_id: string;
   name: string;
@@ -35,6 +70,8 @@ export type AuthState = {
   configured?: boolean;
   account?: Account | null;
   csrf?: string | null;
+  federated?: FederatedStatus;
+  provider?: string;
 };
 export type CatalogEntry = {
   name: string;

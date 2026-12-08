@@ -285,3 +285,64 @@ Phase 6 was rebased onto `1f591b6`, preserving the schema-v2 and project-isolati
 | Visual inspection | Login logo aspect ratio corrected and browser-asserted; mobile table overflow corrected and asserted; desktop and mobile workspace views inspected in light/dark themes. Wide tables scroll within their containers. Login keeps its fixed light panel. |
 
 No real workspace reset, restoration, extra cloud call, model download or public deployment was performed by Phase 6. The external workspace is now empty; see the handover for demo prerequisites. The original checkout was left for concurrent work; final verification and publication use the attached Phase 6 worktree.
+
+## Google authentication through Firebase, 8 December 2026
+
+Implemented on top of `2252fcb`. Google sign-in only; Microsoft is modelled in configuration,
+storage and the interface but refused by the server and shown as *Coming soon*. See
+[Firebase authentication](FIREBASE_AUTHENTICATION.md).
+
+### Implemented
+
+- **Verification.** `backend/app/federated.py` verifies a Firebase ID token with the Admin SDK:
+  signature, project audience, issuer, expiry, revocation and the user's disabled state, then the
+  provider claim, the provider subject, a verified email address and `auth_time` freshness
+  (`FEDERATED_MAX_AUTH_AGE_MINUTES`, 5 minutes of negative skew allowed). The provider comes from
+  `firebase.sign_in_provider`, never from the request. Only `google.com` and `microsoft.com` are
+  recognized, and Microsoft is refused even when enabled.
+- **No automatic registration.** `POST /api/auth/federated` looks up `accounts.identities.key` and
+  answers 403 when no account has linked that identity. Matching email addresses link nothing and
+  no account is ever created or merged.
+- **Explicit linking.** `GET/POST /api/auth/identities` and
+  `POST /api/auth/identities/{provider}/unlink` require a session, the CSRF token and a fresh
+  password confirmation (throttled like a sign-in). Unlinking deletes only that provider's
+  sessions; password sessions and password sign-in are untouched.
+- **One session mechanism.** Password and federated sign-in both end in the same issuance, and
+  record `last_login_provider`, `last_login_at` and the issuing `provider` on the session.
+- **Schema version 3.** Additive `identities`, `last_login_provider` and `last_login_at` on
+  accounts, `provider` on sign-in sessions, a unique partial index on `identities.key`, an
+  `(email, provider)` index, and an idempotent migration that only fills the new fields. The
+  integrity check reports shared identities, duplicate providers and malformed entries. **No
+  database was reset and no existing record was rewritten.**
+- **Client.** The Firebase SDK is imported on demand, uses in-memory persistence and signs out of
+  Firebase as soon as the ID token is read; the token is posted once and never stored. The Google
+  button appears only when the server reports the provider available and the build carries the web
+  configuration, with a loading state, silent popup cancellation and sanitized errors.
+  `auth/account-exists-with-different-credential` directs the user to the original method instead
+  of merging. A new *Account & Security* page lists every method, the linked address, the link date
+  and the last successful sign-in method.
+- **Secrets.** The service-account file stays outside the repository, `frontend/.env.local` is
+  git-ignored, and no credential, token or Firebase subject appears in any API response or log;
+  logs record exception type names only.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Full backend suite including real cached media and the Edge browser test | 142 passed, 1 opt-in live test deselected, in 244.51 s |
+| New federated tests (`test_federated.py`) | 28 passed: provider advertisement; unlinked identities refused; matching email linking nothing; password-confirmed linking and CSRF; duplicate links; cross-account reassignment refused; unlinking with session invalidation; password sessions surviving; unsupported, unknown and disabled providers; unverified email; missing subject; stale and future `auth_time`; malformed tokens never reaching Firebase; throttling; a disabled provider keeping an unusable link; password sign-in with Firebase switched off |
+| Frontend tests | 39 passed across 8 files, including 5 new federated and Account & Security cases |
+| TypeScript, ESLint, production Vite build | Passed |
+| Ruff check and `pip check` | Passed |
+| npm audit (with and without dev dependencies) | 0 vulnerabilities; `@grpc/grpc-js` is pinned by an override because `@firebase/firestore` pulls a vulnerable transitive version |
+| Live end-to-end Google sign-in | **Not performed.** It needs the operator's browser and a real Google account. No Firebase project was contacted and no service-account key was read during verification. |
+
+### Limitations
+
+- Microsoft sign-in is not implemented. It needs a single-tenant Entra registration, a client
+  secret in Firebase and an explicit decision on which Microsoft claims count as identity
+  evidence; the refusal is covered by a test.
+- Official Google and Microsoft brand marks are not redistributed. Place `google.svg` in
+  `frontend/public/brand/` to meet Google's button branding requirement; a monogram is shown
+  until then.
+- Loopback HTTP only; the session cookie is still not marked Secure.

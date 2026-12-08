@@ -97,6 +97,16 @@ class Settings(BaseSettings):
     auth_session_hours: float = Field(8, gt=0, le=168)
     auth_max_attempts: int = Field(5, ge=1, le=50)
     auth_lockout_minutes: float = Field(15, gt=0, le=1440)
+    # Federated sign-in through Firebase. Disabled until an operator sets the project and the
+    # service-account file; the file path must stay outside this repository. Each provider must
+    # also be linked to an existing account before it can sign in.
+    firebase_auth_enabled: bool = False
+    firebase_google_enabled: bool = True
+    firebase_microsoft_enabled: bool = False
+    firebase_project_id: str = Field("", max_length=200)
+    google_application_credentials: str = Field("", max_length=1024)
+    microsoft_tenant_id: str = Field("", max_length=200)
+    federated_max_auth_age_minutes: float = Field(10, gt=0, le=120)
     backend_host: Literal["127.0.0.1", "localhost"] = "127.0.0.1"
     backend_port: int = Field(8000, ge=1, le=65535)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"

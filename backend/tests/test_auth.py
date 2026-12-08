@@ -67,7 +67,29 @@ def test_protected_routes_require_a_session(secured):
             assert c.get(path).status_code == 401, path
         assert c.put("/api/settings", json={}).status_code == 401
         state = c.get("/api/auth/session").json()
-        assert state == {"authenticated": False, "enforced": True, "configured": True}
+        assert {k: state[k] for k in ("authenticated", "enforced", "configured")} == {
+            "authenticated": False,
+            "enforced": True,
+            "configured": True,
+        }
+        # The sign-in screen learns which federated providers are offered, and nothing else.
+        assert state["federated"] == {
+            "enabled": False,
+            "providers": {
+                "google": {
+                    "available": False,
+                    "configured": False,
+                    "implemented": True,
+                    "label": "Google",
+                },
+                "microsoft": {
+                    "available": False,
+                    "configured": False,
+                    "implemented": False,
+                    "label": "Microsoft",
+                },
+            },
+        }
 
 
 def test_sign_in_session_csrf_and_logout(secured):
@@ -78,8 +100,13 @@ def test_sign_in_session_csrf_and_logout(secured):
         ok = sign_in(c)
         assert ok.status_code == 200
         body = ok.json()
-        assert body["account"] == {"email": EMAIL, "name": "Reviewer"}
-        assert "password" not in str(body) and "hash" not in str(body)
+        assert body["account"] == {
+            "email": EMAIL,
+            "name": "Reviewer",
+            "providers": [],
+            "last_login_provider": "password",
+        }
+        assert PASSWORD not in str(body) and "hash" not in str(body) and "scrypt" not in str(body)
         cookie = ok.headers["set-cookie"].lower()
         assert "httponly" in cookie and "samesite=strict" in cookie
         csrf = body["csrf"]

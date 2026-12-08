@@ -520,6 +520,52 @@ html.dark body {
   font-weight: 400;
   color: var(--muted);
 }
+.sso-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sso-row img {
+  display: block;
+}
+/* Monogram shown when an official provider mark has not been supplied in /brand. */
+.pv-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.linked-list {
+  display: grid;
+  gap: 10px;
+}
+.linked {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+.linked > div:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+.linked b {
+  display: block;
+  font-size: 13px;
+}
+.linked span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 .boot {
   min-height: 100vh;
   display: flex;

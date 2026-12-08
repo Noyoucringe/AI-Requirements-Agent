@@ -12,7 +12,10 @@ Startup runs `schema.initialize` every time. It is idempotent and never deletes 
    - the requirement counter raised to the highest existing ID;
    - `organization_id` on accounts, projects, features, releases, analyses and requirements;
    - `generated_count` and `completed_at` on analyses;
-   - a legacy project, feature and release for analyses created before projects existed.
+   - a legacy project, feature and release for analyses created before projects existed;
+   - an empty `identities` list on accounts and `provider: "password"` on existing sign-in
+     sessions, so federated linking has somewhere to write. No identity is ever created by a
+     migration, and no account is modified in any other way.
 3. **Indexes**: creates the declared indexes and drops only the listed version 1 indexes they replace.
 4. **Validators**: applies `$jsonSchema` validators with `validationLevel: moderate`.
 5. **Metadata**: records the schema version in `schema_metadata`.
@@ -38,6 +41,8 @@ Read-only. It reports:
 - analyses with an invalid context;
 - requirements without an analysis, with a mismatched context, belonging to an unfinished analysis, or citing evidence from another analysis;
 - orphaned sources, segments, revisions, LLM usage and sign-in sessions;
+- accounts sharing one federated identity, accounts with more than one identity for a provider,
+  and identities that are malformed or name an unsupported provider;
 - interrupted deletions;
 - documents failing validation;
 - missing validators and indexes.
@@ -48,7 +53,7 @@ Output is counts and identifiers only. Exit code 0 means no problems. Run it whi
 
 The reset utility writes backups itself, so no MongoDB Database Tools are needed. Each collection is written as `<dir>/<database>-<UTC time>/<database>/<collection>.bson`, in the same layout `mongodump` produces, with a `manifest.json` holding document counts and SHA-256 digests. After writing, every file is read back and checked against the manifest and the live count. The application lock is held throughout, so nothing writes during the backup.
 
-Backups contain password hashes, requirement content and source text. The utility refuses a backup directory inside the repository; keep backups on private local storage and never commit them.
+Backups contain password hashes, linked federated identity keys, requirement content and source text. The utility refuses a backup directory inside the repository; keep backups on private local storage and never commit them.
 
 Backup only (changes nothing):
 

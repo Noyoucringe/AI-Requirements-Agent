@@ -1,6 +1,6 @@
 # Requirements Studio database schema
 
-Schema version 2. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
+Schema version 3. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
 
 The database is a single native MongoDB instance on loopback. No replica set or multi-document transactions are used, so every state change that must be atomic is a single-document update.
 
@@ -79,10 +79,19 @@ Required fields are marked with an asterisk (\*) and are validated by MongoDB `$
 | password_hash\* | string `scrypt$…` | Never returned by any API |
 | name\* | string | |
 | organization_id | string | Set by `backend.account` or the startup backfill |
+| identities | array (≤ 8) | Linked federated identities; at most one per provider |
+| last_login_provider | `password` `google.com` `microsoft.com` | Last successful sign-in method |
+| last_login_at | date | |
 | created_at, updated_at | date | |
 
+Each entry of `identities` has `provider`\* (`google.com` or `microsoft.com`), `key`\*
+(`<provider>:<firebase_uid>`), `firebase_uid`\*, `linked_at`\*, and optionally `subject` (the
+provider's own subject claim) and `email`. No token material is stored. An identity is written
+only by the authenticated, password-confirmed linking route; see
+[FIREBASE_AUTHENTICATION.md](FIREBASE_AUTHENTICATION.md).
+
 ### auth_sessions
-`_id`\* (SHA-256 of the cookie token), `email`\*, `csrf`\*, `created_at`\*, `expires_at`\* (TTL index; also checked on every lookup).
+`_id`\* (SHA-256 of the cookie token), `email`\*, `csrf`\*, `provider` (`password` or the federated provider that issued it), `created_at`\*, `expires_at`\* (TTL index; also checked on every lookup).
 
 ### projects, features, releases
 `project_id` / `feature_id` / `release_id`\*, `organization_id`\*, `project_id`\* (features and releases), `name`\* (≤ 240), `normalized_name`\* (NFKC, case-folded, whitespace collapsed), `description` (≤ 4,000), `created_at`\*, `updated_at`\*.
@@ -173,7 +182,8 @@ The embedded window is bounded at 50 events. With content and evaluation snapsho
 | Collection | Index | Serves |
 | --- | --- | --- |
 | organizations | `organization_id` unique | Workspace lookup |
-| auth_sessions | `expires_at` TTL; `email` | Expiry clean-up; signing out an account |
+| accounts | `identities.key` unique partial | One federated identity belongs to exactly one account |
+| auth_sessions | `expires_at` TTL; `email`; `(email, provider)` | Expiry clean-up; signing out an account; ending one provider's sessions |
 | projects | `project_id` unique; `(organization_id, normalized_name)` unique | Lookup; organization-scoped names |
 | features, releases | id unique; `(project_id, normalized_name)` unique | Lookup; project-scoped names and listing |
 | analysis_sessions | `session_id` unique; `(project_id, feature_id, release_id, created_at desc)`; `created_at desc`; `status` | History by context and unscoped; completed-analysis filter |
@@ -190,6 +200,8 @@ Version 1 indexes are replaced on startup: single-field `status` and `category` 
 | UI | API | Collections |
 | --- | --- | --- |
 | Login, profile menu, sign-out | `/api/auth/session`, `/login`, `/logout` | accounts, auth_sessions |
+| Google sign-in | `POST /api/auth/federated` | accounts (`identities.key` lookup only), auth_sessions |
+| Account & Security | `/api/auth/identities`, `POST /api/auth/identities`, `POST /api/auth/identities/{provider}/unlink` | accounts, auth_sessions |
 | Organization in the sidebar | `GET /api/workspace` | organizations |
 | Control Center metrics and action items | `GET /api/catalog/projects` (aggregated counts), `GET /api/analyses` | projects, features, releases, analysis_sessions, requirements |
 | Projects list, overview and tabs | `/api/catalog/projects`, `/api/catalog/projects/{id}` | projects (+ counts) |

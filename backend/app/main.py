@@ -21,6 +21,7 @@ from .catalog import CONTEXT, migrate, router, validate
 from .config import STATE, settings
 from .db import Store, now, uid
 from .evaluation import assess
+from .federated import Verifier
 from .jobs import Jobs
 from .models import (
     Content,
@@ -81,9 +82,11 @@ def query_context(query):
     return {k: query[k] for k in ("organization_id", "project_id", "feature_id", "release_id") if k in query}
 
 
-def make_app(cfg=None, provider=None):
+def make_app(cfg=None, provider=None, verifier=None):
     cfg = cfg or settings()
     provider = provider or Provider(cfg)
+    # Federated verification is created once; tests replace app.state.verifier with a stub.
+    verifier = verifier or Verifier(cfg)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -112,6 +115,8 @@ def make_app(cfg=None, provider=None):
             lock.release()
 
     app = FastAPI(title="Requirements Studio", version="1.0", lifespan=lifespan)
+    # Available before startup finishes: the sign-in screen asks which providers are offered.
+    app.state.verifier = verifier
     app.include_router(router)
     app.include_router(make_router(cfg))
     # Authorization runs inside the origin and size checks.
