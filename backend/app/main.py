@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import quality
 from .access import project_filter, require_administrator
 from .ai import Provider, Usage
 from .auth import RequireSession, make_router
@@ -713,15 +714,17 @@ def make_app(cfg=None, provider=None, verifier=None):
         usage = Usage(target.provider, item["session_id"])
         content = {k: item.get(k) for k in Content.model_fields}
         content["version"] = item["version"]
-        ids = [s["segment_id"] for s in item["sources"] if s.get("segment_id")]
+        ids = {s["segment_id"] for s in item["sources"] if s.get("segment_id")}
+        ids.update(cited(item.get("template")))
         segments = {
             row["segment_id"]: row
             # Evidence is read only from the requirement's own analysis.
             async for row in store.db.source_segments.find(
-                {"segment_id": {"$in": ids}, "session_id": item["session_id"]}, {"_id": 0}
+                {"segment_id": {"$in": list(ids)}, "session_id": item["session_id"]}, {"_id": 0}
             )
         }
         try:
+            qualities = [None]
             evaluation = (
                 await assess(
                     provider,
@@ -730,12 +733,18 @@ def make_app(cfg=None, provider=None, verifier=None):
                     segments,
                     target.chunk_characters,
                     usage=usage,
+                    quality_results=qualities,
                 )
             )[0]
         finally:
             await metrics(usage, rid, "reevaluation")
         # Guards are rechecked here so a concurrent review change cannot store a stale score.
-        return await store.apply_evaluation(rid, body, evaluation, actor=actor(request))
+        return await store.apply_evaluation(
+            rid, body, evaluation, actor=actor(request),
+            quality_evaluation=qualities[0] or quality.blank(
+                content, "failed", evaluation.get("error") or "Quality unavailable."
+            ),
+        )
 
     @app.post("/api/requirements/{rid}/revision")
     async def revision(rid: str, project_id: Project, body: Revision, request: Request):

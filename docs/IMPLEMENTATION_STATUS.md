@@ -540,12 +540,11 @@ about 1.7 GB of memory was free, and passed once more was available.
 ### Limitations
 
 - Template version 1.0 is provisional: only the supplied first-page sections are represented.
-- The prompt optimization framework, quality scoring rubric, retrieval augmentation and
-  multi-model comparison remain out of scope; they belong to later phases.
+- Phase 1 deferred the quality rubric to Phase 2. Prompt optimization, retrieval augmentation
+  and multi-model comparison remain outside both phases.
 - Source references are shown with behaviours and criteria but are not editable.
-- The alignment score still covers only the title, category, description, flat acceptance criteria
-  and notes. Owners, scope, behaviours, workflow and the other template content are not scored or
-  checked against the sources.
+- At the Phase 1 baseline, alignment covered the flat requirement fields. Phase 2 extends
+  alignment to the canonical template.
 - Lists, priorities, behaviours and workflow steps have no stated/inferred/suggested label.
 - A requirement filled to every template limit is far larger than before, and its embedded history
   would reach MongoDB's document size limit after fewer revisions.
@@ -553,3 +552,52 @@ about 1.7 GB of memory was free, and passed once more was available.
   carries 2,000 characters of source text instead of 6,278, and each requirement uses several times
   the output tokens. See *Request size and cost* in [REQUIREMENT_TEMPLATE.md](REQUIREMENT_TEMPLATE.md).
 - Legacy requirements are not backfilled into the template, by design.
+
+## Stage 2, Phase 2 — requirement quality and full-template alignment, 8 December 2026
+
+Generation and reevaluation share one bounded provider request per standardized batch. Quality rubric 1.0 grades eight dimensions. Alignment v2 examines claims throughout the template against source evidence. Schema v6 stores the assessments independently with their content versions. Review shows the scores, evidence findings, component explanations and score limits. Confirmed rewrites invalidate both assessments and retain the previous results in revision history.
+
+### Final review
+
+A focused review covered score caps, full-template grounding, partial failure recovery, content-version and sequence guards, approved-record immutability, the additive migration from schema v4, user-level authorization and credential exposure. It confirmed five defects, each fixed with a regression test that failed before the fix:
+
+1. A renumbered evaluator answer could attach a quality judgment to another requirement in its batch. Judgments now count only when the batch's indices are trusted and each requirement is named once.
+2. Approving a record while its assessment still waited for that content left the assessment `required` permanently. Approval now closes it as `unavailable`, with the reason "Approved before this content was assessed."
+3. An absent judgment did not cap the score unless its matching defect was also listed. Each absent judgment now carries its defect's ceiling.
+4. Placeholder wording such as "TBC", "TBD." or "To be confirmed" counted as a behaviour or a criterion. It is now treated as absent.
+5. A blank list line, or more than 20 assumptions, unsupported claims or questions, discarded the whole alignment. Those lists are now cleaned or cut instead.
+
+The review found no defect in score calculation, full-template grounding, partial failure recovery, the version and sequence guards, approved-record immutability, the migration or user-level authorization.
+
+### Verification
+
+| Check | Result |
+| --- | --- |
+| Full backend suite, `-m "not live"`, including the 11-example benchmark | 241 passed, 1 opt-in live test deselected |
+| Full regression run before the final fixes | Lint, typecheck, 233 backend tests (1 deselected), 51 frontend tests in 8 files, production build and Ruff passed |
+| Frontend changes since that run | None. Its frontend suite started after the last frontend edit |
+| Targeted regression tests | Seven new cases that failed before the fixes and pass after them |
+| Migration from a schema v4 shape, disposable database | Template null, quality block legacy, existing values unchanged, rerun idempotent |
+| Live provider measurement | Not performed. All inference was mocked or a loopback fixture |
+
+### Workspace database
+
+The API process started at 20:56 IST upgraded the workspace database from schema 4 to schema 6. The migration is additive: it adds quality blocks and replaces no existing value. That process loaded the code before the final fixes, so it must be restarted to use them.
+
+### Evaluation batching (deferred to Stage 2 Phase 4)
+
+Before Phase 2, at `CHUNK_CHARACTERS=10000`, about eight small requirements shared one evaluator request. A small standardized requirement (3,155 characters) now exceeds the 3,001 characters left, so about one is sent per request; two fit at 16,000. Call count, latency and tokens per requirement are higher, and no live measurement shows whether result quality changes. Optimization, such as a more compact schema or a larger chunk size set against measured output limits, belongs to Stage 2 Phase 4.
+
+### Limitations
+
+- The complete stakeholder login example, empirical provider accuracy and representative production latency remain open. The benchmark uses mocked judgments.
+- Rubric weights, caps and bands are provisional engineering proposals. Only the Excellent band is anchored by the supplied example.
+- One invalid or missing alignment item fails alignment for its whole batch. An unrecognized claim status does the same, because dropping one claim could hide a contradiction. Invalid halves are not requested again automatically; use Reevaluate.
+- Segment excerpts are bounded at 4,000 characters.
+- The combined response is subject to `LLM_TOKEN_BUDGET`. A low value can truncate it, which fails both assessments for that request. Token use is not split per assessment.
+
+### Roadmap
+
+Retrieval augmentation (RAG) has been removed from the roadmap. Stage 2 now has seven phases. Phase 3 has not been started.
+
+[Assessment rules](QUALITY_ASSESSMENT.md) · [Benchmark results](QUALITY_BENCHMARK.md)

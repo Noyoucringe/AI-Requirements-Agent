@@ -200,6 +200,7 @@ class Jobs:
         # A bounded evaluation deadline reserves time for persistence, so a slow evaluator can
         # never cost the analysis its extracted and consolidated requirements.
         evaluations = [None] * len(rows)
+        qualities = [None] * len(rows)
         allowance = evaluation_allowance(cfg, perf_counter() - clock)
         expired = None
         try:
@@ -215,6 +216,7 @@ class Jobs:
                     stage,
                     usage,
                     evaluations,
+                    quality_results=qualities,
                 )
         except TimeoutError:
             # Only the evaluation deadline is absorbed here. Shutdown cancellation and database
@@ -235,7 +237,9 @@ class Jobs:
                 )
         await stage("Saving requirements")
         for number, ((content, refs), evaluation) in enumerate(zip(rows, evaluations, strict=True), 1):
-            await self.store.add(sid, content, refs, number, summary["session_title"], evaluation)
+            await self.store.add(
+                sid, content, refs, number, summary["session_title"], evaluation, qualities[number - 1]
+            )
         evaluated = sum(1 for row in evaluations if row["evaluation_status"] == "evaluated")
         totals = usage.totals()
         totals["analysis_seconds"] = round(perf_counter() - clock, 3)

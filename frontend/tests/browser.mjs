@@ -140,7 +140,10 @@ try {
   await detail.getByRole("heading", { name: "Renew borrowed books", exact: true }).waitFor();
   // The standardized template renders with its sections and missing-information states.
   await detail.getByText("Identification and metadata").waitFor();
-  await detail.getByText("Who owns lending policy?").waitFor();
+  await detail.getByText("Who owns lending policy?", { exact: true }).waitFor();
+  const quality = detail.getByRole("region", { name: "Requirement quality", exact: true });
+  await quality.getByText(/\d+ \/ 100/).waitFor();
+  await detail.getByRole("heading", { name: "Context alignment", exact: true }).waitFor();
   await shot("review");
   await detail.getByRole("button", { name: "Reject", exact: true }).click();
   await detail.locator(".st", { hasText: "Rejected" }).waitFor();

@@ -4,6 +4,7 @@ Three synthetic accounts: a password administrator, Google user A and Google use
 verification is mocked throughout; no project is contacted and no real key is used.
 """
 
+import time
 from uuid import uuid4
 
 import pytest
@@ -315,6 +316,60 @@ def test_members_cannot_reach_each_other_s_projects_by_identifier(workspace):
         assert [row["project_id"] for row in c.get("/api/catalog/projects").json()] == [a_project]
     owners = {row["name"]: row.get("owner_account_id") for row in documents(cfg, "projects")}
     assert owners["Project A"] and owners["Project A"] != owners["Project B"]
+
+
+def test_members_cannot_read_or_reassess_each_other_s_requirements(workspace):
+    cfg, verifier = workspace
+    with client(cfg, verifier) as c:
+        csrf = google(c, verifier, A).json()["csrf"]
+        project = make_project(c, csrf, "Project A")
+        context = {"project_id": project}
+        for kind, key in (("features", "feature_id"), ("releases", "release_id")):
+            made = c.post(
+                "/api/catalog/" + kind,
+                json={"name": kind, "project_id": project},
+                headers={"X-CSRF-Token": csrf},
+            )
+            context[key] = made.json()[key]
+        sid = c.post(
+            "/api/analyses",
+            data={**context, "context": "Members must renew library books."},
+            headers={"X-CSRF-Token": csrf},
+        ).json()["session_id"]
+        scope = f"?project_id={project}"
+        deadline = time.monotonic() + 60
+        while c.get(f"/api/analyses/{sid}{scope}").json()["status"] not in {"completed", "failed"}:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        row = c.get(f"/api/requirements{scope}&session_id={sid}").json()[0]
+        assert row["quality_evaluation"]["quality_score"] is not None
+        base = f"/api/requirements/{row['requirement_id']}"
+        logout(c, csrf)
+
+        other = google(c, verifier, B).json()["csrf"]
+        own = make_project(c, other, "Project B")
+        guard = {"expected_status": "pending", "version": 1, "sequence": 1}
+        keys = ("title", "category", "description", "acceptance_criteria", "clarification_notes", "template")
+        content = {k: row[k] for k in keys}
+        calls = len(documents(cfg, "llm_requests"))
+        for project_id in (project, own):
+            query = f"?project_id={project_id}"
+            assert c.get(base + query).status_code == 404
+            assert c.get(base + "/history" + query).status_code == 404
+            for suffix, body in (
+                ("/reevaluation", guard),
+                ("/proposal", dict(guard, instructions="Rewrite")),
+                ("/revision", dict(guard, content=content)),
+                ("/decision", dict(guard, status="approved")),
+            ):
+                answer = c.post(base + suffix + query, json=body, headers={"X-CSRF-Token": other})
+                assert answer.status_code == 404, (suffix, answer.text)
+            assert c.delete(base + query, headers={"X-CSRF-Token": other}).status_code == 404
+        # No inference was spent, and nothing about the record changed.
+        assert len(documents(cfg, "llm_requests")) == calls
+        logout(c, other)
+        google(c, verifier, A)
+        assert c.get(base + scope).json() == row
 
 
 def test_members_cannot_reach_administrator_settings(workspace):

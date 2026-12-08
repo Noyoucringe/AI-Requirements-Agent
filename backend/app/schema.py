@@ -17,7 +17,9 @@ from uuid import uuid4
 from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import OperationFailure
 
-SCHEMA_VERSION = 5
+from .quality import blank as pending_quality
+
+SCHEMA_VERSION = 6
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
@@ -230,6 +232,7 @@ VALIDATORS = {
         status={"enum": REVIEW},
         version={"bsonType": ["int", "long"], "minimum": 1},
         sequence={"bsonType": ["int", "long"], "minimum": 1},
+        quality_evaluation={"bsonType": "object", "required": ["content_version", "evaluation_status", "rubric_version"]},
         evaluation={
             "bsonType": "object",
             "required": ["content_version", "evaluation_status"],
@@ -550,6 +553,17 @@ async def migrate_legacy(db, org_id, cfg=None):
     await _migrate_accounts(db, cfg)
     await _migrate_project_owners(db, cfg)
     await _migrate_template(db)
+    missing = {"quality_evaluation": {"$exists": False}}
+    fields = {"template.template_version": 1, "version": 1, "status": 1}
+    async for row in db.requirements.find(missing, fields):
+        block = pending_quality(row)
+        if row.get("status") == "approved" and block["evaluation_status"] == "required":
+            # Approved records are frozen and cannot be assessed, so none is asked for.
+            block = pending_quality(row, "unavailable", "Approved before quality assessment was introduced.")
+        await db.requirements.update_one(
+            {"_id": row["_id"], "version": row.get("version", {"$exists": False}), **missing},
+            {"$set": {"quality_evaluation": block}},
+        )
 
 
 async def initialize(db, cfg, migrate_context=None):
@@ -566,7 +580,7 @@ async def initialize(db, cfg, migrate_context=None):
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

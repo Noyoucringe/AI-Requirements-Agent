@@ -458,8 +458,16 @@ def keep_sources(content, allowed):
 
 def cited(template):
     """Every source reference a stored template already holds."""
-    rows = (template["functional"] + template["criteria"]) if template else []
-    return {ref for row in rows for ref in row["sources"]}
+    if not isinstance(template, dict):
+        return set()
+    return {
+        ref
+        for section in ("functional", "criteria")
+        for row in (template[section] if isinstance(template.get(section), list) else [])
+        if isinstance(row, dict) and isinstance(row.get("sources"), list)
+        for ref in row["sources"]
+        if isinstance(ref, str)
+    }
 
 
 #: Single-valued facts where two different answers are a real disagreement.

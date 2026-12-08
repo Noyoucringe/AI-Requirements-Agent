@@ -105,7 +105,9 @@ def test_assessments_associate_by_index():
     ],
 )
 def test_invalid_indices_never_become_scores(builder, message):
-    results = run_assess(Stub(builder), [row({"title": "A"}), row({"title": "B"})])
+    # Both full templates must fit in the same response-index namespace.
+    rows = [row({"title": "A"}), row({"title": "B"})]
+    results = asyncio.run(assess(Stub(builder), TARGET, rows, {"s.1": {"text": "renew"}}, 60000))
     assert all(r["evaluation_status"] == "failed" and r["alignment_score"] is None for r in results)
     assert all(message in r["error"] for r in results)
 

@@ -140,7 +140,30 @@ export type Source = {
   size: number;
   status: string;
 };
+export type QualityEvaluation = {
+  evaluation_status: string;
+  last_failure?: string | null;
+  quality_score: number | null;
+  classification: string | null;
+  original_total: number | null;
+  components: Record<string, { points: number; maximum: number; reason: string }>;
+  score_caps: { limit: number; reason: string }[];
+  explanation: string;
+  missing_information: string[];
+  ambiguities: string[];
+  testability_findings: string[];
+  recommendations: string[];
+  rubric_version: string;
+  template_version: string | null;
+  content_version: number;
+  evaluator_model: string | null;
+  evaluator_provider: string | null;
+  evaluated_at: string | null;
+};
 export type Evaluation = {
+  claim_findings?: {field: string; status: string; finding: string}[];
+  /** Set when a later re-check failed and this earlier result for the same version was kept. */
+  last_failure?: string | null;
   evaluation_status: "evaluated" | "failed" | "unavailable" | "required";
   alignment_score: number | null;
   alignment_band: string | null;
@@ -308,6 +331,7 @@ export type RecordItem = Content & {
   updated_at?: string;
   clarification_required: boolean;
   evaluation?: Evaluation;
+  quality_evaluation?: QualityEvaluation;
   sources: {
     segment_id: string;
     filename: string;
@@ -398,7 +422,9 @@ export const alignmentTone = (score: number | null) =>
 export const alignmentLabel = (r: RecordItem) =>
   alignmentOf(r) === null ? notEvaluated : (r.evaluation?.alignment_band ?? notEvaluated);
 export const evaluationState = (r: RecordItem) =>
-  r.evaluation?.evaluation_status ?? "not evaluated";
+  r.evaluation && r.evaluation.content_version !== r.version
+    ? "stale"
+    : r.evaluation?.evaluation_status ?? "not evaluated";
 
 export const duration = (seconds: number | null | undefined) => {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";

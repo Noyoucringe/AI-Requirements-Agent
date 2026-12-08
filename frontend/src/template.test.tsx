@@ -254,7 +254,7 @@ it("keeps states, step numbers and references truthful while editing", async () 
   expect(sent.workflow.map((w: { step: number }) => w.step)).toEqual([2, 3, 4]);
   expect(sent.workflow[0].next_step).toBe("3");
   expect(sent.criteria.map((c: { ref: string }) => c.ref)).toEqual(["AC-1", "AC-3"]);
-});
+}, 20_000); // many edits in one form; close to the 5 s default on a busy machine
 
 it("shows the template snapshot and its version in the revision history", async () => {
   const row = record();

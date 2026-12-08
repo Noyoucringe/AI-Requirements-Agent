@@ -53,9 +53,10 @@ is answered.
 
 The prompts forbid inventing business owners, business analysts, authors, dependencies, MoSCoW
 priorities, security policies, numerical limits or regulatory constraints, and ask for `priority`
-to stay `TBD` unless a source states one. The server fills no such value itself, but it does not
-check template content against the sources either: only quotations and source references are
-verified, so the rest needs the reviewer's eye.
+to stay `TBD` unless a source states one. The server fills no such value itself. It verifies only
+quotations and source references. Whether the rest of the template agrees with the sources is judged
+by the alignment evaluator ([Quality assessment](QUALITY_ASSESSMENT.md)), which can miss an
+unsupported fact, so the reviewer still has to check.
 
 ## Sections
 
@@ -100,8 +101,9 @@ prefix (`Assumption: `, `Conflict: `) and hold the server's evidence checks; the
 and ahead of the other lists, with the evidence checks and conflicts first. The other lists render
 with `Missing: `, `Ambiguous: `, `Unsupported: ` and `Question: `.
 The flat list holds at most 30 notes; when there are more, its last line says how many remain in
-the template. Source evidence and the
-alignment evaluation are unchanged and continue to live on the record.
+the template. Source evidence, the
+alignment evaluation and the quality assessment live on the record, each assessment tied to one
+content version.
 
 ## Generation and review
 
@@ -117,8 +119,8 @@ alignment evaluation are unchanged and continue to live on the record.
 - Missing business facts are never fabricated to pass validation; unverifiable quotations become
   clarification notes. `assumption_status` is set only by a reviewer.
 - Pending requirements are editable section by section. A confirmed rewrite increments the content
-  version, returns the record to pending review and clears the alignment score until the
-  requirement is reevaluated. Source evidence and server-controlled metadata are preserved.
+  version, returns the record to pending review and clears the alignment and quality scores until
+  the requirement is reevaluated. Source evidence and server-controlled metadata are preserved.
 - Consolidating duplicates unites their templates:
   - a different product, module, business owner or priority keeps the first value and records a
     `Conflict: ` note, which caps the alignment score;

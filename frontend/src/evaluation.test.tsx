@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { Review } from "./Review";
+import { QualityBox, Review, ScoreBox } from "./Review";
 import { emptyContext } from "./Projects";
 import { alignmentOf, type Evaluation, type RecordItem } from "./api";
 
@@ -294,4 +294,48 @@ it("filters by alignment band and sorts the weakest requirements first", async (
 it("hides scores belonging to an earlier content version", () => {
   expect(alignmentOf(record())).toBe(72);
   expect(alignmentOf(record({ version: 3 }))).toBeNull();
+});
+
+const q = {evaluation_status: "evaluated", quality_score: 85, classification: "Good",
+  original_total: 85, components: {clarity: {points: 7, maximum: 15, reason: "Deadline unclear."}},
+  score_caps: [], explanation: "Rubric total 85/100.", missing_information: [], ambiguities: [],
+  testability_findings: [], recommendations: [], rubric_version: "1.0", template_version: "1.0",
+  content_version: 1, evaluator_model: null, evaluator_provider: null, evaluated_at: null};
+
+it("hides a stale quality score and shows a current rubric breakdown", () => {
+  const {rerender} = render(<QualityBox item={record({quality_evaluation: q})} />);
+  expect(screen.getByText("Stale")).toBeTruthy();
+  expect(screen.queryByText(/85/)).toBeNull();
+  rerender(<QualityBox item={record({quality_evaluation: {...q, content_version: 2}})} />);
+  expect(screen.getByText("85 / 100 · Good")).toBeTruthy();
+  expect(screen.getByText("Deadline unclear.")).toBeTruthy();
+});
+
+it("keeps an earlier result on screen and says the latest re-check failed", () => {
+  const item = record({
+    quality_evaluation: { ...q, content_version: 2, last_failure: "The provider is busy." },
+    evaluation: { ...evaluated, last_failure: "The quota is exhausted." },
+  });
+  render(
+    <>
+      <QualityBox item={item} />
+      <ScoreBox item={item} />
+    </>,
+  );
+  expect(screen.getByText("85 / 100 · Good")).toBeTruthy();
+  expect(screen.getByText("72")).toBeTruthy();
+  const notes = screen.getAllByRole("status").map((node) => node.textContent);
+  expect(notes[0]).toMatch(/did not complete.*The provider is busy\./);
+  expect(notes[1]).toMatch(/did not complete.*The quota is exhausted\./);
+});
+
+it("marks an alignment score that predates whole-template checking", () => {
+  const template = {} as NonNullable<RecordItem["template"]>;
+  const note = /before the whole template was checked/;
+  const { rerender } = render(<ScoreBox item={record({ template })} />);
+  expect(screen.getByText(note)).toBeTruthy();
+  rerender(<ScoreBox item={record({ template, evaluation: { ...evaluated, evaluation_version: 2 } })} />);
+  expect(screen.queryByText(note)).toBeNull();
+  rerender(<ScoreBox item={record()} />);
+  expect(screen.queryByText(note)).toBeNull();
 });

@@ -116,6 +116,10 @@ def endpoint():
         "eval_bad": 0,
         "eval_drop": 0,
         "eval_duplicate": False,
+        # Makes one half of a combined assessment unusable: "alignment" or "quality".
+        "eval_break": None,
+        # The last assessment payload, so a test can inspect what the evaluator is sent.
+        "evaluation_request": None,
         # Reliability controls.
         "error_text": "",
         "transient": 0,
@@ -186,6 +190,7 @@ def endpoint():
             elif prompt.startswith("Identify duplicate"):
                 result = {"groups": [], "clarification_notes": {}}
             elif prompt.startswith("Evaluate how faithfully"):
+                state["evaluation_request"] = data
                 if state["eval_code"]:
                     self.send_error(state["eval_code"])
                     return
@@ -198,6 +203,9 @@ def endpoint():
                             "index": item["index"],
                             "components": dict(FULL, **state["assessment"].get("components", {})),
                             "alignment_reason": "The cited segment states this obligation.",
+                            **({"claims": [{"field": "functional", "status": "supported",
+                                            "finding": "The quotation supports renewal."}]}
+                               if item["requirement"].get("template") else {}),
                             "assumptions": state["assessment"].get("assumptions", []),
                             "unsupported_claims": state["assessment"].get("unsupported_claims", []),
                             "clarification_questions": state["assessment"].get(
@@ -207,6 +215,15 @@ def endpoint():
                         for item in rows
                     ]
                 }
+                if any(item["requirement"].get("template") for item in rows):
+                    result["quality"] = [
+                        {"index": item["index"], **{k: {"level": "met", "reason": "Fixture anchor."}
+                         for k in ("clarity", "testability", "business_value", "atomicity", "consistency")},
+                         "material_defects": [], "recommendations": []} for item in rows
+                    ]
+                if state["eval_break"]:
+                    half = {"alignment": "assessments", "quality": "quality"}[state["eval_break"]]
+                    result[half] = [{"index": item["index"]} for item in rows]
                 if state["eval_bad"]:
                     state["eval_bad"] -= 1
                     result = {"assessments": [{"index": 0, "components": "wrong"}]}

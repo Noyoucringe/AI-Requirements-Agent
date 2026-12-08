@@ -1,6 +1,6 @@
 # Requirements Studio database schema
 
-Schema version 5. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
+Schema version 6. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
 
 The database is a single native MongoDB instance on loopback. No replica set or multi-document transactions are used, so every state change that must be atomic is a single-document update.
 
@@ -144,6 +144,7 @@ ownership; those stay administrator-only until an operator assigns one).
 | version\* | int ≥ 1 | Content version; increments when a rewrite is confirmed |
 | sequence\* | int ≥ 1 | Review event counter; the optimistic concurrency guard |
 | evaluation\* | object | See below |
+| quality_evaluation | object | Quality assessment of the same content version. Requires `content_version`, `evaluation_status`, `rubric_version`. See [Schema v6](#schema-v6--independent-requirement-quality) |
 | history | array ≤ 50 | Most recent review events, for atomic recovery |
 | created_at\*, updated_at\*, approved_at, approved_by | | |
 
@@ -154,7 +155,7 @@ The embedded `evaluation` is server-managed and tied to one content version: `co
 Approved is a filter (`status = approved`) on this collection; there are no separate approved or rejected collections. Approved records are frozen: decisions other than approve, rewrites and reevaluations are refused.
 
 ### requirement_revisions
-`requirement_id`\*, `sequence`\*, `version`\*, `action`\* (`extracted` `revised` `approved` `rejected` `pending` `reevaluated`), `status` (review status after the event), `actor` (account or null), `at`\*, `content` (snapshot), `evaluation` (snapshot), `previous_evaluation` (for rewrites and reevaluations). Immutable: written with `$setOnInsert` only.
+`requirement_id`\*, `sequence`\*, `version`\*, `action`\* (`extracted` `revised` `approved` `rejected` `pending` `reevaluated`), `status` (review status after the event), `actor` (account or null), `at`\*, `content` (snapshot), `evaluation` and `quality_evaluation` (snapshots), `previous_evaluation` and `previous_quality_evaluation` (for rewrites and reevaluations). Immutable: written with `$setOnInsert` only.
 
 ### llm_requests
 One record per provider request: `provider`\*, `model`, `stage`, `outcome`, `attempts`, token fields and `tokens_missing`, `seconds`, `session_id`, and for rewrite and reevaluation requests `requirement_id` and `kind`.
@@ -187,7 +188,7 @@ Each review change is one `find_one_and_update` that checks version, sequence an
 
 `requirement_revisions` is the authoritative full history; the history API reads it. If the mirror write is lost (for example, the process stops between the two writes), the event is still in the embedded history. It is repaired when history is read and by the startup reconciliation. An event could only be lost if 50 more changes to the same requirement succeeded while every one of their mirror writes failed.
 
-The embedded window is bounded at 50 events. With content and evaluation snapshots of a few kilobytes each, a requirement document stays well below 1 MB.
+The embedded window is bounded at 50 events. Snapshot size follows the evaluator's output, which `LLM_TOKEN_BUDGET` limits: at the default 8192 a requirement document stays within a few megabytes. A far higher budget with verbose findings and many re-checks could approach MongoDB's 16 MB document limit.
 
 ## Indexes
 
@@ -241,3 +242,7 @@ Project, feature and release counts come from one aggregation each over `require
 - `organization_id` exists on accounts, projects, analyses and requirements, but the server always uses the single active organization. Multi-tenancy would need organization-scoped authorization on every query, not only this field.
 - Accounts have no roles. `actor` and `approved_by` record who acted, not what they were allowed to do.
 - No collections exist for the preview modules.
+
+## Schema v6 — independent requirement quality
+
+Each current requirement carries a server-managed quality_evaluation alongside its alignment evaluation. The quality block records the rubric/template/content versions, state, component points and reasons, original total, caps, final score, classification, missing information, gaps, recommendations and evaluator metadata. Missing assessments have null scores. Startup adds only absent quality blocks: `required` for standardized content, `unavailable` for standardized records already approved (they are frozen), and `legacy` for records without a template. Approval closes a `required` assessment still waiting for that content, as `unavailable` with the reason "Approved before this content was assessed." Either assessment may carry `last_failure`, set when a later re-check failed and the earlier result for the same version was kept. It does not allocate IDs or contact a provider. Revision events retain both assessments where available; old snapshots remain as originally recorded. See [Quality assessment](QUALITY_ASSESSMENT.md).

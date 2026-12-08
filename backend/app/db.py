@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from pymongo import AsyncMongoClient, ReturnDocument
 
-from . import schema
+from . import quality, schema
 from .evaluation import pending
 from .models import Problem
 
@@ -24,6 +24,46 @@ def now():
 
 def uid(prefix):
     return prefix + "-" + uuid4().hex
+
+
+def settle(held, attempt):
+    """The assessment to store after a re-check.
+
+    A re-check that fails keeps the result already held for this version of the content and
+    notes the failure beside it. Nothing crosses versions: an edit replaces both assessments,
+    and a result recorded for another version is never kept.
+    """
+    if (
+        attempt.get("evaluation_status") != "evaluated"
+        and held
+        and held.get("evaluation_status") == "evaluated"
+        and held.get("content_version") == attempt.get("content_version")
+    ):
+        return dict(held, last_failure=attempt.get("error") or attempt.get("explanation"))
+    return attempt
+
+
+APPROVED_UNASSESSED = "Approved before this content was assessed."
+
+
+def closed_on_approval(old):
+    """Assessments still waiting for this content become unavailable once approval freezes it.
+
+    Nothing can run them afterwards, so leaving them "required" would ask for a re-check that
+    the frozen record refuses.
+    """
+    closed = {}
+    evaluation = old.get("evaluation") or {}
+    if evaluation.get("evaluation_status") == "required":
+        closed["evaluation"] = dict(
+            evaluation, evaluation_status="unavailable", alignment_reason="", error=APPROVED_UNASSESSED
+        )
+    block = old.get("quality_evaluation") or {}
+    if block.get("evaluation_status") == "required":
+        closed["quality_evaluation"] = dict(
+            block, evaluation_status="unavailable", explanation=APPROVED_UNASSESSED
+        )
+    return closed
 
 
 class Store:
@@ -57,7 +97,7 @@ class Store:
             "vad_filter": doc.get("vad_filter", cfg.whisper_vad_filter),
         }
 
-    async def add(self, session, content, sources, number, title, evaluation=None):
+    async def add(self, session, content, sources, number, title, evaluation=None, quality_evaluation=None):
         count = await self.db.counters.find_one_and_update(
             {"_id": "requirements"}, {"$inc": {"value": 1}}, upsert=True, return_document=ReturnDocument.AFTER
         )
@@ -80,6 +120,9 @@ class Store:
             approved_at=None,
             approved_by=None,
             clarification_required=bool(content["clarification_notes"]),
+            quality_evaluation=quality_evaluation or quality.blank(
+                content, "unavailable", (evaluation or {}).get("error") or "Quality has not been evaluated."
+            ),
             evaluation=evaluation or pending(1, "This requirement has not been evaluated."),
         )
         event = dict(
@@ -91,6 +134,7 @@ class Store:
             at=t,
             content=content,
             evaluation=record["evaluation"],
+            quality_evaluation=record["quality_evaluation"],
         )
         await self.db.requirements.insert_one(dict(record, history=[event]))
         await self.mirror(record["requirement_id"], event)
@@ -136,6 +180,9 @@ class Store:
                 **content, version=version, clarification_required=bool(content["clarification_notes"])
             )
             updates["evaluation"] = pending(version)
+            updates["quality_evaluation"] = quality.blank(dict(content, version=version))
+        if approved:
+            updates.update(closed_on_approval(old))
         event = dict(
             sequence=old["sequence"] + 1,
             version=version,
@@ -148,10 +195,12 @@ class Store:
             event["content"] = content
             event["evaluation"] = updates["evaluation"]
             event["previous_evaluation"] = old.get("evaluation")
+            event["previous_quality_evaluation"] = old.get("quality_evaluation")
         else:
             # Review decisions snapshot the content and evaluation they were made on.
             event["content"] = {k: old[k] for k in CONTENT if k in old}
-            event["evaluation"] = old.get("evaluation")
+            event["evaluation"] = updates.get("evaluation", old.get("evaluation"))
+        event["quality_evaluation"] = updates.get("quality_evaluation", old.get("quality_evaluation"))
         query = dict(
             requirement_id=rid, version=guard.version, status=guard.expected_status, sequence=guard.sequence
         )
@@ -169,12 +218,17 @@ class Store:
         await self.mirror(rid, event)
         return result
 
-    async def apply_evaluation(self, rid, guard, evaluation, actor=None, record=True):
+    async def apply_evaluation(self, rid, guard, evaluation, actor=None, record=True, quality_evaluation=None):
         """Persist an evaluation only if the record still matches the guard it was computed for.
 
         A reevaluation is a review event: it advances the sequence and is recorded in the
         revision history with the evaluation it replaced.
         """
+        if any(
+            result.get("content_version") != guard.version
+            for result in (evaluation, quality_evaluation) if result is not None
+        ):
+            raise Problem("Assessment content version does not match the review version.", 409)
         query = {
             "requirement_id": rid,
             "version": guard.version,
@@ -182,10 +236,16 @@ class Store:
             "status": guard.expected_status,
         }
         t = now()
+        # Read under the same guard the write uses, so what is kept is what is replaced.
+        old = await self.db.requirements.find_one(query, {"evaluation": 1, "quality_evaluation": 1}) or {}
+        evaluation = settle(old.get("evaluation"), evaluation)
+        if quality_evaluation is not None:
+            quality_evaluation = settle(old.get("quality_evaluation"), quality_evaluation)
         update = {"$set": {"evaluation": evaluation, "updated_at": t}}
+        if quality_evaluation is not None:
+            update["$set"]["quality_evaluation"] = quality_evaluation
         event = None
         if record:
-            old = await self.db.requirements.find_one(query, {"evaluation": 1})
             event = dict(
                 sequence=guard.sequence + 1,
                 version=guard.version,
@@ -194,7 +254,9 @@ class Store:
                 actor=actor,
                 at=t,
                 evaluation=evaluation,
-                previous_evaluation=(old or {}).get("evaluation"),
+                previous_evaluation=old.get("evaluation"),
+                quality_evaluation=quality_evaluation or old.get("quality_evaluation"),
+                previous_quality_evaluation=old.get("quality_evaluation"),
             )
             update["$inc"] = {"sequence": 1}
             update["$push"] = {"history": dict(HISTORY, **{"$each": [event]})}

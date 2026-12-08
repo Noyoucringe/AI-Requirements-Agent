@@ -937,8 +937,40 @@ function Flags({
   );
 }
 
-function ScoreBox({ item }: { item: RecordItem }) {
-  const ev = item.evaluation;
+const RECHECK_FAILED =
+  "The latest re-check did not complete, so the earlier result for this content is shown.";
+
+export function QualityBox({ item }: { item: RecordItem }) {
+  const q = item.quality_evaluation;
+  const current = q?.content_version === item.version;
+  const status = !q ? "Unavailable" : !current ? "Stale" : q.evaluation_status;
+  return (
+    <section className="score-box" aria-label="Requirement quality">
+      <h3>Requirement quality</h3>
+      <p>{status === "evaluated" ? <strong>{q?.quality_score} / 100 · {q?.classification}</strong> : status}</p>
+      {q && current && <>
+        <p className="meta">{q.explanation}</p>
+        {q.last_failure && <p className="meta" role="status">{RECHECK_FAILED} {q.last_failure}</p>}
+        {status === "evaluated" && <details><summary>Rubric and findings</summary>
+          <p className="meta">Rubric {q.rubric_version} · Template {q.template_version} · Content v{q.content_version}</p>
+          <dl>{Object.entries(q.components).map(([name, c]) => <div key={name}>
+            <dt>{name.replaceAll("_", " ")} · {c.points}/{c.maximum}</dt><dd>{c.reason}</dd>
+          </div>)}</dl>
+          {Object.entries({
+            "Score caps": q.score_caps.map(c => c.limit + " · " + c.reason),
+            "Missing information": q.missing_information, "Ambiguities": q.ambiguities,
+            "Testability gaps": q.testability_findings, "Recommendations": q.recommendations,
+          }).map(([label, lines]) => lines.length > 0 && <div key={label}><b>{label}</b>
+            <ul>{lines.map((line,i) => <li key={i}>{line}</li>)}</ul></div>)}
+          <p className="meta">{[q.evaluator_provider, q.evaluator_model, q.evaluated_at && date(q.evaluated_at)].filter(Boolean).join(" · ")}</p>
+        </details>}
+      </>}
+    </section>
+  );
+}
+
+export function ScoreBox({ item }: { item: RecordItem }) {
+  const ev = item.evaluation?.content_version === item.version ? item.evaluation : null;
   const score = alignmentOf(item);
   const tone = scoreTone(score);
   return (
@@ -982,6 +1014,16 @@ function ScoreBox({ item }: { item: RecordItem }) {
               "No evaluation has been recorded for this content version.")
           : ev?.alignment_reason}
       </p>
+      {ev?.last_failure && (
+        <p className="score-sum" role="status">
+          {RECHECK_FAILED} {ev.last_failure}
+        </p>
+      )}
+      {score !== null && item.template && ev && ev.evaluation_version < 2 && (
+        <p className="score-sum">
+          Scored from the summary fields only, before the whole template was checked.
+        </p>
+      )}
       {score !== null && ev?.score_caps?.length ? (
         <p className="score-sum">Score limits applied: {ev.score_caps.join("; ")}</p>
       ) : null}
@@ -1402,7 +1444,7 @@ export function RequirementDetail({
       await api(at("/decision"), json({ ...guard, status }));
       onChanged?.();
     });
-  const ev = item.evaluation;
+  const ev = item.evaluation?.content_version === item.version ? item.evaluation : null;
   return (
     <article className="panel detail" aria-label={"Requirement " + visibleNumber(item)}>
       <div className="dt-head">
@@ -1571,7 +1613,12 @@ export function RequirementDetail({
           )}
         </div>
         <aside className="dt-side">
+          <QualityBox item={item} />
           <ScoreBox item={item} />
+          {ev?.content_version === item.version && !!ev.claim_findings?.length && <details>
+            <summary>Template claim findings</summary>
+            <ul>{ev.claim_findings.map((c,i) => <li key={i}>{c.field} · {c.status}: {c.finding}</li>)}</ul>
+          </details>}
           <Flags
             kind="q"
             title="Clarification questions"

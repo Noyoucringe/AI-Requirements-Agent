@@ -5,12 +5,79 @@ calibrated probability of correctness and never changes a requirement's review s
 """
 
 from datetime import UTC, datetime
+from typing import Annotated, Literal
 
+from pydantic import BeforeValidator, Field, OnErrorOmit, model_validator
+
+from . import quality
 from .ai import OVERSIZED, batches, headroom, serialized
-from .models import Assessments, Problem
+from .models import Assessment, Assessments, Body, Problem, Strict
 from .providers import model_name, provider_name
+from .quality import Semantic
+from .requirement_template import cited, spelled
 
-EVALUATION_VERSION = 1
+EVALUATION_VERSION = 2
+CLAIM_LIMIT = 50
+#: Limit on each free-text list of an assessment (see models.Assessment).
+LIST_LIMIT = 20
+#: Claim findings that limit a score, most serious first.
+LIMITING = ("contradiction", "unsupported", "uncertain")
+
+
+class Claim(Strict):
+    field: Body
+    finding: Body
+    status: Annotated[
+        Literal["supported", "inferred", "suggested", "unsupported", "contradiction", "uncertain"],
+        spelled("supported", "inferred", "suggested", *LIMITING),
+    ]
+
+
+def worst_first(claims):
+    """An over-long list is cut, never at the expense of a finding that limits the score."""
+    if not isinstance(claims, list) or len(claims) <= CLAIM_LIMIT:
+        return claims
+
+    def rank(claim):
+        status = str(claim.get("status", "")).strip().casefold() if isinstance(claim, dict) else ""
+        return LIMITING.index(status) if status in LIMITING else len(LIMITING)
+
+    return sorted(claims, key=rank)[:CLAIM_LIMIT]
+
+
+class TemplateAlignment(Assessment):
+    claims: Annotated[list[Claim], BeforeValidator(worst_first)] = Field(
+        min_length=1, max_length=CLAIM_LIMIT
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def tidy(cls, data):
+        """Blank list lines are dropped and over-long free-text lists are cut to their limit.
+
+        Each of these lists is needed only as a non-empty signal or for display, so no score
+        changes. The claims, which do set scores, are never cut here.
+        """
+        if not isinstance(data, dict):
+            return data
+        tidied = dict(data)
+        for name in ("assumptions", "unsupported_claims", "clarification_questions"):
+            value = tidied.get(name)
+            if isinstance(value, list):
+                tidied[name] = [v for v in value if not isinstance(v, str) or v.strip()][:LIST_LIMIT]
+        return tidied
+
+
+class Combined(Strict):
+    assessments: list[OnErrorOmit[TemplateAlignment]] = Field(default_factory=list, max_length=100)
+    quality: list[OnErrorOmit[Semantic]] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def some_valid_results(self):
+        if not self.assessments and not self.quality:
+            raise ValueError("No valid assessment results.")
+        return self
+
 
 # Component ceilings. The server sums validated components; the model never reports a total.
 RUBRIC = {
@@ -77,13 +144,9 @@ def caps(content, refs, assessment):
     applied = []
     notes = " ".join(content.get("clarification_notes", [])).casefold()
     if not refs:
-        applied.append(
-            (NO_EVIDENCE_CAP, "No verified source evidence, so grounding cannot be confirmed.")
-        )
+        applied.append((NO_EVIDENCE_CAP, "No verified source evidence, so grounding cannot be confirmed."))
     if assessment.unsupported_claims or UNVERIFIED_NOTE in notes:
-        applied.append(
-            (UNSUPPORTED_CAP, "Material unsupported claims or unverified quotations remain.")
-        )
+        applied.append((UNSUPPORTED_CAP, "Material unsupported claims or unverified quotations remain."))
     if any(term in notes for term in CONFLICT_TERMS):
         applied.append((UNSUPPORTED_CAP, "Conflicting source statements remain unresolved."))
     if assessment.assumptions or assessment.clarification_questions:
@@ -98,7 +161,18 @@ def score(content, refs, assessment, target):
     ignore = suggested(content)
     claims = [c for c in assessment.unsupported_claims if c.casefold().strip() not in ignore]
     assessment = assessment.model_copy(update={"unsupported_claims": claims})
+    findings = getattr(assessment, "claims", [])
+    claims.extend(
+        c.finding
+        for c in findings
+        if c.status in {"unsupported", "contradiction"} and c.finding not in claims
+    )
+    assessment = assessment.model_copy(update={"unsupported_claims": claims})
     applied = caps(content, refs, assessment)
+    if any(c.status == "contradiction" for c in findings):
+        applied.append((39, "A template assertion contradicts its source."))
+    if any(c.status == "uncertain" for c in findings):
+        applied.append((ASSUMPTION_CAP, "Insufficient evidence for one or more template claims."))
     final = min([total, *[limit for limit, _ in applied]])
     return {
         "evaluation_status": "evaluated",
@@ -107,6 +181,7 @@ def score(content, refs, assessment, target):
         "alignment_reason": assessment.alignment_reason,
         "components": components,
         "assumptions": list(assessment.assumptions),
+        "claim_findings": [c.model_dump() for c in findings],
         "unsupported_claims": claims,
         "clarification_questions": list(assessment.clarification_questions),
         "score_caps": [reason for limit, reason in applied if limit < total],
@@ -137,11 +212,19 @@ def context_for(refs, segments, limit=4000):
 
 
 def request_for(index, content, refs, segments):
+    template = content.get("template")
+    linked = cited(template) if template else set()
     return {
+        "cited_context": [
+            {"segment_id": key, "segment_text": segments[key]["text"][:4000]}
+            for key in sorted(linked - {r.get("segment_id") for r in refs})
+            if key in segments
+        ],
         "index": index,
         "requirement": {
             "title": content["title"],
             "category": content["category"],
+            "template": template,
             "description": content["description"],
             "acceptance_criteria": content["acceptance_criteria"],
             "clarification_notes": content["clarification_notes"],
@@ -156,7 +239,17 @@ def weight(item):
 
 
 async def assess(
-    provider, target, rows, segments, budget, stage=None, usage=None, results=None, depth=0, group=None
+    provider,
+    target,
+    rows,
+    segments,
+    budget,
+    stage=None,
+    usage=None,
+    results=None,
+    depth=0,
+    group=None,
+    quality_results=None,
 ):
     """Evaluate consolidated requirements in bounded batches.
 
@@ -171,7 +264,8 @@ async def assess(
         if group is not None
         else [(i, request_for(i, content, refs, segments)) for i, (content, refs) in enumerate(rows)]
     )
-    room = headroom("evaluate", Assessments, budget)
+    schema = Combined if any(c.get("template") is not None for c, _ in rows) else Assessments
+    room = headroom("evaluate", schema, budget)
     groups = [requests] if group is not None else list(batches(requests, room, weight))
     for number, batch in enumerate(groups, 1):
         if stage and depth == 0:
@@ -182,10 +276,23 @@ async def assess(
                 target,
                 "evaluate",
                 [request for _, request in batch],
-                Assessments,
+                schema,
                 usage=usage,
                 stage="evaluation",
             )
+            if quality_results is not None:
+                judgments = getattr(answer, "quality", [])
+                # A judgment counts only when its index names one requirement of this batch, and
+                # only once. Any other index means the evaluator renumbered its answers, so none
+                # of them can be attributed to a requirement.
+                numbered = [q.index for q in judgments]
+                trusted = len(set(numbered)) == len(numbered) and set(numbered) <= index
+                for i, _ in batch:
+                    matches = [q for q in judgments if q.index == i]
+                    content, refs = rows[i]
+                    quality_results[i] = quality.assess_quality(
+                        content, refs, segments, matches[0] if trusted and len(matches) == 1 else None, target
+                    )
             seen = {}
             for assessment in answer.assessments:
                 if assessment.index not in index or assessment.index in seen:
@@ -204,7 +311,17 @@ async def assess(
                     middle = len(batch) // 2
                     for part in (batch[:middle], batch[middle:]):
                         await assess(
-                            provider, target, rows, segments, budget, None, usage, results, depth + 1, part
+                            provider,
+                            target,
+                            rows,
+                            segments,
+                            budget,
+                            None,
+                            usage,
+                            results,
+                            depth + 1,
+                            part,
+                            quality_results,
                         )
                     continue
                 for i, _ in batch:
@@ -216,6 +333,11 @@ async def assess(
                 continue
             for i, _ in batch:
                 results[i] = unavailable(rows[i][0].get("version", 1), "failed", exc.message)
+            if exc.category == "quota_exhausted":
+                for i, _ in requests:
+                    if results[i] is None:
+                        results[i] = unavailable(rows[i][0].get("version", 1), "unavailable", exc.message)
+                break
     if depth == 0 and group is None:
         for i, result in enumerate(results):
             if result is None:

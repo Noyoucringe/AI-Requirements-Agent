@@ -300,9 +300,22 @@ def test_revision_history_keeps_the_template_of_every_version(cfg):
         ).raise_for_status()
         history = c.get(base + "/history").json()
         versions = {e["version"]: e for e in history if e.get("content")}
+        assert versions[1]["quality_evaluation"]["quality_score"] is not None
+        assert versions[2]["previous_quality_evaluation"] == versions[1]["quality_evaluation"]
+        assert versions[2]["quality_evaluation"]["evaluation_status"] == "required"
+        assert versions[2]["quality_evaluation"]["content_version"] == 2
         assert versions[1]["content"]["template"]["template_version"] == TEMPLATE_VERSION
         assert versions[1]["content"]["template"]["business"]["objective"]["value"] != "Cut branch visits."
         assert versions[2]["content"]["template"]["business"]["objective"]["value"] == "Cut branch visits."
+        reevaluated = c.post(
+            base + "/reevaluation", json={"version": 2, "sequence": 2, "expected_status": "pending"}
+        )
+        reevaluated.raise_for_status()
+        current = reevaluated.json()
+        assert current["template"] == versions[2]["content"]["template"]
+        for key in ("evaluation", "quality_evaluation"):
+            assert current[key]["content_version"] == 2
+            assert current[key]["evaluation_status"] == "evaluated"
 
 
 def test_an_approved_requirement_keeps_its_template_frozen(cfg):

@@ -1,0 +1,137 @@
+[
+  {
+    "id": "excellent",
+    "input": {
+      "source": "When a parcel is scanned at a depot, record its arrival timestamp and display it to the clerk to confirm receipt.",
+      "actor": "depot clerk",
+      "goal": "record the arrival of a scanned parcel",
+      "value": "confirm receipt at the depot",
+      "behaviour": "Record and display the parcel arrival timestamp when scanned.",
+      "given": "a parcel has arrived at a depot",
+      "when": "the clerk scans its code",
+      "then": "the parcel record shows the scan timestamp"
+    },
+    "reviewer_levels": {},
+    "material_defects": [],
+    "quality_range": [
+      90,
+      100
+    ],
+    "rationale": "One observable receipt with a clear purpose."
+  },
+  {
+    "id": "good",
+    "input": {
+      "source": "When a parcel is scanned at a depot, record its arrival timestamp and display it to the clerk to confirm receipt.",
+      "actor": "depot clerk",
+      "goal": "record the arrival of a scanned parcel",
+      "value": "Improve depot operations.",
+      "behaviour": "Record and display the parcel arrival timestamp when scanned.",
+      "given": "a parcel has arrived at a depot",
+      "when": "the clerk scans its code",
+      "then": "the parcel record shows the scan timestamp"
+    },
+    "reviewer_levels": {
+      "business_value": "partial",
+      "clarity": "partial"
+    },
+    "material_defects": [],
+    "quality_range": [
+      80,
+      89
+    ],
+    "rationale": "Value and terminology need definition but the receipt can be tested."
+  },
+  {
+    "id": "incomplete",
+    "input": {
+      "source": "When a parcel is scanned at a depot, record its arrival timestamp and display it to the clerk to confirm receipt.",
+      "actor": "",
+      "goal": "",
+      "value": "confirm receipt at the depot",
+      "behaviour": "",
+      "given": "a parcel has arrived at a depot",
+      "when": "the clerk scans its code",
+      "then": "the parcel record shows the scan timestamp"
+    },
+    "reviewer_levels": {},
+    "material_defects": [],
+    "quality_range": [
+      0,
+      39
+    ],
+    "rationale": "Core obligation is missing."
+  },
+  {
+    "id": "ambiguous",
+    "input": {
+      "source": "When a parcel is scanned at a depot, record its arrival timestamp and display it to the clerk to confirm receipt.",
+      "actor": "depot clerk",
+      "goal": "record the arrival of a scanned parcel",
+      "value": "confirm receipt at the depot",
+      "behaviour": "Record arrival promptly, before or after receipt confirmation.",
+      "given": "a parcel has arrived at a depot",
+      "when": "the clerk scans its code",
+      "then": "the parcel record shows the scan timestamp"
+    },
+    "reviewer_levels": {
+      "clarity": "absent"
+    },
+    "material_defects": [
+      "unresolvable_ambiguity"
+    ],
+    "quality_range": [
+      40,
+      59
+    ],
+    "rationale": "Timing has incompatible readings."
+  },
+  {
+    "id": "untestable",
+    "input": {
+      "source": "When a parcel is scanned at a depot, record its arrival timestamp and display it to the clerk to confirm receipt.",
+      "actor": "depot clerk",
+      "goal": "record the arrival of a scanned parcel",
+      "value": "confirm receipt at the depot",
+      "behaviour": "Make receiving pleasant.",
+      "given": "a parcel has arrived at a depot",
+      "when": "the clerk scans its code",
+      "then": ""
+    },
+    "reviewer_levels": {
+      "testability": "absent"
+    },
+    "material_defects": [
+      "untestable"
+    ],
+    "quality_range": [
+      40,
+      59
+    ],
+    "rationale": "No observable success condition."
+  },
+  {
+    "id": "non-atomic",
+    "input": {
+      "source": "When a parcel is scanned at a depot, record its arrival timestamp and display it to the clerk to confirm receipt.",
+      "actor": "depot clerk",
+      "goal": "record the arrival of a scanned parcel",
+      "value": "confirm receipt at the depot",
+      "behaviour": "Record arrival and issue the clerk a payroll statement.",
+      "given": "a parcel has arrived at a depot",
+      "when": "the clerk scans its code",
+      "then": "the parcel record shows the scan timestamp"
+    },
+    "reviewer_levels": {
+      "atomicity": "absent"
+    },
+    "material_defects": [
+      "unrelated_behaviours"
+    ],
+    "quality_range": [
+      60,
+      79
+    ],
+    "rationale": "Payroll and receipt can change independently."
+  }
+]
