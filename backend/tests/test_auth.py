@@ -89,9 +89,7 @@ def test_sign_in_session_csrf_and_logout(secured):
         create = {"name": "Secured project"}
         assert c.post("/api/catalog/projects", json=create).status_code == 403
         assert (
-            c.post(
-                "/api/catalog/projects", json=create, headers={"X-CSRF-Token": "forged"}
-            ).status_code
+            c.post("/api/catalog/projects", json=create, headers={"X-CSRF-Token": "forged"}).status_code
             == 403
         )
         made = c.post("/api/catalog/projects", json=create, headers={"X-CSRF-Token": csrf})
@@ -162,3 +160,18 @@ def test_disabled_authentication_reports_itself(cfg, provider_server):
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
         state = c.get("/api/auth/session").json()
         assert state["enforced"] is False and state["authenticated"] is True
+
+
+def test_malformed_cookie_and_csrf_are_controlled(secured):
+    with TestClient(make_app(secured), base_url="http://localhost") as c:
+        assert c.get("/api/settings", headers={b"cookie": b"qcoe_session=\xff"}).status_code == 401
+        sign_in(c)
+        assert c.post("/api/auth/logout", headers={b"x-csrf-token": b"\xff"}).status_code == 403
+        assert c.get("/api/settings").status_code == 200
+
+
+def test_account_rejects_password_above_login_limit(monkeypatch):
+    from backend import account
+
+    monkeypatch.setattr(account.getpass, "getpass", lambda _: "x" * 513)
+    assert account.main(["--email", "synthetic@example.test"]) == 2

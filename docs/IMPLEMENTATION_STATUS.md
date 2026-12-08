@@ -256,3 +256,32 @@ Tests written before project scoping address a single project; a test-only fixtu
 
 - The development workspace has not been reset. The commands are in DATABASE_OPERATIONS.md under "Full development reset" and must be run by the operator with the backend stopped.
 - There is no project deletion feature.
+
+## Phase 6 verification and handover, 7–8 December 2026
+
+See [the detailed handover](PHASE6_HANDOVER.md) for runtime, live inference, dependency advisories, security limitations, demo and troubleshooting.
+
+- Isolated baseline plus Phase 6 changes: 99 backend tests passed, one opt-in live test deselected; 32 frontend tests passed. TypeScript, ESLint, Ruff, pip check and production build passed. Real cached Whisper audio/voice/video, silent-video rejection, Office parsing and authenticated Edge six-input workflow passed.
+- Live Groq connection succeeded; five synthetic library requirements persisted. Four evaluations succeeded; the fifth hit `quota_exhausted`. Reported session tokens: 6,997 (partial); total duration: 10.172 seconds. Review/freeze and restart persistence passed. No further live calls or benchmark runs after quota failure.
+- Named local servers were unavailable; discovery failure handling passed, local inference was not live-verified. Python vulnerability auditing was unavailable because pip-audit was not installed.
+- Vitest 4.1.12 removes vulnerable Tinypool and patches mocker advisories; npm audit reports zero known vulnerabilities. Ordinary npm ci dry-run succeeded. No application dependencies or models were upgraded.
+- Fixed malformed cookie/CSRF handling, password provisioning limits, partial/legacy token coverage, stale-version scores, theme-logo recovery and conservative cached Whisper initialization. Visual checks found and fixed mobile table-label overflow and a stretched login logo.
+- Screenshots remain local and ignored. Both workspace themes were exercised at desktop and mobile sizes. Login intentionally keeps its fixed light sign-in panel. No external Word document was supplied or regenerated.
+- On 8 December the shared database was found empty; the previously retained live analysis is absent. A full interactive demonstration needs a new authorized synthetic run or operator-approved restoration; private live-result evidence remains available. Formal distribution still requires security review and Python dependency auditing; no public deployment was performed.
+
+
+### Final integrated verification, 8 December 2026
+
+Phase 6 was rebased onto `1f591b6`, preserving the schema-v2 and project-isolation changes.
+
+| Check | Actual final result |
+| --- | --- |
+| Combined backend suite | 113 passed, 1 failed, 1 live test deselected in 300.30 s. The sole failure was the reset test's backup inside the repository, caused by the check script's TEMP override. The script now uses LocalApplicationData/RequirementsStudio/test-temp. The failed test passed on focused rerun in 15.59 s: all 114 non-live cases have passed across these runs. The entire suite was not repeated after this path-only correction. |
+| Frontend Vitest | 34 passed across six files |
+| TypeScript, ESLint, production Vite build | Passed |
+| Ruff and Python pip check | Passed |
+| npm dependency audit | Zero known vulnerabilities after the focused Vitest upgrade |
+| Final Edge workflow | Passed in the combined run against the production build with real cached six-input media, authenticated API and fixture inference; 54 local screenshots captured |
+| Visual inspection | Login logo aspect ratio corrected and browser-asserted; mobile table overflow corrected and asserted; desktop and mobile workspace views inspected in light/dark themes. Wide tables scroll within their containers. Login keeps its fixed light panel. |
+
+No real workspace reset, restoration, extra cloud call, model download or public deployment was performed by Phase 6. The external workspace is now empty; see the handover for demo prerequisites. The original checkout was left for concurrent work; final verification and publication use the attached Phase 6 worktree.

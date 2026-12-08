@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     evaluation_timeout_seconds: int = Field(900, ge=30, le=7200)
     persistence_reserve_seconds: int = Field(60, ge=5, le=600)
     chunk_characters: int = Field(10000, ge=2000, le=60000)
+    whisper_threads: int = Field(2, ge=1, le=8)
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"

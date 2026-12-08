@@ -28,8 +28,8 @@ def main(argv=None):
     if "@" not in email or len(email) > 254:
         parser.error("Enter a valid email address.")
     password = getpass.getpass("New password: ")
-    if len(password) < MIN_LENGTH:
-        print(f"Use at least {MIN_LENGTH} characters.", file=sys.stderr)
+    if not MIN_LENGTH <= len(password) <= 512:
+        print(f"Use {MIN_LENGTH} to 512 characters.", file=sys.stderr)
         return 2
     if getpass.getpass("Repeat password: ") != password:
         print("Passwords do not match.", file=sys.stderr)

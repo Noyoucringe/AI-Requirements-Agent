@@ -90,3 +90,44 @@ def test_no_audio(tmp_path, cfg):
     )
     with pytest.raises(Problem, match="No audio track"):
         read(path, "video", cfg)
+
+
+def test_whisper_initialization_reuses_model_and_bounds_threads(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from backend.app.processors import whisper
+
+    calls = []
+    model = object()
+
+    def build(*args, **kwargs):
+        calls.append(kwargs)
+        return model
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=build))
+    whisper.cache_clear()
+    try:
+        assert whisper("small", "cpu", "int8", 2) is model
+        assert whisper("small", "cpu", "int8", 2) is model
+        assert len(calls) == 1
+        assert calls[0]["cpu_threads"] == 2 and calls[0]["num_workers"] == 1
+        assert calls[0]["local_files_only"] is True
+    finally:
+        whisper.cache_clear()
+
+
+def test_whisper_memory_failure_is_sanitized(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from backend.app.processors import whisper
+
+    def build(*args, **kwargs):
+        raise MemoryError("private local path")
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=build))
+    whisper.cache_clear()
+    with pytest.raises(Problem, match="Insufficient memory") as failure:
+        whisper("small", "cpu", "int8", 2)
+    assert "private" not in str(failure.value)

@@ -9,10 +9,11 @@ import {
 } from "@testing-library/react";
 import { Review } from "./Review";
 import { emptyContext } from "./Projects";
+import { alignmentOf, type Evaluation, type RecordItem } from "./api";
 
 // Review is project-scoped; tests use one synthetic project.
 const project = { ...emptyContext, project_id: "p1" };
-import type { Evaluation, RecordItem } from "./api";
+
 
 afterEach(() => {
   cleanup();
@@ -288,4 +289,9 @@ it("filters by alignment band and sorts the weakest requirements first", async (
     target: { value: "Strongly supported" },
   });
   expect(titles()).toEqual(["Strong record"]);
+});
+
+it("hides scores belonging to an earlier content version", () => {
+  expect(alignmentOf(record())).toBe(72);
+  expect(alignmentOf(record({ version: 3 }))).toBeNull();
 });

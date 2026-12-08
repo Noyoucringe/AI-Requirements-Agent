@@ -540,3 +540,19 @@ def test_provider_reporting_only_some_fields_is_partial(cfg, provider_server):
     totals = usage.totals()
     assert totals["token_coverage"] == "partial" and not totals["tokens_complete"]
     assert totals["input_tokens"] == 11 and totals["total_tokens"] is None
+
+
+def test_legacy_and_partially_accumulated_usage_remain_partial():
+    usage = Usage("groq")
+    usage.record(
+        model="m",
+        stage="extraction",
+        outcome="succeeded",
+        duration_seconds=1,
+        input_tokens=12,
+        output_tokens=5,
+        total_tokens=17,
+    )
+    assert usage.totals()["token_coverage"] == "partial"
+    usage.records[0].update(attempts=2, tokens_reported=1, tokens_missing=["input_tokens"])
+    assert usage.totals()["token_fields"]["input_tokens"] == "partial"

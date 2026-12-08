@@ -13,10 +13,10 @@ export function Logo({
   height?: number;
   className?: string;
 }) {
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState<string | null>(null);
   const file =
     surface === "dark" ? "tf-logo-white-text-192h.png" : "tf-logo-black-text-192h.png";
-  if (missing)
+  if (missing === file)
     return (
       <span className={"wm-fallback " + (surface === "light" ? "light " : "") + className}>
         Thought Frameworks
@@ -28,7 +28,7 @@ export function Logo({
       alt="Thought Frameworks"
       style={{ height }}
       className={className}
-      onError={() => setMissing(true)}
+      onError={() => setMissing(file)}
     />
   );
 }

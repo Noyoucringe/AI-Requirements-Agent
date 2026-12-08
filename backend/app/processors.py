@@ -104,14 +104,26 @@ def spreadsheet(path):
 
 
 @lru_cache(maxsize=1)
-def whisper(name, device, compute):
+def whisper(name, device, compute, threads=2):
     from faster_whisper import WhisperModel
 
     try:
-        return WhisperModel(name, device=device, compute_type=compute, local_files_only=True)
+        return WhisperModel(
+            name,
+            device=device,
+            compute_type=compute,
+            local_files_only=True,
+            cpu_threads=threads,
+            num_workers=1,
+        )
+    except MemoryError:
+        raise Problem(
+            "Insufficient memory to initialize Whisper. Close unused applications and retry."
+        ) from None
     except Exception:
         raise Problem(
-            "Whisper model unavailable. Configure WHISPER_MODEL with a cached model or local directory."
+            "Whisper initialization failed. Check available memory and the configured device. "
+            "Configure WHISPER_MODEL with a cached model or local directory."
         ) from None
 
 
@@ -196,9 +208,9 @@ def speech(path, kind, cfg, prefs):
         )
         if wav.stat().st_size > 3600 * 32000 + 4096:
             raise Problem("Each recording must be at most one hour.")
-        segments, info = whisper(cfg.whisper_model, cfg.whisper_device, cfg.whisper_compute_type).transcribe(
-            str(wav), beam_size=prefs["beam_size"], vad_filter=prefs["vad_filter"]
-        )
+        segments, info = whisper(
+            cfg.whisper_model, cfg.whisper_device, cfg.whisper_compute_type, cfg.whisper_threads
+        ).transcribe(str(wav), beam_size=prefs["beam_size"], vad_filter=prefs["vad_filter"])
         for segment in segments:
             yield (
                 segment.text,

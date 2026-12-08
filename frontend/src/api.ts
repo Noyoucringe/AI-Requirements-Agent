@@ -251,6 +251,7 @@ export const bands = [
 /** A score is shown only when an evaluation actually succeeded for this content version. */
 export const alignmentOf = (r: RecordItem) =>
   r.evaluation?.evaluation_status === "evaluated" &&
+  r.evaluation.content_version === r.version &&
   typeof r.evaluation.alignment_score === "number"
     ? r.evaluation.alignment_score
     : null;
@@ -280,7 +281,7 @@ export const number = (n: number | null | undefined) =>
 export const tokenCoverage = (u?: UsageTotals) =>
   !u || !u.tokens_available
     ? "unavailable"
-    : (u.token_coverage ?? "complete");
+    : (u.token_coverage ?? "partial");
 export const shortDate = (s?: string | null) =>
   s
     ? new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })

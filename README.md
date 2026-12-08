@@ -32,7 +32,7 @@ Create the sign-in account once, before opening the workspace. The command asks 
 .\.venv\Scripts\python.exe -m backend.account --email you@company.com --name "Your Name"
 ```
 
-Run the same command again to change the password; it also ends that account's existing sessions. Open the [local workspace](http://127.0.0.1:5173) and sign in, or open the [API documentation](http://127.0.0.1:8000/docs). Use **Settings → Test Connection** to send one synthetic inference request without changing the active provider, and **Save Configuration** to apply a provider to new analyses. Stop a foreground service with Ctrl+C. Restart the backend after changing server configuration. If the backend port changes, restart Vite as well.
+Run the same command again to change the password; it also ends that account's existing sessions. Open the [local workspace](http://127.0.0.1:5173) and sign in, or open the [API documentation](http://127.0.0.1:8000/docs). Use **Settings → Test Connection** to send a small connectivity request and a synthetic structured-output request without changing the active provider, and **Save Configuration** to apply a provider to new analyses. Stop a foreground service with Ctrl+C. Restart the backend after changing server configuration. If the backend port changes, restart Vite as well.
 
 ## Generate and review
 
@@ -232,3 +232,8 @@ The REST API exposes GET and POST /api/catalog/projects, /api/catalog/features a
 Startup creates the projects, features and releases collections and their unique indexes. Historical sessions without context map to Legacy Requirements / Imported Analyses / Unassigned. Their requirements inherit the same references. Migration is idempotent and preserves IDs, counters, evidence, history and review status. Partial context and orphaned requirements remain available in MongoDB and are reported for repair. Session and requirement deletion leaves shared context records intact.
 
 Restart the backend after upgrading to enable the catalog APIs. Existing local server configuration continues to select the inference provider.
+
+
+## Phase 6 local QA handover
+
+See [Phase 6 handover](docs/PHASE6_HANDOVER.md) for actual live Groq results, quota limits, dependency remediation, security boundaries, startup, demonstration and troubleshooting. This is a localhost-only authenticated QA candidate, not a public deployment. Routine `scripts/check.ps1` runs sequential frontend/backend verification with real cached media and excludes opt-in live inference. `WHISPER_THREADS` defaults to 2 (range 1–8); the backend launcher supplies conservative OMP/OpenBLAS defaults without replacing explicit overrides. Legacy token totals are labelled partial; stale-version alignment scores are hidden.

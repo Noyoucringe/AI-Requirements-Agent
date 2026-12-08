@@ -2,6 +2,7 @@
 // Signs in with a synthetic account the test seeds, then exercises all six source kinds.
 import assert from "node:assert/strict";
 import path from "node:path";
+import { mkdir } from "node:fs/promises";
 import { chromium } from "@playwright/test";
 
 const [url, fixtureDir] = process.argv.slice(2);
@@ -28,12 +29,45 @@ try {
   const nav = page.getByRole("complementary", { name: "Main navigation" });
   const go = (name) => nav.getByRole("button", { name, exact: true }).click();
 
+  const shot = async (name) => {
+    if (!process.env.STUDIO_SCREENSHOT_DIR) return;
+    await mkdir(process.env.STUDIO_SCREENSHOT_DIR, { recursive: true });
+    const capture = async (theme) => page.screenshot({
+      path: path.join(process.env.STUDIO_SCREENSHOT_DIR, name + "-" + theme + "-" + page.viewportSize().width + ".png"),
+      fullPage: true,
+      animations: "disabled",
+    });
+    await page.waitForTimeout(250);
+    await capture("light");
+    const toggle = page.getByRole("button", { name: "Switch to dark theme" });
+    const hasToggle = await toggle.count();
+    if (hasToggle) await toggle.evaluate((button) => button.click());
+    else {
+      await page.evaluate(() => localStorage.setItem("studio-theme", "dark"));
+      await page.reload();
+      await page.getByRole("heading", { name: "Welcome back" }).waitFor();
+    }
+    await capture("dark");
+    if (hasToggle) await page.getByRole("button", { name: "Switch to light theme" }).evaluate((button) => button.click());
+    else {
+      await page.evaluate(() => localStorage.setItem("studio-theme", "light"));
+      await page.reload();
+      await page.getByRole("heading", { name: "Welcome back" }).waitFor();
+    }
+  };
+
   // Protected API routes reject requests without a session.
   assert.equal((await context.request.get(url + "/api/catalog/projects")).status(), 401);
 
   // Sign in. A wrong password is rejected first.
   await page.goto(url);
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
+  await shot("login");
+  const logo = page.locator(".auth-brand img.logo");
+  if (await logo.count()) assert.ok(await logo.evaluate((img) => {
+    const bounds = img.getBoundingClientRect();
+    return Math.abs(bounds.width / bounds.height - img.naturalWidth / img.naturalHeight) < 0.01;
+  }), "Login logo must preserve its aspect ratio");
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password", { exact: true }).fill("not-the-password");
   await page.getByRole("button", { name: "Sign In" }).click();
@@ -42,6 +76,7 @@ try {
   await page.getByRole("button", { name: "Sign In" }).click();
   await page.getByRole("heading", { name: "Control Center", level: 1 }).waitFor();
 
+  await shot("control-center");
   // Theme persists across reloads, and the session survives a reload.
   await page.getByRole("button", { name: "Switch to dark theme" }).click();
   await page.reload();
@@ -53,6 +88,7 @@ try {
   await page.getByRole("button", { name: "Test Connection" }).click();
   await page.getByText(/^Connected to /).waitFor();
 
+  await shot("settings");
   // Create the project context from AI-Assisted Setup.
   await go("Generate Requirements");
   await page.getByRole("heading", { name: "AI-Assisted Setup", level: 1 }).waitFor();
@@ -67,6 +103,7 @@ try {
     await drawer.getByRole("button", { name: "Save" }).click();
     await drawer.waitFor({ state: "detached" });
   }
+  await shot("setup");
   const files = page.locator("input[type=file]");
   for (const file of ["library.docx", "library.xlsx", "library.wav", "library.mp4"])
     await files.setInputFiles(path.join(fixtureDir, file));
@@ -80,6 +117,7 @@ try {
   await page.getByRole("button", { name: "Start talking" }).click();
   await page.getByText(/Recording · 0:02/).waitFor();
   await go("Projects");
+  await shot("projects-recording");
   await go("Generate Requirements");
   await page.getByText(/Recording · 0:06/).waitFor();
   await page.getByRole("button", { name: "Stop recording" }).click();
@@ -88,16 +126,19 @@ try {
 
   await page.locator(".actionbar").getByRole("button", { name: "Generate Requirements" }).click();
   await page.getByText("Processing analysis").waitFor();
+  await shot("processing");
   const reviewButton = page
     .locator(".run-panel")
     .getByRole("button", { name: "Review requirements", exact: true });
   await reviewButton.waitFor({ timeout: 180000 });
   if (process.env.STUDIO_DEBUG) console.log(await page.locator(".run-panel").innerText());
+  await shot("completed");
   await reviewButton.click();
 
   // Review: reject, rewrite with an AI proposal, then approve.
   const detail = page.locator(".detail").first();
   await detail.getByRole("heading", { name: "Renew borrowed books", exact: true }).waitFor();
+  await shot("review");
   await detail.getByRole("button", { name: "Reject", exact: true }).click();
   await detail.locator(".st", { hasText: "Rejected" }).waitFor();
   await detail.getByRole("button", { name: "Rewrite", exact: true }).click();
@@ -105,6 +146,7 @@ try {
   await drawer.getByLabel("AI rewrite instructions").fill("Clarify active loans.");
   await drawer.getByRole("button", { name: "Propose rewrite" }).click();
   await page.waitForFunction(() => document.querySelector("#rw-title")?.value === "Online loan renewal");
+  await shot("rewrite");
   await drawer.getByLabel("Title").fill("Library loan renewal");
   await drawer.getByRole("button", { name: "Save Revision" }).click();
   await detail.getByRole("heading", { name: "Library loan renewal" }).waitFor();
@@ -120,6 +162,7 @@ try {
   const rows = page.locator(".tbl tbody tr");
   await rows.first().waitFor();
   assert.equal(await rows.count(), 1);
+  await shot("approved");
   await rows.first().getByRole("button", { name: "Library loan renewal" }).click();
   const view = page.getByRole("dialog").first();
   assert.equal(await view.getByRole("button", { name: "Approve" }).count(), 0);
@@ -132,8 +175,10 @@ try {
   await go("Analysis History");
   await page.getByRole("table", { name: "Analysis history" }).getByText("Completed").waitFor();
 
+  await shot("history");
   // No horizontal overflow at the supported widths.
   for (const [width, height] of [
+    [1366, 768],
     [1440, 900],
     [1024, 768],
     [390, 844],
@@ -148,6 +193,21 @@ try {
       true,
       "horizontal overflow at " + width + "px",
     );
+    await shot("setup-responsive");
+  }
+
+  if (process.env.STUDIO_SCREENSHOT_DIR) {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      for (const name of ["Control Center", "Projects", "Review Requirements", "Approved Requirements", "Analysis History", "Settings"]) {
+        if (width < 860) await page.getByRole("button", { name: "Open navigation" }).click();
+        await go(name);
+        await page.waitForTimeout(200);
+        await shot(name.toLowerCase().replaceAll(" ", "-"));
+        const overflow = await page.evaluate(() => [...document.querySelectorAll("body *")].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 12).map(e => e.className));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflow at " + width + ": " + JSON.stringify(overflow));
+      }
+    }
   }
 
   // Sign out invalidates the session.

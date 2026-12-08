@@ -171,7 +171,7 @@ class Usage:
             have = sum(
                 1 for r in records if r.get(key) is not None and key not in r.get("tokens_missing", ())
             )
-            if not have:
+            if not any(r.get(key) is not None for r in records):
                 return "unavailable"
             return "complete" if have == len(records) and reported >= attempts else "partial"
 
@@ -180,7 +180,11 @@ class Usage:
             stages[row["stage"]] = stages.get(row["stage"], 0) + 1
             if row["outcome"] != "succeeded":
                 failures[row["outcome"]] = failures.get(row["outcome"], 0) + 1
-        coverage = "unavailable" if not counted else ("complete" if reported >= attempts else "partial")
+        coverage = (
+            "unavailable"
+            if not counted
+            else ("complete" if all(field(k) == "complete" for k in keys) else "partial")
+        )
         return {
             "provider": records[-1].get("provider") if records else self.provider,
             "model": records[-1]["model"] if records else None,

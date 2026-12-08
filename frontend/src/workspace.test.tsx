@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { api, setCsrf } from "./api";
+import { api, setCsrf, tokenCoverage, type UsageTotals } from "./api";
 import { ControlCenter } from "./ControlCenter";
 import { History } from "./History";
+import { Logo } from "./Brand";
 import { Login } from "./Login";
 import { Previews } from "./Modules";
 
@@ -184,4 +185,17 @@ it("marks administration modules as planned previews without data", () => {
   expect(screen.getByRole("heading", { name: "Users & Roles", level: 1 })).toBeTruthy();
   expect(screen.getAllByText(/Planned capability/).length).toBeGreaterThan(0);
   expect(screen.getByText(/shows no users, events, connections or metrics/)).toBeTruthy();
+});
+
+it("recovers the wordmark after changing to an available theme logo", () => {
+  const { rerender } = render(<Logo surface="dark" />);
+  fireEvent.error(screen.getByAltText("Thought Frameworks"));
+  expect(screen.queryByRole("img")).toBeNull();
+  rerender(<Logo surface="light" />);
+  expect(screen.getByAltText("Thought Frameworks").getAttribute("src")).toContain("black-text");
+});
+
+it("does not infer complete token accounting from legacy totals", () => {
+  expect(tokenCoverage({ tokens_available: true, total_tokens: 12 } as UsageTotals)).toBe("partial");
+  expect(tokenCoverage()).toBe("unavailable");
 });

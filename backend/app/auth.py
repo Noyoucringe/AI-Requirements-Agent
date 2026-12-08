@@ -114,7 +114,7 @@ def public_account(doc):
 
 async def current(db, token):
     """The live session for a cookie token, or None. Expired sessions are removed."""
-    if not token or len(token) > 200:
+    if not token or len(token) > 200 or not token.isascii():
         return None
     key = digest(token)
     session = await db.auth_sessions.find_one({"_id": key})
@@ -164,7 +164,7 @@ class RequireSession:
             return await deny(401, "Sign in to continue.")
         if scope["method"] not in SAFE:
             sent = dict(scope["headers"]).get(CSRF_HEADER, b"").decode("latin1")
-            if not sent or not hmac.compare_digest(sent, session["csrf"]):
+            if not sent or not sent.isascii() or not hmac.compare_digest(sent, session["csrf"]):
                 return await deny(403, "The request could not be verified. Reload and try again.")
         scope.setdefault("state", {})["account"] = session["email"]
         return await self.app(scope, receive, send)
