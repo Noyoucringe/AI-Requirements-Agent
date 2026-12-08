@@ -8,13 +8,65 @@ from threading import Thread
 from docx import Document
 from openpyxl import Workbook
 
-BASE = {
+from backend.app.requirement_template import harmonize
+
+#: A canonical template a provider could return, used by the synthetic inference fixture.
+TEMPLATE = {
+    "metadata": {
+        "product": {"value": "Library Management System", "state": "stated", "note": ""},
+        "module": {"value": "Lending", "state": "stated", "note": ""},
+        "requirement_type": {"value": "Functional", "state": "inferred", "note": ""},
+        "priority": "TBD",
+        "business_owner": {"value": "", "state": "tbd", "note": "Who owns lending policy?"},
+    },
+    "business": {
+        "objective": {"value": "Let members renew loans without visiting a branch.",
+                      "state": "stated", "note": ""},
+        "in_scope": ["Online renewal of an active loan"],
+        "personas": ["Library member"],
+    },
+    "story": {
+        "as_a": {"value": "library member", "state": "stated", "note": ""},
+        "i_want_to": {"value": "renew a borrowed book online", "state": "stated", "note": ""},
+        "so_that": {"value": "I keep it without visiting a branch", "state": "inferred", "note": ""},
+        "preconditions": ["The member has an active loan"],
+        "postconditions": ["The loan carries a new due date"],
+    },
+    "functional": [
+        {"ref": "FR-1", "behaviour": "The system renews an active loan on request.",
+         "priority": "TBD", "notes": "", "sources": []}
+    ],
+    "workflow": [
+        {"step": 1, "actor_action": "The member opens a loan and selects renew.",
+         "system_response": "The system renews the loan and shows the new due date.",
+         "next_step": ""}
+    ],
+    "criteria": [
+        {
+            "ref": "AC-1",
+            "title": "Renewal shows the new due date",
+            "given": "a member has an active loan",
+            "when": "the member renews the loan",
+            "then": "the system shows the new due date",
+            "sources": [],
+            "provenance": "suggested",
+            "clarification": "",
+        }
+    ],
+    "clarifications": {"questions": [], "assumption_status": "unvalidated"},
+}
+
+#: What an extractor returns for one requirement: the summary fields plus the template.
+CANDIDATE = {
     "title": "Renew borrowed books",
     "category": "Functional",
     "description": "Members can renew books online.",
-    "acceptance_criteria": [{"description": "Show the new due date.", "origin": "suggested"}],
-    "clarification_notes": [],
+    "template": TEMPLATE,
 }
+
+# The flat fields are derived from the template exactly as the server derives them, so the
+# fixture can never present a content document the pipeline would not produce itself.
+BASE = harmonize(dict(CANDIDATE, acceptance_criteria=[], clarification_notes=[]))
 
 
 def sample_files(directory):
@@ -49,6 +101,12 @@ FULL = {
 def endpoint():
     state = {
         "bad": 0,
+        # Replaces the extracted requirement, so a test can send a malformed template.
+        "candidate": None,
+        # Replaces the rewrite proposal, so a test can send an incomplete one.
+        "rewrite": None,
+        # The last extraction request, so a test can inspect what a provider is sent.
+        "extraction_request": None,
         "requests": 0,
         "code": 200,
         # Evaluation controls, so tests can shape assessments without live inference.
@@ -105,6 +163,7 @@ def endpoint():
             # A connectivity probe sends one message and no payload.
             data = json.loads(messages[1]["content"]) if len(messages) > 1 else []
             if prompt.startswith("Extract atomic"):
+                state["extraction_request"] = body
                 evidence = [
                     {"segment_id": s["segment_id"], "quote": s["text"]}
                     for s in data
@@ -113,7 +172,9 @@ def endpoint():
                 result = {
                     "session_title": "Library Management System",
                     "summary": "Members requested online library renewals.",
-                    "requirements": [dict(BASE, evidence=evidence)],
+                    "requirements": [
+                        dict(state["candidate"] or CANDIDATE, evidence=evidence)
+                    ],
                 }
             elif prompt.startswith("Propose a revision"):
                 result = dict(
@@ -121,6 +182,7 @@ def endpoint():
                     title="Online loan renewal",
                     description="Allow a library member to renew an active loan online.",
                 )
+                result = state["rewrite"] or result
             elif prompt.startswith("Identify duplicate"):
                 result = {"groups": [], "clarification_notes": {}}
             elif prompt.startswith("Evaluate how faithfully"):

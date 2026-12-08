@@ -199,13 +199,101 @@ export type Criterion = {
   description: string;
   origin: "explicit" | "suggested";
 };
+/** Where a template field's value came from. "tbd" and "not_applicable" carry an empty value. */
+export type FieldState = "stated" | "inferred" | "suggested" | "tbd" | "not_applicable";
+/** One template field together with its provenance. `note` holds a TBD question or N/A reason. */
+export type Entry = { value: string; state: FieldState; note: string };
+export type Priority = "Must Have" | "Should Have" | "Could Have" | "Won't Have" | "TBD";
+export type Provenance = "source_stated" | "inferred" | "suggested";
+export type TemplateMetadata = {
+  product: Entry;
+  module: Entry;
+  requirement_type: Entry;
+  priority: Priority;
+  priority_note: string;
+  business_owner: Entry;
+  business_analyst: Entry;
+  author: Entry;
+  source_reference: Entry;
+  dependencies: string[];
+};
+export type BusinessContext = {
+  background: Entry;
+  objective: Entry;
+  in_scope: string[];
+  out_of_scope: string[];
+  personas: string[];
+  assumptions: string[];
+  constraints: string[];
+};
+export type UserStory = {
+  as_a: Entry;
+  i_want_to: Entry;
+  so_that: Entry;
+  trigger: Entry;
+  preconditions: string[];
+  postconditions: string[];
+};
+export type FunctionalRequirement = {
+  ref: string;
+  behaviour: string;
+  priority: Priority;
+  notes: string;
+  sources: string[];
+};
+export type WorkflowStep = {
+  step: number;
+  actor_action: string;
+  system_response: string;
+  next_step: string;
+};
+export type AcceptanceCriterion = {
+  ref: string;
+  title: string;
+  given: string;
+  when: string;
+  then: string;
+  sources: string[];
+  provenance: Provenance;
+  clarification: string;
+};
+export type TemplateClarifications = {
+  notes: string[];
+  missing_information: string[];
+  ambiguities: string[];
+  unsupported_claims: string[];
+  questions: string[];
+  assumption_status: "unvalidated" | "validated" | "rejected";
+  owner: Entry;
+};
+/** The canonical requirement template. Legacy records carry null and read as unrecorded. */
+export type Template = {
+  template_version: string;
+  metadata: TemplateMetadata;
+  business: BusinessContext;
+  story: UserStory;
+  functional: FunctionalRequirement[];
+  workflow: WorkflowStep[];
+  criteria: AcceptanceCriterion[];
+  clarifications: TemplateClarifications;
+};
 export type Content = {
   title: string;
   category: string;
   description: string;
   acceptance_criteria: Criterion[];
   clarification_notes: string[];
+  template?: Template | null;
 };
+/** The standard rendering of a structured user story, or "" when nothing is known. */
+export const storySentence = (story: UserStory) => {
+  const part = (e: Entry) => e.value || "TBD";
+  if (!story.as_a.value && !story.i_want_to.value && !story.so_that.value) return "";
+  return `As a ${part(story.as_a)}, I want to ${part(story.i_want_to)}, so that ${part(story.so_that)}.`;
+};
+/** How a field should read in the interface: its value, or why there is none. */
+export const entryLabel = (e: Entry) =>
+  e.value ? e.value : e.state === "not_applicable" ? "N/A" : "TBD";
 export type RecordItem = Content & {
   session_number: number;
   sequence: number;
@@ -216,6 +304,8 @@ export type RecordItem = Content & {
   status: "approved" | "pending" | "rejected";
   version: number;
   approved_at: string | null;
+  created_at?: string;
+  updated_at?: string;
   clarification_required: boolean;
   evaluation?: Evaluation;
   sources: {

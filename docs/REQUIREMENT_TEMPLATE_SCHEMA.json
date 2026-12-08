@@ -1,0 +1,453 @@
+{
+  "$defs": {
+    "AcceptanceCriterion": {
+      "additionalProperties": false,
+      "description": "A Given-When-Then criterion, following the supplied login quality benchmark.",
+      "properties": {
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Title",
+          "type": "string"
+        },
+        "given": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Given",
+          "type": "string"
+        },
+        "when": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "When",
+          "type": "string"
+        },
+        "then": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Then",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Sources",
+          "type": "array"
+        },
+        "provenance": {
+          "default": "suggested",
+          "enum": [
+            "source_stated",
+            "inferred",
+            "suggested"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "clarification": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Clarification",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "title": "AcceptanceCriterion",
+      "type": "object"
+    },
+    "BusinessContext": {
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/Entry"
+        },
+        "objective": {
+          "$ref": "#/$defs/Entry"
+        },
+        "in_scope": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "In Scope",
+          "type": "array"
+        },
+        "out_of_scope": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Out Of Scope",
+          "type": "array"
+        },
+        "personas": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Personas",
+          "type": "array"
+        },
+        "assumptions": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "constraints": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Constraints",
+          "type": "array"
+        }
+      },
+      "title": "BusinessContext",
+      "type": "object"
+    },
+    "Clarifications": {
+      "additionalProperties": false,
+      "properties": {
+        "notes": {
+          "items": {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "title": "Notes",
+          "type": "array"
+        },
+        "missing_information": {
+          "items": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Missing Information",
+          "type": "array"
+        },
+        "ambiguities": {
+          "items": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Ambiguities",
+          "type": "array"
+        },
+        "unsupported_claims": {
+          "items": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Unsupported Claims",
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Questions",
+          "type": "array"
+        },
+        "assumption_status": {
+          "default": "unvalidated",
+          "enum": [
+            "unvalidated",
+            "validated",
+            "rejected"
+          ],
+          "title": "Assumption Status",
+          "type": "string"
+        },
+        "owner": {
+          "$ref": "#/$defs/Entry"
+        }
+      },
+      "title": "Clarifications",
+      "type": "object"
+    },
+    "Entry": {
+      "additionalProperties": false,
+      "description": "One template field together with where its value came from.",
+      "properties": {
+        "value": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Value",
+          "type": "string"
+        },
+        "state": {
+          "default": "tbd",
+          "enum": [
+            "stated",
+            "inferred",
+            "suggested",
+            "tbd",
+            "not_applicable"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "Entry",
+      "type": "object"
+    },
+    "FunctionalRequirement": {
+      "additionalProperties": false,
+      "description": "One atomic system behaviour, identifiable inside its parent requirement.\n\n`ref` is stable within the parent only. Independently generated requirements stay separate\nrecords; they are never duplicated into another requirement's functional list.",
+      "properties": {
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "behaviour": {
+          "maxLength": 2000,
+          "title": "Behaviour",
+          "type": "string"
+        },
+        "priority": {
+          "default": "TBD",
+          "enum": [
+            "Must Have",
+            "Should Have",
+            "Could Have",
+            "Won't Have",
+            "TBD"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Notes",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ref",
+        "behaviour"
+      ],
+      "title": "FunctionalRequirement",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "description": "Identification and metadata. System-controlled fields are deliberately absent.\n\nThe requirement identifier, timestamps, lifecycle status, version and project, feature and\nrelease associations stay on the stored record where the server owns them; repeating them\nhere would invite a second, conflicting identity.",
+      "properties": {
+        "product": {
+          "$ref": "#/$defs/Entry"
+        },
+        "module": {
+          "$ref": "#/$defs/Entry"
+        },
+        "requirement_type": {
+          "$ref": "#/$defs/Entry"
+        },
+        "priority": {
+          "default": "TBD",
+          "enum": [
+            "Must Have",
+            "Should Have",
+            "Could Have",
+            "Won't Have",
+            "TBD"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "priority_note": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Priority Note",
+          "type": "string"
+        },
+        "business_owner": {
+          "$ref": "#/$defs/Entry"
+        },
+        "business_analyst": {
+          "$ref": "#/$defs/Entry"
+        },
+        "author": {
+          "$ref": "#/$defs/Entry"
+        },
+        "source_reference": {
+          "$ref": "#/$defs/Entry"
+        },
+        "dependencies": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Dependencies",
+          "type": "array"
+        }
+      },
+      "title": "Metadata",
+      "type": "object"
+    },
+    "UserStory": {
+      "additionalProperties": false,
+      "description": "The three structured story fields, plus the behaviour that frames them.",
+      "properties": {
+        "as_a": {
+          "$ref": "#/$defs/Entry"
+        },
+        "i_want_to": {
+          "$ref": "#/$defs/Entry"
+        },
+        "so_that": {
+          "$ref": "#/$defs/Entry"
+        },
+        "trigger": {
+          "$ref": "#/$defs/Entry"
+        },
+        "preconditions": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Preconditions",
+          "type": "array"
+        },
+        "postconditions": {
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Postconditions",
+          "type": "array"
+        }
+      },
+      "title": "UserStory",
+      "type": "object"
+    },
+    "WorkflowStep": {
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Step",
+          "type": "integer"
+        },
+        "actor_action": {
+          "maxLength": 2000,
+          "title": "Actor Action",
+          "type": "string"
+        },
+        "system_response": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "System Response",
+          "type": "string"
+        },
+        "next_step": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Next Step",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "actor_action"
+      ],
+      "title": "WorkflowStep",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical enterprise requirement template, version 1.0 (provisional). Generated from backend/app/requirement_template.py, which is the one authoritative definition; regenerate rather than edit this file by hand.",
+  "properties": {
+    "template_version": {
+      "default": "1.0",
+      "title": "Template Version",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "business": {
+      "$ref": "#/$defs/BusinessContext"
+    },
+    "story": {
+      "$ref": "#/$defs/UserStory"
+    },
+    "functional": {
+      "items": {
+        "$ref": "#/$defs/FunctionalRequirement"
+      },
+      "maxItems": 30,
+      "title": "Functional",
+      "type": "array"
+    },
+    "workflow": {
+      "items": {
+        "$ref": "#/$defs/WorkflowStep"
+      },
+      "maxItems": 40,
+      "title": "Workflow",
+      "type": "array"
+    },
+    "criteria": {
+      "items": {
+        "$ref": "#/$defs/AcceptanceCriterion"
+      },
+      "maxItems": 30,
+      "title": "Criteria",
+      "type": "array"
+    },
+    "clarifications": {
+      "$ref": "#/$defs/Clarifications"
+    }
+  },
+  "title": "Requirement template",
+  "type": "object",
+  "x-template-version": "1.0"
+}

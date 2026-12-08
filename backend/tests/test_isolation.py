@@ -93,7 +93,10 @@ def test_review_operations_cannot_cross_projects(two):
     rid = rb[0]["requirement_id"]
     wrong = {"project_id": a["project_id"]}
     base = f"/api/requirements/{rid}"
-    content = {k: rb[0][k] for k in ("title", "category", "description", "acceptance_criteria", "clarification_notes")}
+    # The standardized template is part of the refused payload: structure grants no access.
+    keys = ("title", "category", "description", "acceptance_criteria", "clarification_notes", "template")
+    content = {k: rb[0][k] for k in keys}
+    assert content["template"]
     for method, path, body in [
         ("GET", base, None),
         ("GET", base + "/history", None),

@@ -138,6 +138,9 @@ try {
   // Review: reject, rewrite with an AI proposal, then approve.
   const detail = page.locator(".detail").first();
   await detail.getByRole("heading", { name: "Renew borrowed books", exact: true }).waitFor();
+  // The standardized template renders with its sections and missing-information states.
+  await detail.getByText("Identification and metadata").waitFor();
+  await detail.getByText("Who owns lending policy?").waitFor();
   await shot("review");
   await detail.getByRole("button", { name: "Reject", exact: true }).click();
   await detail.locator(".st", { hasText: "Rejected" }).waitFor();
@@ -147,7 +150,7 @@ try {
   await drawer.getByRole("button", { name: "Propose rewrite" }).click();
   await page.waitForFunction(() => document.querySelector("#rw-title")?.value === "Online loan renewal");
   await shot("rewrite");
-  await drawer.getByLabel("Title").fill("Library loan renewal");
+  await drawer.getByLabel("Title", { exact: true }).fill("Library loan renewal");
   await drawer.getByRole("button", { name: "Save Revision" }).click();
   await detail.getByRole("heading", { name: "Library loan renewal" }).waitFor();
   await detail.getByRole("button", { name: "Approve", exact: true }).click();

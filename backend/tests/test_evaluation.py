@@ -11,7 +11,7 @@ from backend.app.main import make_app
 from backend.app.models import Assessment, Assessments, Guard, Problem
 from backend.benchmark import accuracy, benchmark, match
 
-from .support import BASE, context_for
+from .support import BASE, CANDIDATE, context_for
 from .test_workflow import wait
 
 FULL = {
@@ -60,7 +60,7 @@ class Stub:
                 summary="Renewals.",
                 requirements=[
                     dict(
-                        BASE,
+                        CANDIDATE,
                         evidence=[{"segment_id": item["segment_id"], "quote": item["text"]}],
                         description="Renew " + item["segment_id"],
                     )

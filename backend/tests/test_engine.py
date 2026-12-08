@@ -6,11 +6,11 @@ from backend.app.ai import Provider, analyze, evidence
 from backend.app.config import Settings
 from backend.app.models import Candidate, Extraction, Groups, Problem, Summary
 
-from .support import BASE
+from .support import CANDIDATE
 
 
 def test_unverified_evidence():
-    item = Candidate(**BASE, evidence=[{"segment_id": "unknown", "quote": "Unsupported"}])
+    item = Candidate(**CANDIDATE, evidence=[{"segment_id": "unknown", "quote": "Unsupported"}])
     content, refs = evidence(item, {}, {})
     assert not refs and content["clarification_notes"]
 
@@ -35,7 +35,7 @@ def test_cross_chunk_merge(cfg):
                     summary="A renewal.",
                     requirements=[
                         Candidate(
-                            **dict(BASE, description="Renew books " + first["segment_id"]),
+                            **dict(CANDIDATE, description="Renew books " + first["segment_id"]),
                             evidence=[{"segment_id": first["segment_id"], "quote": "renew"}],
                         )
                     ],

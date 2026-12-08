@@ -1,6 +1,6 @@
 # Requirements Studio database schema
 
-Schema version 4. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
+Schema version 5. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
 
 The database is a single native MongoDB instance on loopback. No replica set or multi-document transactions are used, so every state change that must be atomic is a single-document update.
 
@@ -138,6 +138,7 @@ ownership; those stay administrator-only until an operator assigns one).
 | title\*, category\*, description\* | | Category is one of the six model categories |
 | acceptance_criteria\* | array ≤ 30 | `{description, origin: explicit or suggested}` |
 | clarification_notes\* | array ≤ 30 | Unresolved evidence |
+| template | object or `null` | The canonical requirement template; `null` on legacy records. Requires `template_version`. See [REQUIREMENT_TEMPLATE.md](REQUIREMENT_TEMPLATE.md) |
 | sources\* | array | Evidence: `segment_id`, exact quote and location |
 | status\* | `pending` `approved` `rejected` | |
 | version\* | int ≥ 1 | Content version; increments when a rewrite is confirmed |
@@ -147,6 +148,8 @@ ownership; those stay administrator-only until an operator assigns one).
 | created_at\*, updated_at\*, approved_at, approved_by | | |
 
 The embedded `evaluation` is server-managed and tied to one content version: `content_version`\*, `evaluation_status`\* (`evaluated` `required` `unavailable` …), `alignment_score`, `alignment_band`, `components` (rubric scores), `alignment_reason`, `assumptions`, `unsupported_claims`, `clarification_questions`, `score_caps`, `evaluator_provider`, `evaluator_model`, `evaluation_version`, `evaluated_at`, `error`. A rewrite replaces it with a `required` evaluation for the new version. A reevaluation is stored only if version, sequence and status still match the request.
+
+`template` holds the standardized sections (identification and metadata, business context, user story, functional behaviours, workflow steps, Given–When–Then acceptance criteria and clarifications). `acceptance_criteria` and `clarification_notes` are derived from it by the server, so the flat fields every existing reader uses stay in step with the template. Schema version 5 adds `template: null` to records that lack it: additive and idempotent, it fabricates no content and rewrites no approved record or historical revision.
 
 Approved is a filter (`status = approved`) on this collection; there are no separate approved or rejected collections. Approved records are frozen: decisions other than approve, rewrites and reevaluations are refused.
 

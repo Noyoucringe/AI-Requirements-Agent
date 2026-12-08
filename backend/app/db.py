@@ -7,7 +7,14 @@ from . import schema
 from .evaluation import pending
 from .models import Problem
 
-CONTENT = ("title", "category", "description", "acceptance_criteria", "clarification_notes")
+CONTENT = (
+    "title",
+    "category",
+    "description",
+    "acceptance_criteria",
+    "clarification_notes",
+    "template",
+)
 HISTORY = {"$each": [], "$slice": -schema.EMBEDDED_HISTORY_LIMIT}
 
 

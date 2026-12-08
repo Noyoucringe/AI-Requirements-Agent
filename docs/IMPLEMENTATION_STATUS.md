@@ -453,3 +453,103 @@ was removed or had an existing value replaced.
 - Organization multi-tenancy is deliberately not implemented; ownership is per project within
   the single workspace.
 - Microsoft remains unimplemented and marked *Coming soon*.
+
+## Stage 2, Phase 1: requirement template standardization, 8 December 2026
+
+Built on `ff40505`. Schema version 5, additive only; no database was reset, no stored record was
+removed and no existing value was replaced. Template version **1.0 — provisional**: it covers the
+sections of the stakeholder template supplied on 8 December 2026 and claims no approval of
+sections that were not provided. See [REQUIREMENT_TEMPLATE.md](REQUIREMENT_TEMPLATE.md) and
+[REQUIREMENT_TEMPLATE_SCHEMA.json](REQUIREMENT_TEMPLATE_SCHEMA.json).
+
+### Implemented
+
+- **One canonical definition.** `backend/app/requirement_template.py` holds the template, its
+  version and the rendering helpers. Identification and metadata, business context, the
+  structured user story, atomic functional behaviours, numbered workflow steps, Given–When–Then
+  acceptance criteria with provenance, and clarifications.
+- **Typed missing information.** Every single-value field is an `Entry` of `{value, state, note}`
+  with the states `stated`, `inferred`, `suggested`, `tbd` and `not_applicable`. A TBD carries the
+  clarification question, an N/A carries the reason, and placeholder strings are normalized out of
+  values rather than written into every field. The server fills no business fact itself; the
+  prompts forbid inventing owners, analysts, authors, dependencies, priorities, policies, limits
+  and regulatory constraints.
+- **Additive storage.** The one `requirements` collection gains a `template` subdocument; the five
+  existing content fields are unchanged, and the flat `acceptance_criteria` and
+  `clarification_notes` are *derived* from the template by the server, so evaluation, search,
+  export and every existing reader keep working. No collection per section, no second identifier
+  system: IDs, timestamps, status, version, sequence, ownership and associations stay
+  server-controlled.
+- **Schema v5 migration.** `_migrate_template` sets `template: null` where the field is absent.
+  Idempotent, fabricates nothing, and rewrites no approved record and no historical revision.
+  Legacy and standardized requirements coexist; legacy sections display as unrecorded.
+- **Pipeline.** Minimal prompt additions to `extract.txt` and `rewrite.txt` state the template
+  rules. Strict Pydantic validation applies to every provider, and the `json_schema`,
+  `json_object` and prompt-only structured-output modes are preserved. Every section must be
+  present: an invalid or partial response is retried, naming the failing places, and then fails
+  the analysis with an error. Nulls, capitalization of fixed choices and a numeric next step are
+  accepted. The schema is sent without titles, descriptions or defaults to save request budget.
+- **Traceability.** Source references on behaviours and criteria are kept only when they name a
+  known segment. Unverified-quotation and conflict notes are stored in the template, so deriving
+  the flat fields keeps them. A reviewer's edit, or a rewrite the reviewer accepts, can still
+  remove one, which lifts its score cap at the next reevaluation; earlier revisions keep it.
+  Consolidating duplicates unites their templates and records disagreements.
+- **Lifecycle.** A standardized requirement cannot lose its template, an incomplete rewrite is
+  refused and rewriting a legacy record creates no template. Pending requirements are edited section by section; a confirmed revision
+  increments the version, returns the record to pending, replaces the evaluation with a `required`
+  one for the new version and preserves source evidence and system metadata. Approved requirements
+  stay frozen. Revision snapshots carry their own template version. Project-level and user-level
+  authorization is unchanged, and the structured payload grants no access across projects.
+- **Review interface.** Twelve numbered collapsible sections with state chips that distinguish
+  source-stated, inferred, suggested, TBD and N/A, built from the existing design system,
+  branding, themes and responsive layout. History and the rewrite comparison show the template
+  sections too. Unrelated screens were not redesigned.
+
+### Review before commit
+
+A read-only adversarial review of the change confirmed defects that the first test run had not
+caught. Fixed, each with a test unless noted:
+
+- merging duplicates reported paraphrases and different document names as source conflicts, which
+  capped the alignment score; it could also exceed the note limit and fail the analysis, and it
+  dropped the duplicate's workflow, behaviour priority, notes and criterion question;
+- a rewrite that omitted fields inside a section erased them;
+- nulls, "Must have" and a numeric next step rejected a whole extraction;
+- an extractor could mark its own assumptions validated, and a criterion stayed source-stated
+  after its only citation was removed;
+- the editor stored a different state from the one chosen for TBD and N/A, renumbered workflow
+  steps under their "next step" references and reused removed references;
+- history showed no template content; the legacy notice called pending content approved (no new
+  test).
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| New `test_template.py` | 38 passed: template validation and gap reporting, server-owned version, typed unknowns with standard questions, provenance, note prefixes and limits, retention of evidence-check notes, duplicate consolidation, unknown source references, the three structured-output modes, invalid and partial responses failing openly, structured revision with evaluation invalidation, revision history, approved immutability, template protection on rewrite and revision, legacy compatibility, idempotent migration, the note limit under repeated merges, accepted provider variations and rewrites that omit fields |
+| New `template.test.tsx` | 6 passed: twelve sections with TBD, N/A and provenance indicators, legacy sections unrecorded, structured editing sent as the revision, state, step and reference handling in the editor, template snapshots in history, field and story rendering |
+| Full backend suite including real cached media and the Edge browser test | 207 passed, 1 opt-in live test deselected, in 257.04 s |
+| Frontend tests | 48 passed across 8 files |
+| TypeScript, ESLint, production Vite build | Passed |
+| Ruff check, `pip check` | Passed |
+| Live provider extraction with the new template | **Not performed.** All inference in these checks is the loopback fixture. |
+
+The Edge browser test failed twice during development with `Whisper initialization failed` while
+about 1.7 GB of memory was free, and passed once more was available.
+
+### Limitations
+
+- Template version 1.0 is provisional: only the supplied first-page sections are represented.
+- The prompt optimization framework, quality scoring rubric, retrieval augmentation and
+  multi-model comparison remain out of scope; they belong to later phases.
+- Source references are shown with behaviours and criteria but are not editable.
+- The alignment score still covers only the title, category, description, flat acceptance criteria
+  and notes. Owners, scope, behaviours, workflow and the other template content are not scored or
+  checked against the sources.
+- Lists, priorities, behaviours and workflow steps have no stated/inferred/suggested label.
+- A requirement filled to every template limit is far larger than before, and its embedded history
+  would reach MongoDB's document size limit after fewer revisions.
+- Extraction is considerably larger than before: at `CHUNK_CHARACTERS=10000` each request now
+  carries 2,000 characters of source text instead of 6,278, and each requirement uses several times
+  the output tokens. See *Request size and cost* in [REQUIREMENT_TEMPLATE.md](REQUIREMENT_TEMPLATE.md).
+- Legacy requirements are not backfilled into the template, by design.

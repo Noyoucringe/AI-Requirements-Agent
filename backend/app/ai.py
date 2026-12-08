@@ -13,6 +13,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpe
 from pydantic import ValidationError
 
 from .models import Extraction, Groups, Problem, SessionSummary
+from .requirement_template import add_note, harmonize, keep_sources, merge
 
 PROMPTS = Path(__file__).parent / "prompts"
 log = logging.getLogger("requirements_studio.provider")
@@ -44,6 +45,29 @@ def tls_context():
 
 def serialized(value):
     return len(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def tight(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def provider_schema(model):
+    """The JSON Schema sent to a provider, without annotations that constrain nothing.
+
+    Titles, docstrings and defaults would be repeated in every request and spend the budget that
+    belongs to source text. Property names are kept even when they read like annotations.
+    """
+
+    def strip(node, names=False):
+        if isinstance(node, dict):
+            return {
+                key: strip(value, key in ("properties", "$defs"))
+                for key, value in node.items()
+                if names or key not in ("title", "description", "default")
+            }
+        return [strip(value) for value in node] if isinstance(node, list) else node
+
+    return strip(model.model_json_schema())
 
 
 def estimate_tokens(characters):
@@ -293,7 +317,7 @@ class Provider:
 
     async def _request(self, target, system, payload, schema, usage=None, stage="inference"):
         client = self.client(target)
-        shape = schema.model_json_schema()
+        shape = provider_schema(schema)
         fmt = {}
         if target.output_mode == "json_object":
             fmt = {"response_format": {"type": "json_object"}}
@@ -305,7 +329,7 @@ class Provider:
                 }
             }
         messages = [
-            {"role": "system", "content": system + " Return JSON matching this schema: " + json.dumps(shape)},
+            {"role": "system", "content": system + " Return JSON matching this schema: " + tight(shape)},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
         ]
         started = perf_counter()
@@ -400,7 +424,7 @@ class Provider:
                 result = schema.model_validate_json(choice.message.content or "")
                 finish("succeeded")
                 return result
-            except (ValidationError, IndexError, TypeError):
+            except (ValidationError, IndexError, TypeError) as exc:
                 state["schema"] += 1
                 if state["schema"] > target.retries:
                     issue = Issue(
@@ -414,7 +438,8 @@ class Provider:
                 messages.append(
                     {
                         "role": "user",
-                        "content": "The previous response failed schema validation. Return complete valid JSON.",
+                        "content": "The previous response failed schema validation. Return complete valid JSON."
+                        + failed_fields(exc),
                     }
                 )
             except APITimeoutError:
@@ -439,6 +464,15 @@ class Provider:
         return await self.ask(target, prompt(name), data, schema, usage, stage)
 
 
+def failed_fields(exc):
+    """Where a response broke the schema, so a retry can fix it. Values are not repeated."""
+    if not isinstance(exc, ValidationError):
+        return ""
+    errors = exc.errors(include_url=False, include_context=False, include_input=False)[:5]
+    places = (".".join(map(str, e["loc"]))[:120] or "response" for e in errors)
+    return " Problems: " + "; ".join(f"{p} ({e['type']})" for p, e in zip(places, errors))
+
+
 def prompt(name):
     return (PROMPTS / (name + ".txt")).read_text(encoding="utf8")
 
@@ -460,7 +494,7 @@ def batches(items, budget, weight):
 
 def headroom(name, schema, budget):
     """Budget left for request content once the prompt and JSON schema are accounted for."""
-    overhead = len(prompt(name)) + serialized(schema.model_json_schema())
+    overhead = len(prompt(name)) + len(tight(provider_schema(schema)))
     return max(2000, budget - overhead)
 
 
@@ -498,14 +532,24 @@ async def extract_parts(provider, target, chunk, usage, depth=0):
 
 
 def evidence(candidate, lookup, sources):
-    content = candidate.model_dump(exclude={"evidence"})
+    """Verify a candidate's quotations and flatten its template into stored content.
+
+    The provider fills the canonical template once; the flat acceptance criteria and
+    clarification notes the rest of the pipeline reads are derived from it here, so there is
+    one authored structure and no second place for the two to disagree.
+    """
+    content = candidate.model_dump(exclude={"evidence", "template"})
+    content["template"] = candidate.template.model_dump()
+    # Whether an assumption holds is a reviewer's judgement, never the model's.
+    content["template"]["clarifications"]["assumption_status"] = "unvalidated"
+    harmonize(content)
+    if keep_sources(content, lookup):
+        add_note(content, "An unrecognized source reference was removed from the template.")
     refs = []
     for citation in candidate.evidence:
         seg = lookup.get(citation.segment_id)
         if not seg or citation.quote not in seg["text"]:
-            content["clarification_notes"].append(
-                "A proposed quotation could not be verified against this source chunk."
-            )
+            add_note(content, "A proposed quotation could not be verified against this source chunk.")
             continue
         source = sources[seg["source_id"]]
         refs.append(
@@ -519,15 +563,13 @@ def evidence(candidate, lookup, sources):
             )
         )
     if not refs:
-        content["clarification_notes"].append("No verified source evidence. Check before approval.")
+        add_note(content, "No verified source evidence. Check before approval.")
     return content, refs
 
 
 def combine(target, other):
-    for key in ["acceptance_criteria", "clarification_notes"]:
-        for value in other[0][key]:
-            if value not in target[0][key]:
-                target[0][key].append(value)
+    target[0]["template"] = merge(target[0]["template"], other[0]["template"])
+    harmonize(target[0])
     for ref in other[1]:
         if ref not in target[1]:
             target[1].append(ref)
@@ -596,7 +638,7 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
             for index, note in result.clarification_notes.items():
                 if not index.isdecimal() or int(index) >= len(ids):
                     raise Problem("Provider returned an unknown clarification reference.", 502)
-                rows[ids[int(index)]][0]["clarification_notes"].append(note)
+                add_note(rows[ids[int(index)]][0], note)
     for i, row in enumerate(rows):
         if root(i) != i:
             combine(rows[root(i)], row)

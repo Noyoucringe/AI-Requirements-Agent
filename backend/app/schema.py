@@ -17,7 +17,7 @@ from uuid import uuid4
 from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import OperationFailure
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
@@ -219,6 +219,13 @@ VALIDATORS = {
         description=S,
         acceptance_criteria={"bsonType": "array", "maxItems": 30},
         clarification_notes={"bsonType": "array", "maxItems": 30},
+        # Canonical template sections. Null on requirements written before the standardized
+        # template; those keep their original content and are shown as unrecorded.
+        template={
+            "bsonType": ["object", "null"],
+            "required": ["template_version"],
+            "properties": {"template_version": S},
+        },
         sources={"bsonType": "array"},
         status={"enum": REVIEW},
         version={"bsonType": ["int", "long"], "minimum": 1},
@@ -519,6 +526,19 @@ async def _migrate_project_owners(db, cfg=None):
     )
 
 
+async def _migrate_template(db):
+    """Mark requirements written before the standardized template.
+
+    Nothing is fabricated: a legacy requirement keeps its original approved content and is
+    simply recorded as having no template, so the interface can show those sections as
+    unrecorded instead of inventing them. Historical revisions are never rewritten.
+    """
+    result = await db.requirements.update_many(
+        {"template": {"$exists": False}}, {"$set": {"template": None}}
+    )
+    return result.modified_count
+
+
 async def migrate_legacy(db, org_id, cfg=None):
     """Additive backfills only: no record is removed or has an existing value replaced."""
     await _migrate_session_titles(db)
@@ -529,6 +549,7 @@ async def migrate_legacy(db, org_id, cfg=None):
     await _migrate_identities(db)
     await _migrate_accounts(db, cfg)
     await _migrate_project_owners(db, cfg)
+    await _migrate_template(db)
 
 
 async def initialize(db, cfg, migrate_context=None):
@@ -545,7 +566,7 @@ async def initialize(db, cfg, migrate_context=None):
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

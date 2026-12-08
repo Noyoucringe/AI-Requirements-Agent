@@ -2,6 +2,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from .requirement_template import Proposed, Template
+
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Category = Literal["Functional", "Non-functional", "Constraint", "Business", "Interface", "Data"]
@@ -23,6 +25,15 @@ class Content(Strict):
     description: Body
     acceptance_criteria: list[Criterion] = Field(max_length=30)
     clarification_notes: list[Body] = Field(max_length=30)
+    # Canonical template sections. Absent on requirements created before the standardized
+    # template existed; those stay readable and are shown as unrecorded rather than invented.
+    template: Template | None = None
+
+
+class Rewrite(Content):
+    """A rewrite proposal. A template, when given, must carry every section."""
+
+    template: Proposed | None = None
 
 
 class Citation(Strict):
@@ -30,7 +41,17 @@ class Citation(Strict):
     quote: Body
 
 
-class Candidate(Content):
+class Candidate(Strict):
+    """What the extractor returns for one requirement: the template plus its citations.
+
+    The flat title, category, description and note fields the rest of the pipeline stores are
+    derived from this on the server, so a provider has one structure to fill, not two.
+    """
+
+    title: Short
+    category: Category
+    description: Body
+    template: Proposed
     evidence: list[Citation] = Field(max_length=32)
 
 

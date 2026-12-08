@@ -34,10 +34,24 @@ import {
   number,
   scoreTone,
   shortDate,
+  storySentence,
+  entryLabel,
+  type AcceptanceCriterion,
+  type BusinessContext,
   type Content,
+  type Entry,
   type EventItem,
+  type FieldState,
+  type FunctionalRequirement,
+  type Priority,
+  type Provenance,
   type RecordItem,
   type Session,
+  type Template,
+  type TemplateClarifications,
+  type TemplateMetadata,
+  type UserStory,
+  type WorkflowStep,
   visibleNumber,
 } from "./api";
 import { ContextPicker, contextNames, useCatalog, type Context } from "./Projects";
@@ -70,6 +84,8 @@ function content(r: RecordItem): Content {
     description: r.description,
     acceptance_criteria: r.acceptance_criteria,
     clarification_notes: r.clarification_notes,
+    // A legacy record has no template; it keeps null rather than gaining an invented one.
+    template: r.template ?? null,
   };
 }
 
@@ -84,6 +100,813 @@ function Criteria({ value }: { value: Content }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+/** The five typed missing-information states, in the order the template documents them. */
+const STATES: FieldState[] = ["stated", "inferred", "suggested", "tbd", "not_applicable"];
+const STATE_LABEL: Record<FieldState, string> = {
+  stated: "Source stated",
+  inferred: "Inferred",
+  suggested: "Suggested",
+  tbd: "TBD",
+  not_applicable: "N/A",
+};
+const STATE_TONE: Record<FieldState, string> = {
+  stated: "ok",
+  inferred: "info",
+  suggested: "warn",
+  tbd: "bad",
+  not_applicable: "",
+};
+const PROVENANCE: Record<Provenance, string> = {
+  source_stated: "Source stated",
+  inferred: "Inferred",
+  suggested: "Suggested",
+};
+const PRIORITIES: Priority[] = ["Must Have", "Should Have", "Could Have", "Won't Have", "TBD"];
+
+function StateChip({ state }: { state: FieldState }) {
+  return <span className={"chip " + STATE_TONE[state]}>{STATE_LABEL[state]}</span>;
+}
+
+/** One template field: its value, where it came from, and the question or reason behind a gap. */
+function Field({ label, entry }: { label: string; entry: Entry }) {
+  return (
+    <div className="tpl-field">
+      <span className="tpl-k">{label}</span>
+      <span className={"tpl-v" + (entry.value ? "" : " unknown")}>{entryLabel(entry)}</span>
+      <StateChip state={entry.state} />
+      {entry.note && <span className="tpl-note">{entry.note}</span>}
+    </div>
+  );
+}
+
+function Lines({ items, empty = "Not recorded." }: { items: string[]; empty?: string }) {
+  const rows = items.filter((s) => s.trim());
+  if (!rows.length) return <p className="meta">{empty}</p>;
+  return (
+    <ul className="tpl-list">
+      {rows.map((s, i) => (
+        <li key={i}>{s}</li>
+      ))}
+    </ul>
+  );
+}
+
+/** Segment references, matching the identifiers shown with the source evidence. */
+function Cited({ ids }: { ids: string[] }) {
+  if (!ids.length) return null;
+  return <span className="tpl-note tpl-cited">Sources: {ids.join(", ")}</span>;
+}
+
+function Group({ label, items }: { label: string; items: string[] }) {
+  return (
+    <div className="tpl-group">
+      <span className="tpl-k">{label}</span>
+      <Lines items={items} />
+    </div>
+  );
+}
+
+function TplSection({
+  n,
+  title,
+  open = false,
+  children,
+}: {
+  n: number;
+  title: string;
+  open?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <details className="dsec tpl-sec" open={open}>
+      <summary className="dsec-h">
+        <span className="tpl-n">{n}</span>
+        {title}
+      </summary>
+      <div className="tpl-body">{children}</div>
+    </details>
+  );
+}
+
+/**
+ * Sections 1 to 9 of a template: its content, as opposed to the record around it.
+ *
+ * Every unknown field keeps its typed state on screen, so a reviewer can tell a stated value
+ * from an inferred one, an AI suggestion, an open question (TBD) or a deliberate N/A.
+ */
+function TemplateSections({
+  template,
+  identity,
+  open = false,
+}: {
+  template: Template;
+  identity?: React.ReactNode;
+  open?: boolean;
+}) {
+  const m = template.metadata;
+  const b = template.business;
+  const s = template.story;
+  const c = template.clarifications;
+  return (
+    <>
+      <TplSection n={1} title="Identification and metadata" open={open}>
+        {identity}
+        <Field label="Product" entry={m.product} />
+        <Field label="Module" entry={m.module} />
+        <Field label="Requirement type" entry={m.requirement_type} />
+        <div className="tpl-field">
+          <span className="tpl-k">Priority (MoSCoW)</span>
+          <span className={"tpl-v" + (m.priority === "TBD" ? " unknown" : "")}>{m.priority}</span>
+          {m.priority_note && <span className="tpl-note">{m.priority_note}</span>}
+        </div>
+        <Field label="Business owner" entry={m.business_owner} />
+        <Field label="Business analyst" entry={m.business_analyst} />
+        <Field label="Author" entry={m.author} />
+        <Field label="Source reference" entry={m.source_reference} />
+        <p className="meta">Template version {template.template_version}</p>
+      </TplSection>
+      <TplSection n={2} title="Business context">
+        <Field label="Background" entry={b.background} />
+        <Field label="Objective" entry={b.objective} />
+        <Group label="In scope" items={b.in_scope} />
+        <Group label="Out of scope" items={b.out_of_scope} />
+        <Group label="Personas" items={b.personas} />
+        <Group label="Assumptions" items={b.assumptions} />
+      </TplSection>
+      <TplSection n={3} title="User story">
+        <p className="dt-desc">{storySentence(s) || "Not recorded."}</p>
+        <Field label="As a" entry={s.as_a} />
+        <Field label="I want to" entry={s.i_want_to} />
+        <Field label="So that" entry={s.so_that} />
+        <Field label="Trigger" entry={s.trigger} />
+      </TplSection>
+      <TplSection n={4} title="Preconditions and postconditions">
+        <Group label="Preconditions" items={s.preconditions} />
+        <Group label="Postconditions" items={s.postconditions} />
+      </TplSection>
+      <TplSection n={5} title="Functional requirements">
+        {template.functional.length === 0 ? (
+          <p className="meta">Not recorded.</p>
+        ) : (
+          <table className="tpl-table">
+            <thead>
+              <tr>
+                <th>Ref</th>
+                <th>Behaviour</th>
+                <th>Priority</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {template.functional.map((f) => (
+                <tr key={f.ref}>
+                  <td>{f.ref}</td>
+                  <td>{f.behaviour}</td>
+                  <td>{f.priority}</td>
+                  <td>
+                    {f.notes || "—"}
+                    <Cited ids={f.sources} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </TplSection>
+      <TplSection n={6} title="Workflow steps">
+        {template.workflow.length === 0 ? (
+          <p className="meta">Not recorded.</p>
+        ) : (
+          <table className="tpl-table">
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>Actor action</th>
+                <th>System response</th>
+                <th>Next</th>
+              </tr>
+            </thead>
+            <tbody>
+              {template.workflow.map((w, i) => (
+                <tr key={i}>
+                  <td>{w.step}</td>
+                  <td>{w.actor_action}</td>
+                  <td>{w.system_response || "—"}</td>
+                  <td>{w.next_step || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </TplSection>
+      <TplSection n={7} title="Acceptance criteria" open={open}>
+        {template.criteria.length === 0 ? (
+          <p className="meta">None recorded.</p>
+        ) : (
+          <ol className="tpl-gwt">
+            {template.criteria.map((a) => (
+              <li key={a.ref}>
+                <div className="tpl-gwt-h">
+                  <b>{a.title || a.ref}</b>
+                  <span className={"chip " + (a.provenance === "source_stated" ? "ok" : "warn")}>
+                    {PROVENANCE[a.provenance]}
+                  </span>
+                </div>
+                <p>
+                  <b>Given</b> {a.given || "—"}
+                </p>
+                <p>
+                  <b>When</b> {a.when || "—"}
+                </p>
+                <p>
+                  <b>Then</b> {a.then || "—"}
+                </p>
+                {a.clarification && <p className="tpl-note">{a.clarification}</p>}
+                <Cited ids={a.sources} />
+              </li>
+            ))}
+          </ol>
+        )}
+      </TplSection>
+      <TplSection n={8} title="Dependencies and constraints">
+        <Group label="Dependencies" items={m.dependencies} />
+        <Group label="Constraints" items={b.constraints} />
+      </TplSection>
+      <TplSection n={9} title="Clarifications and open questions">
+        <Group label="Assumptions, conflicts and evidence checks" items={c.notes} />
+        <Group label="Missing information" items={c.missing_information} />
+        <Group label="Ambiguities" items={c.ambiguities} />
+        <Group label="Unsupported claims" items={c.unsupported_claims} />
+        <Group label="Questions" items={c.questions} />
+        <div className="tpl-field">
+          <span className="tpl-k">Assumption status</span>
+          <span className="tpl-v">{c.assumption_status}</span>
+        </div>
+        <Field label="Clarification owner" entry={c.owner} />
+      </TplSection>
+    </>
+  );
+}
+
+/** The standardized requirement, as twelve numbered collapsible sections. */
+function Standard({
+  item,
+  template,
+  onHistory,
+}: {
+  item: RecordItem;
+  template: Template;
+  onHistory: () => void;
+}) {
+  return (
+    <div className="tpl">
+      <TemplateSections
+        template={template}
+        open
+        identity={
+          <>
+            <div className="tpl-field">
+              <span className="tpl-k">Requirement ID</span>
+              <span className="tpl-v">{visibleNumber(item)}</span>
+              <span className="chip">v{item.version}</span>
+              <span className="chip">{item.status}</span>
+            </div>
+            {item.created_at && (
+              <div className="tpl-field">
+                <span className="tpl-k">Created</span>
+                <span className="tpl-v">{date(item.created_at)}</span>
+                {item.updated_at && <span className="tpl-note">Updated {date(item.updated_at)}</span>}
+              </div>
+            )}
+          </>
+        }
+      />
+      <TplSection n={10} title="Source evidence and traceability">
+        <Evidence item={item} />
+      </TplSection>
+      <TplSection n={11} title="Alignment assessment">
+        <p className="t2">{alignmentLabel(item)}</p>
+        <p className="meta">
+          Alignment is evaluated against the content version it was computed for; a revision
+          clears it until the requirement is reevaluated.
+        </p>
+      </TplSection>
+      <TplSection n={12} title="Revision history">
+        <p className="meta">
+          Every revision keeps the template version it was written against.
+        </p>
+        <button type="button" className="btn sm" onClick={onHistory}>
+          <History aria-hidden />
+          Open revision history
+        </button>
+      </TplSection>
+    </div>
+  );
+}
+
+function EntryEdit({
+  id,
+  label,
+  entry,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  entry: Entry;
+  onChange: (e: Entry) => void;
+}) {
+  const missing = (state: FieldState) => state === "tbd" || state === "not_applicable";
+  return (
+    <div className="tpl-edit">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        className="input"
+        value={entry.value}
+        onChange={(e) => {
+          const value = e.target.value;
+          // An answer replaces the open question, and is not a source statement by default.
+          onChange(
+            value && missing(entry.state)
+              ? { value, state: "inferred", note: "" }
+              : { ...entry, value },
+          );
+        }}
+      />
+      <select
+        className="select"
+        aria-label={label + " state"}
+        value={entry.state}
+        onChange={(e) => {
+          const state = e.target.value as FieldState;
+          // TBD and N/A hold no value, and a question or reason does not outlive its state.
+          if (missing(state)) onChange({ value: "", state, note: "" });
+          else onChange({ ...entry, state, note: missing(entry.state) ? "" : entry.note });
+        }}
+      >
+        {STATES.map((s) => (
+          <option key={s} value={s}>
+            {STATE_LABEL[s]}
+          </option>
+        ))}
+      </select>
+      <input
+        className="input"
+        aria-label={label + " note"}
+        placeholder="Clarification question or reason"
+        value={entry.note}
+        onChange={(e) => onChange({ ...entry, note: e.target.value })}
+      />
+    </div>
+  );
+}
+
+function ListEdit({
+  id,
+  label,
+  items,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  items: string[];
+  onChange: (v: string[]) => void;
+}) {
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label} · one per line</label>
+      <textarea
+        id={id}
+        className="textarea sm"
+        value={items.join("\n")}
+        onChange={(e) => onChange(e.target.value.split("\n"))}
+      />
+    </div>
+  );
+}
+
+/**
+ * Structured editing of the canonical template for a pending requirement.
+ *
+ * The template is what a reviewer edits; the flat acceptance criteria and clarification notes
+ * stored alongside it are derived by the server, so the two cannot drift apart.
+ */
+function TemplateEditor({
+  value,
+  original,
+  onChange,
+}: {
+  value: Template;
+  original?: Template | null;
+  onChange: (t: Template) => void;
+}) {
+  // A new row never takes the reference of a row that exists, or existed when editing began.
+  const nextRef = (prefix: string, rows: { ref: string }[]) =>
+    prefix +
+    (Math.max(0, ...rows.map((r) => Number(r.ref.match(/\d+/)?.[0] ?? 0))) + 1);
+  const patch = (part: Partial<Template>) => onChange({ ...value, ...part });
+  const m = value.metadata;
+  const b = value.business;
+  const s = value.story;
+  const c = value.clarifications;
+  const meta = (part: Partial<TemplateMetadata>) => patch({ metadata: { ...m, ...part } });
+  const biz = (part: Partial<BusinessContext>) => patch({ business: { ...b, ...part } });
+  const story = (part: Partial<UserStory>) => patch({ story: { ...s, ...part } });
+  const clar = (part: Partial<TemplateClarifications>) => patch({ clarifications: { ...c, ...part } });
+  const criterion = (i: number, part: Partial<AcceptanceCriterion>) =>
+    patch({ criteria: value.criteria.map((x, j) => (j === i ? { ...x, ...part } : x)) });
+  const behaviour = (i: number, part: Partial<FunctionalRequirement>) =>
+    patch({ functional: value.functional.map((x, j) => (j === i ? { ...x, ...part } : x)) });
+  const step = (i: number, part: Partial<WorkflowStep>) =>
+    patch({ workflow: value.workflow.map((x, j) => (j === i ? { ...x, ...part } : x)) });
+  return (
+    <div className="tpl tpl-editing">
+      <TplSection n={1} title="Identification and metadata">
+        <p className="meta">
+          The requirement ID, status, version and project stay server-controlled and are not
+          editable here.
+        </p>
+        <EntryEdit id="te-product" label="Product" entry={m.product} onChange={(v) => meta({ product: v })} />
+        <EntryEdit id="te-module" label="Module" entry={m.module} onChange={(v) => meta({ module: v })} />
+        <EntryEdit
+          id="te-type"
+          label="Requirement type"
+          entry={m.requirement_type}
+          onChange={(v) => meta({ requirement_type: v })}
+        />
+        <div className="tpl-edit">
+          <label htmlFor="te-prio">Priority (MoSCoW)</label>
+          <select
+            id="te-prio"
+            className="select"
+            value={m.priority}
+            onChange={(e) => meta({ priority: e.target.value as Priority })}
+          >
+            {PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <input
+            className="input"
+            aria-label="Priority note"
+            placeholder="Why this priority"
+            value={m.priority_note}
+            onChange={(e) => meta({ priority_note: e.target.value })}
+          />
+        </div>
+        <EntryEdit
+          id="te-owner"
+          label="Business owner"
+          entry={m.business_owner}
+          onChange={(v) => meta({ business_owner: v })}
+        />
+        <EntryEdit
+          id="te-analyst"
+          label="Business analyst"
+          entry={m.business_analyst}
+          onChange={(v) => meta({ business_analyst: v })}
+        />
+        <EntryEdit id="te-author" label="Author" entry={m.author} onChange={(v) => meta({ author: v })} />
+        <EntryEdit
+          id="te-ref"
+          label="Source reference"
+          entry={m.source_reference}
+          onChange={(v) => meta({ source_reference: v })}
+        />
+      </TplSection>
+      <TplSection n={2} title="Business context">
+        <EntryEdit
+          id="te-background"
+          label="Background"
+          entry={b.background}
+          onChange={(v) => biz({ background: v })}
+        />
+        <EntryEdit
+          id="te-objective"
+          label="Objective"
+          entry={b.objective}
+          onChange={(v) => biz({ objective: v })}
+        />
+        <ListEdit id="te-in" label="In scope" items={b.in_scope} onChange={(v) => biz({ in_scope: v })} />
+        <ListEdit
+          id="te-out"
+          label="Out of scope"
+          items={b.out_of_scope}
+          onChange={(v) => biz({ out_of_scope: v })}
+        />
+        <ListEdit id="te-personas" label="Personas" items={b.personas} onChange={(v) => biz({ personas: v })} />
+        <ListEdit
+          id="te-assumptions"
+          label="Assumptions"
+          items={b.assumptions}
+          onChange={(v) => biz({ assumptions: v })}
+        />
+      </TplSection>
+      <TplSection n={3} title="User story">
+        <EntryEdit id="te-asa" label="As a" entry={s.as_a} onChange={(v) => story({ as_a: v })} />
+        <EntryEdit id="te-want" label="I want to" entry={s.i_want_to} onChange={(v) => story({ i_want_to: v })} />
+        <EntryEdit id="te-sothat" label="So that" entry={s.so_that} onChange={(v) => story({ so_that: v })} />
+        <EntryEdit id="te-trigger" label="Trigger" entry={s.trigger} onChange={(v) => story({ trigger: v })} />
+      </TplSection>
+      <TplSection n={4} title="Preconditions and postconditions">
+        <ListEdit
+          id="te-pre"
+          label="Preconditions"
+          items={s.preconditions}
+          onChange={(v) => story({ preconditions: v })}
+        />
+        <ListEdit
+          id="te-post"
+          label="Postconditions"
+          items={s.postconditions}
+          onChange={(v) => story({ postconditions: v })}
+        />
+      </TplSection>
+      <TplSection n={5} title="Functional requirements">
+        <ul className="ac-edit">
+          {value.functional.map((f, i) => (
+            <li key={i} className="tpl-row">
+              <span className="tpl-ref">{f.ref}</span>
+              <input
+                className="input"
+                aria-label={"Behaviour " + (i + 1)}
+                placeholder="Behaviour"
+                value={f.behaviour}
+                onChange={(e) => behaviour(i, { behaviour: e.target.value })}
+              />
+              <input
+                className="input"
+                aria-label={"Behaviour notes " + (i + 1)}
+                placeholder="Notes"
+                value={f.notes}
+                onChange={(e) => behaviour(i, { notes: e.target.value })}
+              />
+              <select
+                className="select"
+                aria-label={"Behaviour priority " + (i + 1)}
+                value={f.priority}
+                onChange={(e) => behaviour(i, { priority: e.target.value as Priority })}
+              >
+                {PRIORITIES.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="iconbtn"
+                aria-label={"Remove behaviour " + (i + 1)}
+                onClick={() => patch({ functional: value.functional.filter((_, j) => j !== i) })}
+              >
+                <X />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="linkbtn ctx-new"
+          onClick={() =>
+            patch({
+              functional: [
+                ...value.functional,
+                {
+                  ref: nextRef("FR-", [...value.functional, ...(original?.functional ?? [])]),
+                  behaviour: "",
+                  priority: "TBD",
+                  notes: "",
+                  sources: [],
+                },
+              ],
+            })
+          }
+        >
+          <Plus aria-hidden />
+          Add behaviour
+        </button>
+      </TplSection>
+      <TplSection n={6} title="Workflow steps">
+        <ul className="ac-edit">
+          {value.workflow.map((w, i) => (
+            <li key={i} className="tpl-row">
+              <span className="tpl-ref">{w.step}</span>
+              <input
+                className="input"
+                aria-label={"Actor action " + (i + 1)}
+                placeholder="Actor action"
+                value={w.actor_action}
+                onChange={(e) => step(i, { actor_action: e.target.value })}
+              />
+              <input
+                className="input"
+                aria-label={"System response " + (i + 1)}
+                placeholder="System response"
+                value={w.system_response}
+                onChange={(e) => step(i, { system_response: e.target.value })}
+              />
+              <input
+                className="input"
+                aria-label={"Next step " + (i + 1)}
+                placeholder="Next step"
+                value={w.next_step}
+                onChange={(e) => step(i, { next_step: e.target.value })}
+              />
+              <button
+                type="button"
+                className="iconbtn"
+                aria-label={"Remove step " + (i + 1)}
+                // Numbers stay put, so "next step" references keep their meaning.
+                onClick={() => patch({ workflow: value.workflow.filter((_, j) => j !== i) })}
+              >
+                <X />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="linkbtn ctx-new"
+          onClick={() =>
+            patch({
+              workflow: [
+                ...value.workflow,
+                {
+                  step: Math.max(0, ...value.workflow.map((w) => w.step)) + 1,
+                  actor_action: "",
+                  system_response: "",
+                  next_step: "",
+                },
+              ],
+            })
+          }
+        >
+          <Plus aria-hidden />
+          Add step
+        </button>
+      </TplSection>
+      <TplSection n={7} title="Acceptance criteria" open>
+        <ul className="ac-edit criteria-edit">
+          {value.criteria.map((a, i) => (
+            <li key={i} className="tpl-gwt-edit">
+              <input
+                className="input"
+                aria-label={"Criterion title " + (i + 1)}
+                placeholder="Title"
+                value={a.title}
+                onChange={(e) => criterion(i, { title: e.target.value })}
+              />
+              <input
+                className="input"
+                aria-label={"Given " + (i + 1)}
+                placeholder="Given"
+                value={a.given}
+                onChange={(e) => criterion(i, { given: e.target.value })}
+              />
+              <input
+                className="input"
+                aria-label={"When " + (i + 1)}
+                placeholder="When"
+                value={a.when}
+                onChange={(e) => criterion(i, { when: e.target.value })}
+              />
+              <input
+                className="input"
+                aria-label={"Then " + (i + 1)}
+                placeholder="Then"
+                value={a.then}
+                onChange={(e) => criterion(i, { then: e.target.value })}
+              />
+              <input
+                className="input"
+                aria-label={"Criterion clarification " + (i + 1)}
+                placeholder="Open question about this criterion"
+                value={a.clarification}
+                onChange={(e) => criterion(i, { clarification: e.target.value })}
+              />
+              <select
+                className="select"
+                aria-label={"Provenance " + (i + 1)}
+                value={a.provenance}
+                onChange={(e) => criterion(i, { provenance: e.target.value as Provenance })}
+              >
+                {(Object.keys(PROVENANCE) as Provenance[]).map((p) => (
+                  <option key={p} value={p}>
+                    {PROVENANCE[p]}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="iconbtn"
+                aria-label={"Remove criterion " + (i + 1)}
+                onClick={() => patch({ criteria: value.criteria.filter((_, j) => j !== i) })}
+              >
+                <X />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="linkbtn ctx-new"
+          onClick={() =>
+            patch({
+              criteria: [
+                ...value.criteria,
+                {
+                  ref: nextRef("AC-", [...value.criteria, ...(original?.criteria ?? [])]),
+                  title: "",
+                  given: "",
+                  when: "",
+                  then: "",
+                  sources: [],
+                  provenance: "suggested",
+                  clarification: "",
+                },
+              ],
+            })
+          }
+        >
+          <Plus aria-hidden />
+          Add criterion
+        </button>
+      </TplSection>
+      <TplSection n={8} title="Dependencies and constraints">
+        <ListEdit
+          id="te-deps"
+          label="Dependencies"
+          items={m.dependencies}
+          onChange={(v) => meta({ dependencies: v })}
+        />
+        <ListEdit
+          id="te-constraints"
+          label="Constraints"
+          items={b.constraints}
+          onChange={(v) => biz({ constraints: v })}
+        />
+      </TplSection>
+      <TplSection n={9} title="Clarifications and open questions">
+        <ListEdit
+          id="te-notes"
+          label="Assumptions, conflicts and evidence checks"
+          items={c.notes}
+          onChange={(v) => clar({ notes: v })}
+        />
+        <ListEdit
+          id="te-missing"
+          label="Missing information"
+          items={c.missing_information}
+          onChange={(v) => clar({ missing_information: v })}
+        />
+        <ListEdit
+          id="te-ambiguities"
+          label="Ambiguities"
+          items={c.ambiguities}
+          onChange={(v) => clar({ ambiguities: v })}
+        />
+        <ListEdit
+          id="te-unsupported"
+          label="Unsupported claims"
+          items={c.unsupported_claims}
+          onChange={(v) => clar({ unsupported_claims: v })}
+        />
+        <ListEdit
+          id="te-questions"
+          label="Questions"
+          items={c.questions}
+          onChange={(v) => clar({ questions: v })}
+        />
+        <div className="tpl-edit">
+          <label htmlFor="te-assumption-status">Assumption status</label>
+          <select
+            id="te-assumption-status"
+            className="select"
+            value={c.assumption_status}
+            onChange={(e) =>
+              clar({
+                assumption_status: e.target.value as TemplateClarifications["assumption_status"],
+              })
+            }
+          >
+            <option value="unvalidated">Unvalidated</option>
+            <option value="validated">Validated</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+        <EntryEdit
+          id="te-clowner"
+          label="Clarification owner"
+          entry={c.owner}
+          onChange={(v) => clar({ owner: v })}
+        />
+      </TplSection>
+    </div>
   );
 }
 
@@ -241,6 +1064,13 @@ function HistoryDrawer({ item, onClose }: { item: RecordItem; onClose: () => voi
                   <summary>{e.content.title}</summary>
                   <p className="t2">{e.content.description}</p>
                   <Criteria value={e.content} />
+                  {e.content.template ? (
+                    <div className="tpl">
+                      <TemplateSections template={e.content.template} />
+                    </div>
+                  ) : (
+                    <p className="meta">Template sections unrecorded.</p>
+                  )}
                 </details>
               ) : (
                 <p className="meta">Review status changed to {e.action}.</p>
@@ -276,7 +1106,11 @@ function RewriteDrawer({
   const invalid =
     !draft.title.trim() ||
     !draft.description.trim() ||
-    draft.acceptance_criteria.some((c) => !c.description.trim());
+    (draft.template
+      ? draft.template.criteria.some((c) => !(c.title + c.given + c.when + c.then).trim()) ||
+        draft.template.functional.some((f) => !f.behaviour.trim()) ||
+        draft.template.workflow.some((w) => !(w.actor_action + w.system_response).trim())
+      : draft.acceptance_criteria.some((c) => !c.description.trim()));
   async function run(kind: string, fn: () => Promise<void>) {
     setBusy(kind);
     setError("");
@@ -347,7 +1181,15 @@ function RewriteDrawer({
           <b>{item.title}</b>
           <span className="chip">{item.category}</span>
           <p className="t2">{item.description}</p>
+          {item.template && storySentence(item.template.story) && (
+            <p className="t2">{storySentence(item.template.story)}</p>
+          )}
           <Criteria value={item} />
+          {item.template && (
+            <div className="tpl">
+              <TemplateSections template={item.template} />
+            </div>
+          )}
         </div>
         <fieldset className="rw-new" disabled={!!busy} style={{ border: 0, padding: 0, margin: 0 }}>
           <span className="rw-label proposed">Proposed revision</span>
@@ -414,6 +1256,44 @@ function RewriteDrawer({
               onChange={(e) => setDraft({ ...draft, description: e.target.value })}
             />
           </div>
+          {draft.template ? (
+            <>
+              <TemplateEditor
+                value={draft.template}
+                original={item.template}
+                onChange={(t) => setDraft({ ...draft, template: t })}
+              />
+              <p className="meta">
+                The acceptance criteria and clarification notes stored with this requirement are
+                derived from the template above.
+              </p>
+            </>
+          ) : (
+            <LegacyFields draft={draft} setDraft={setDraft} setCriterion={setCriterion} />
+          )}
+          {invalid && (
+            <p className="meta err-text">
+              Title, description, every behaviour, workflow step and criterion need text.
+            </p>
+          )}
+        </fieldset>
+      </div>
+    </Drawer>
+  );
+}
+
+/** The flat editors a legacy requirement without a template still needs. */
+function LegacyFields({
+  draft,
+  setDraft,
+  setCriterion,
+}: {
+  draft: Content;
+  setDraft: (c: Content) => void;
+  setCriterion: (i: number, patch: Partial<Content["acceptance_criteria"][number]>) => void;
+}) {
+  return (
+    <>
           <div className="field">
             <span className="ch">Acceptance criteria</span>
             <ul className="ac-edit criteria-edit">
@@ -480,12 +1360,7 @@ function RewriteDrawer({
               }
             />
           </div>
-          {invalid && (
-            <p className="meta err-text">Title, description and every criterion need text.</p>
-          )}
-        </fieldset>
-      </div>
-    </Drawer>
+    </>
   );
 }
 
@@ -653,30 +1528,47 @@ export function RequirementDetail({
             <h3 className="dsec-h">Description</h3>
             <p className="dt-desc">{item.description}</p>
           </section>
-          <section className="dsec">
-            <h3 className="dsec-h">Acceptance criteria</h3>
-            <Criteria value={item} />
-          </section>
-          {item.clarification_notes.length > 0 && (
-            <section className="dsec flag-sec q">
-              <h3 className="dsec-h">
-                <CircleHelp aria-hidden />
-                Clarification notes
-              </h3>
-              <ul>
-                {item.clarification_notes.map((n, i) => (
-                  <li key={i}>{n}</li>
-                ))}
-              </ul>
-            </section>
+          {item.template ? (
+            <Standard
+              item={item}
+              template={item.template}
+              onHistory={() => setDrawer("history")}
+            />
+          ) : (
+            <>
+              <section className="dsec">
+                <h3 className="dsec-h">Acceptance criteria</h3>
+                <Criteria value={item} />
+              </section>
+              {item.clarification_notes.length > 0 && (
+                <section className="dsec flag-sec q">
+                  <h3 className="dsec-h">
+                    <CircleHelp aria-hidden />
+                    Clarification notes
+                  </h3>
+                  <ul>
+                    {item.clarification_notes.map((n, i) => (
+                      <li key={i}>{n}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              <section className="dsec">
+                <h3 className="dsec-h">
+                  <Quote aria-hidden />
+                  Source evidence
+                </h3>
+                <Evidence item={item} />
+              </section>
+              <section className="dsec">
+                <p className="meta">
+                  The standardized template sections are unrecorded for this requirement.
+                  {item.status === "approved" &&
+                    " Its original approved content is preserved exactly as it was written."}
+                </p>
+              </section>
+            </>
           )}
-          <section className="dsec">
-            <h3 className="dsec-h">
-              <Quote aria-hidden />
-              Source evidence
-            </h3>
-            <Evidence item={item} />
-          </section>
         </div>
         <aside className="dt-side">
           <ScoreBox item={item} />

@@ -33,10 +33,12 @@ from .models import (
     Problem,
     ProviderTest,
     Revision,
+    Rewrite,
     Summary,
 )
 from .processors import FORMATS
 from .providers import PROFILES, validate_model
+from .requirement_template import Template, add_note, cited, harmonize, keep_sources, restore
 
 
 class LocalRequests:
@@ -650,20 +652,43 @@ def make_app(cfg=None, provider=None, verifier=None):
         target = cfg.resolve(name, validate_model(model))
         usage = Usage(target.provider, item["session_id"])
         try:
-            return await provider.template(
+            proposed = await provider.template(
                 target,
                 "rewrite",
                 {
-                    "original": {k: item[k] for k in Content.model_fields},
+                    # Legacy records have no template; the rewrite then stays flat rather
+                    # than inventing one, and the reviewer sees it as unrecorded.
+                    "original": {k: item.get(k) for k in Content.model_fields},
                     "sources": item["sources"],
                     "instructions": body.instructions,
                 },
-                Content,
+                Rewrite,
                 usage,
                 "rewrite",
             )
+            return proposal_content(item, proposed)
         finally:
             await metrics(usage, rid, "rewrite")
+
+    def proposal_content(item, proposed):
+        content = proposed.model_dump()
+        if item.get("template") is None:
+            # A rewrite never creates a template for a record that was written without one.
+            content["template"] = None
+            return content
+        sections = set(Template.model_fields) - {"template_version"}
+        if proposed.template is None or sections - proposed.template.model_fields_set:
+            raise Problem("The provider returned an incomplete requirement template. Try again.", 502)
+        # Anything the rewrite left out is kept from the stored requirement, not erased.
+        content["template"] = restore(item["template"], proposed.template)
+        harmonize(content)
+        if keep_sources(content, evidence_ids(item)):
+            add_note(content, "An unrecognized source reference was removed from the template.")
+        return content
+
+    def evidence_ids(item):
+        """The references a requirement may cite: its evidence and what it already holds."""
+        return {s.get("segment_id") for s in item["sources"]} | cited(item.get("template"))
 
     async def metrics(usage, rid, kind):
         if usage.records:
@@ -686,7 +711,7 @@ def make_app(cfg=None, provider=None, verifier=None):
         name, model, _prefs = await selection()
         target = cfg.resolve(name, validate_model(model))
         usage = Usage(target.provider, item["session_id"])
-        content = {k: item[k] for k in Content.model_fields}
+        content = {k: item.get(k) for k in Content.model_fields}
         content["version"] = item["version"]
         ids = [s["segment_id"] for s in item["sources"] if s.get("segment_id")]
         segments = {
@@ -714,10 +739,17 @@ def make_app(cfg=None, provider=None, verifier=None):
 
     @app.post("/api/requirements/{rid}/revision")
     async def revision(rid: str, project_id: Project, body: Revision, request: Request):
-        await ready(rid, project_id)
-        return await app.state.store.change(
-            rid, body, "pending", body.content.model_dump(), actor=actor(request)
-        )
+        item = await ready(rid, project_id)
+        # An approved record answers that it is frozen, whatever the payload holds.
+        dropped = item.get("template") is not None and body.content.template is None
+        if dropped and item["status"] != "approved":
+            raise Problem("A standardized requirement keeps its template.", 422)
+        # The template is authoritative: the stored flat criteria and notes are derived from
+        # it, so an edited template and the fields read elsewhere cannot drift apart.
+        content = harmonize(body.content.model_dump())
+        if item["status"] != "approved" and keep_sources(content, evidence_ids(item)):
+            raise Problem("The template may only cite this requirement's source evidence.", 422)
+        return await app.state.store.change(rid, body, "pending", content, actor=actor(request))
 
     return app
 
