@@ -331,7 +331,7 @@ storage and the interface but refused by the server and shown as *Coming soon*. 
 | --- | --- |
 | Full backend suite including real cached media and the Edge browser test | 142 passed, 1 opt-in live test deselected, in 244.51 s |
 | New federated tests (`test_federated.py`) | 28 passed: provider advertisement; unlinked identities refused; matching email linking nothing; password-confirmed linking and CSRF; duplicate links; cross-account reassignment refused; unlinking with session invalidation; password sessions surviving; unsupported, unknown and disabled providers; unverified email; missing subject; stale and future `auth_time`; malformed tokens never reaching Firebase; throttling; a disabled provider keeping an unusable link; password sign-in with Firebase switched off |
-| Frontend tests | 39 passed across 8 files, including 5 new federated and Account & Security cases |
+| Frontend tests | 39 passed across 7 files, including 5 new federated and Account & Security cases |
 | TypeScript, ESLint, production Vite build | Passed |
 | Ruff check and `pip check` | Passed |
 | npm audit (with and without dev dependencies) | 0 vulnerabilities; `@grpc/grpc-js` is pinned by an override because `@firebase/firestore` pulls a vulnerable transitive version |
@@ -346,3 +346,49 @@ storage and the interface but refused by the server and shown as *Coming soon*. 
   `frontend/public/brand/` to meet Google's button branding requirement; a monogram is shown
   until then.
 - Loopback HTTP only; the session cookie is still not marked Secure.
+
+## Firebase identity binding and session authorization hardening, 8 December 2026
+
+Focused security correction on `1d5f092` from independent source review. No new feature, no
+schema change, no stored record altered.
+
+### Corrections
+
+1. **Linking is bound to the account address.** `POST /api/auth/identities` refuses unless the
+   verified provider email equals the account's own email, both normalized to lower case. The
+   address can only refuse a link; it still never creates one, so nothing is linked by email
+   alone.
+2. **Sign-in verifies the whole binding.** After the `identities.key` lookup, federated sign-in
+   confirms provider, key, Firebase UID **and** the provider's own subject against the stored
+   row. A reused UID or a row rewritten outside the linking route is refused.
+3. **Rejections are throttled; outages are not.** A rejected token or rejected identity counts
+   against the bounded per-client federated throttle. A 503 — Firebase unreachable or
+   unconfigured — is excluded, so an outage cannot lock the workspace out of its own sign-in.
+4. **The unlink race is closed from both sides.** `current()` revalidates every federated
+   session on every request against the account's current links and deletes it when the link is
+   gone; session issuance re-confirms the exact identity after the session row exists and rolls
+   it back otherwise. Password sessions are not revalidated this way and are unaffected.
+5. **The credential project must match.** A service-account key whose own project differs from
+   `FIREBASE_PROJECT_ID` is refused with a sanitized 503 naming neither project nor the path.
+6. **Raced duplicate links answer 409.** A `DuplicateKeyError` from the unique
+   `identities.key` index becomes the same controlled 409 as the ownership check, not a 500.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Full backend suite including real cached media and the Edge browser test | 154 passed, 1 opt-in live test deselected, in 238.01 s |
+| Federated tests | 40 passed (12 new): address binding and its case/space normalization; subject mismatch; rewritten stored row; a Google session dying on unlink; a session issued during a concurrent unlink rolled back; password sessions not revalidated; rejected tokens consuming the throttle; a Firebase outage not consuming it; raced duplicate link answering 409; credential project mismatch refused and a broken credentials file reported without detail |
+| Frontend tests | 40 passed across 7 files (1 new: mismatched provider address reported, nothing linked) |
+| TypeScript, ESLint, production Vite build | Passed |
+| Ruff check | Passed |
+| Live end-to-end Google sign-in | **Still not performed.** No Firebase project was contacted and no service-account key was read by any test. |
+
+The credential-project guard is exercised directly against the credential object, because
+reaching it through the API would require a syntactically complete service-account key, which no
+test may hold. The sanitized API answer for any credential failure is covered separately.
+
+### Preserved
+
+Password authentication, existing workspace data, schema version 3 and its documents, UI styling
+and all previously delivered behaviour. Microsoft remains unimplemented; no database was reset.

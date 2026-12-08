@@ -12,6 +12,9 @@ vi.mock("./firebase", () => ({
   NeedsLinking: class NeedsLinking extends Error {},
 }));
 
+/** The shape of the calls these tests inspect: the path and the request options. */
+type Fetch = (path: string, init?: RequestInit) => Promise<Response>;
+
 const { Login } = await import("./Login");
 const { AccountSecurity } = await import("./AccountSecurity");
 
@@ -68,7 +71,7 @@ afterEach(() => {
 const googleButton = () => screen.getByRole("button", { name: /Google/ }) as HTMLButtonElement;
 
 it("offers Google only when the server can verify it, and exchanges the token for a session", async () => {
-  const fetcher = vi.fn(async () =>
+  const fetcher = vi.fn<Fetch>(async () =>
     Response.json({ authenticated: true, enforced: true, csrf: "c1" }),
   );
   vi.stubGlobal("fetch", fetcher);
@@ -98,8 +101,11 @@ it("shows Google as unavailable when the server cannot verify it", () => {
 
 it("stays silent when the sign-in window is closed and reports refusals plainly", async () => {
   federatedToken.mockRejectedValueOnce(new Cancelled("Sign-in was cancelled."));
-  const fetcher = vi.fn(async () =>
-    Response.json({ detail: "No workspace account has linked this Google identity." }, { status: 403 }),
+  const fetcher = vi.fn<Fetch>(async () =>
+    Response.json(
+      { detail: "No workspace account has linked this Google identity." },
+      { status: 403 },
+    ),
   );
   vi.stubGlobal("fetch", fetcher);
   render(<Login configured federated={offered} onSignedIn={vi.fn()} />);
@@ -162,4 +168,31 @@ it("unlinks a provider with the password and says that its sessions ended", asyn
   expect(JSON.parse(String(init.body))).toEqual({ password: "secret" });
   // No federated popup is involved in unlinking.
   expect(federatedToken).not.toHaveBeenCalled();
+});
+
+it("reports a provider account whose address does not match, and links nothing", async () => {
+  const fetcher = vi.fn<Fetch>(async (path, init) =>
+    (init?.method ?? "GET") === "GET"
+      ? Response.json(connected(false))
+      : Response.json(
+          {
+            detail:
+              "That Google account signs in as a different email address than this workspace " +
+              "account. Use the provider account with the same address.",
+          },
+          { status: 403 },
+        ),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  setCsrf("c1");
+  federatedToken.mockResolvedValue("verified-id-token");
+  render(<AccountSecurity email="reviewer@example.test" name="Reviewer" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Link Google" }));
+  // The confirmation step says which address is required before the popup is ever opened.
+  const required = screen.getByText(/another address is refused/);
+  expect(required.textContent).toContain("reviewer@example.test");
+  fireEvent.change(screen.getByLabelText("Account password"), { target: { value: "secret" } });
+  fireEvent.click(screen.getByRole("button", { name: "Link provider" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/different email address/);
+  expect(screen.getByRole("button", { name: "Link Google" })).toBeTruthy();
 });

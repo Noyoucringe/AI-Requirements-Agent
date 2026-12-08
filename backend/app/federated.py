@@ -64,6 +64,26 @@ class Identity:
     def key(self):
         return identity_key(self.provider, self.firebase_uid)
 
+    def match(self):
+        """The fields that must still hold for this identity to authorize a session.
+
+        The provider's own subject is included, not just the Firebase UID: the UID is local to
+        the Firebase project, while the subject is what the provider actually asserted about
+        the person who linked the account.
+        """
+        return {
+            "provider": self.provider,
+            "key": self.key,
+            "firebase_uid": self.firebase_uid,
+            "subject": self.subject,
+        }
+
+    def matches(self, stored):
+        """True when a stored identity row is this exact identity."""
+        return isinstance(stored, dict) and all(
+            stored.get(field) == value for field, value in self.match().items()
+        )
+
     def record(self):
         """The stored identity document. Deliberately minimal."""
         return {
@@ -123,6 +143,22 @@ class Verifier:
             },
         }
 
+    def _ensure_project(self, certificate):
+        """Refuse a service-account credential that belongs to another Firebase project.
+
+        The credential decides which project's tokens the Admin SDK will accept, so a file from
+        a different project would verify the wrong audience. The refusal names neither project
+        and nothing about the credential.
+        """
+        expected = self.cfg.firebase_project_id.strip()
+        if (getattr(certificate, "project_id", "") or "") != expected:
+            self._failure = (
+                "Firebase sign-in is not configured correctly on this server: the "
+                "service-account credentials belong to a different project."
+            )
+            log.error("firebase credentials project does not match the configured project")
+            raise Problem(self._failure, 503)
+
     def _client(self):
         """The Firebase Admin app. Initialized once; failures are reported, never credentials."""
         if self._app is not None:
@@ -141,11 +177,15 @@ class Verifier:
                 raise Problem(self._failure, 503) from None
             try:
                 certificate = credentials.Certificate(self.credentials_path)
+                self._ensure_project(certificate)
                 self._app = firebase_admin.initialize_app(
                     certificate,
                     {"projectId": self.cfg.firebase_project_id.strip()},
                     name="qcoe-auth",
                 )
+            except Problem:
+                # Already a sanitized refusal (the project mismatch above); do not relabel it.
+                raise
             except ValueError as exc:
                 # An app under this name already exists in this process (for example a reloaded
                 # application instance); reuse it rather than failing.

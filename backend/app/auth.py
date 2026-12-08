@@ -23,8 +23,9 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from pymongo.errors import DuplicateKeyError
 
-from .federated import KNOWN, PASSWORD, connected, identities_of, label, linked
+from .federated import DENIED, KNOWN, PASSWORD, connected, identities_of, label, linked
 from .models import Problem
 
 COOKIE = "qcoe_session"
@@ -143,7 +144,13 @@ def public_account(doc):
 
 
 async def current(db, token):
-    """The live session for a cookie token, or None. Expired sessions are removed."""
+    """The live session for a cookie token, or None. Dead sessions are removed.
+
+    A session issued by a federated provider stays valid only while that provider is still
+    linked to the account. Checking it here, on every request, means unlinking cannot be
+    outrun: a session that a concurrent sign-in managed to insert after the unlink swept the
+    collection is rejected and deleted the first time it is used.
+    """
     if not token or len(token) > 200 or not token.isascii():
         return None
     key = digest(token)
@@ -156,6 +163,14 @@ async def current(db, token):
     if expires <= datetime.now(UTC):
         await db.auth_sessions.delete_one({"_id": key})
         return None
+    provider = session.get("provider", PASSWORD)
+    if provider in KNOWN:
+        owner = await db.accounts.find_one(
+            {"_id": session["email"], "identities.provider": provider}, {"_id": 1}
+        )
+        if not owner:
+            await db.auth_sessions.delete_one({"_id": key})
+            return None
     return session
 
 
@@ -216,8 +231,13 @@ def make_router(cfg):
             path="/",
         )
 
-    async def start(db, account, response, provider):
-        """Issue one QCOE session. Every sign-in method ends here, federated included."""
+    async def start(db, account, response, provider, identity=None):
+        """Issue one QCOE session. Every sign-in method ends here, federated included.
+
+        For a federated provider the exact identity is confirmed again after the session row
+        exists. If it has been unlinked in the meantime the session is removed before it is ever
+        returned, so a concurrent unlink cannot be raced into a usable Google-origin session.
+        """
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(32)
         issued = datetime.now(UTC)
@@ -232,6 +252,11 @@ def make_router(cfg):
                 "expires_at": expires,
             }
         )
+        if identity is not None and not await db.accounts.find_one(
+            {"_id": account["_id"], "identities": {"$elemMatch": identity.match()}}, {"_id": 1}
+        ):
+            await db.auth_sessions.delete_one({"_id": digest(token)})
+            raise Problem(DENIED, 403)
         await db.accounts.update_one(
             {"_id": account["_id"]},
             {"$set": {"last_login_provider": provider, "last_login_at": issued}},
@@ -341,7 +366,15 @@ def make_router(cfg):
         key = f"{client}|federated"
         if throttle.blocked(key):
             raise Problem("Too many sign-in attempts. Wait a few minutes and try again.", 429)
-        identity = await verifier(request).verify(body.id_token)
+        try:
+            identity = await verifier(request).verify(body.id_token)
+        except Problem as exc:
+            # A rejected token is a failed authentication attempt and is counted. A 503 is
+            # Firebase being unreachable or unconfigured, which is not the caller's attempt and
+            # must not consume their allowance or lock the workspace out during an outage.
+            if exc.code != 503:
+                throttle.fail(key)
+            raise
         account = await db.accounts.find_one({"identities.key": identity.key})
         if not account:
             throttle.fail(key)
@@ -350,8 +383,15 @@ def make_router(cfg):
                 "in with your email and password, then link it in Account & Security.",
                 403,
             )
+        # The key alone proves provider and Firebase UID. Confirm the whole stored binding,
+        # including the provider's own subject, so a reused UID or a rewritten row cannot
+        # authorize a different identity than the one the account owner linked.
+        stored = linked(account, identity.provider)
+        if not stored or not identity.matches(stored):
+            throttle.fail(key)
+            raise Problem(DENIED, 403)
         throttle.clear(key)
-        return await start(db, account, response, identity.provider)
+        return await start(db, account, response, identity.provider, identity)
 
     @router.get("/identities")
     async def identities(request: Request):
@@ -365,6 +405,15 @@ def make_router(cfg):
         db, account = await signed_in(request)
         confirm(request, account, body.password)
         identity = await verifier(request).verify(body.id_token)
+        # The verified identity must belong to this account's own address. Linking is the one
+        # place where an email address is allowed to matter, and only as a restriction: it can
+        # refuse a link, never create one. Both sides are already normalized to lower case.
+        if identity.email != account["_id"]:
+            raise Problem(
+                f"That {label(identity.provider)} account signs in as a different email address "
+                "than this workspace account. Use the provider account with the same address.",
+                403,
+            )
         if linked(account, identity.provider):
             raise Problem(f"{label(identity.provider)} is already linked to this account.", 409)
         owner = await db.accounts.find_one({"identities.key": identity.key}, {"_id": 1})
@@ -375,10 +424,22 @@ def make_router(cfg):
                 "workspace account.",
                 409,
             )
-        result = await db.accounts.update_one(
-            {"_id": account["_id"], "identities.provider": {"$ne": identity.provider}},
-            {"$push": {"identities": identity.record()}, "$set": {"updated_at": datetime.now(UTC)}},
-        )
+        try:
+            result = await db.accounts.update_one(
+                {"_id": account["_id"], "identities.provider": {"$ne": identity.provider}},
+                {
+                    "$push": {"identities": identity.record()},
+                    "$set": {"updated_at": datetime.now(UTC)},
+                },
+            )
+        except DuplicateKeyError:
+            # Two links of the same identity raced past the ownership check above. The unique
+            # index is the decider; the loser is told the identity is taken, not shown an error.
+            raise Problem(
+                f"That {label(identity.provider)} identity is already linked to another "
+                "workspace account.",
+                409,
+            ) from None
         if not result.modified_count:
             raise Problem(f"{label(identity.provider)} is already linked to this account.", 409)
         return connected(await db.accounts.find_one({"_id": account["_id"]}), verifier(request))

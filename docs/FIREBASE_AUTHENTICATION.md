@@ -17,10 +17,12 @@ Three rules shape the whole design.
    session only when an operator-created MongoDB account has already linked that exact Firebase
    identity. A matching email address is not a link and never becomes one. There is no automatic
    registration and no account merging.
-2. **Linking requires the account password.** An identity is attached only from the authenticated
-   *Account & Security* screen, after a fresh password confirmation. Enabling a provider in the
-   Firebase console therefore cannot grant anybody access to this workspace: the provider still
-   has to be enabled on the server and linked to an account.
+2. **Linking requires the account password and the same email address.** An identity is attached
+   only from the authenticated *Account & Security* screen, after a fresh password confirmation,
+   and only when the verified provider address equals the workspace account's own address
+   (both normalized to lower case). The address can therefore only *refuse* a link, never create
+   one. Enabling a provider in the Firebase console cannot grant anybody access to this
+   workspace: the provider still has to be enabled on the server and linked to an account.
 3. **The provider is read from the verified token.** `firebase.sign_in_provider` in the decoded
    token decides which provider signed in. No request field influences it, and only `google.com`
    and `microsoft.com` are recognized at all.
@@ -45,11 +47,27 @@ privilege and no longer session.
    (`FEDERATED_MAX_AUTH_AGE_MINUTES`, with 5 minutes of negative clock skew allowed).
 4. The server looks up `accounts.identities.key` for `google.com:<firebase_uid>`. Without a match
    it answers 403 and tells the user to sign in with a password and link the provider. With a
-   match it issues the ordinary session.
+   match it then confirms the **whole stored binding** — provider, key, Firebase UID and the
+   provider's own subject — so a reused UID or a row rewritten outside the linking route cannot
+   authorize a different identity than the one the account owner linked. Only then is the
+   ordinary session issued.
 
-Failures are throttled per client like password sign-ins, and the answers are sanitized: no token
+Rejected tokens and rejected identities both count against a bounded per-client throttle, so
+guessing is limited the same way password sign-ins are. A **503 is excluded**: Firebase being
+unreachable or unconfigured is not the caller's failed attempt, and counting it would let an
+outage lock the workspace out of its own federated sign-in. The answers are sanitized: no token
 material, claim dump, Firebase project detail or exception text reaches the browser or the logs.
 Logs record exception **type names** only.
+
+### Session authorization and unlinking
+
+A federated session is authorized on **every request**, not only when it is issued: `current()`
+confirms that the issuing provider is still linked to the account, and deletes the session row
+when it is not. Session issuance also re-confirms the exact identity after the session row
+exists, and removes it again if the identity disappeared in between. Together these close the
+race between a sign-in and a concurrent unlink from both sides — an unlinked identity can
+neither keep a Google-origin session nor obtain one by slipping past the unlink's session sweep.
+Password sessions are never revalidated this way, so unlinking a provider cannot disturb them.
 
 ## Account storage
 
@@ -66,7 +84,9 @@ Accounts gained three additive fields in schema version 3 (see
 
 A unique partial index, `accounts.identity_key_unique` on `identities.key`, makes one Firebase
 identity usable by exactly one account. Linking refuses with 409 if the identity already belongs
-to another account, so an identity is never silently reassigned. The integrity checker reports
+to another account, so an identity is never silently reassigned. If two links of the same identity
+race past that check, the unique index decides and the loser's duplicate-key error becomes the
+same controlled 409 rather than a server error. The integrity checker reports
 shared identities, duplicate providers on one account and malformed or unsupported entries.
 
 The migration is idempotent and additive: it sets `identities: []` and `provider: "password"`
@@ -100,8 +120,10 @@ address, the link date and the last successful sign-in method.
 2. **Authentication → Sign-in method → Google**: enable it, and set the project support email.
 3. **Authentication → Settings → Authorized domains**: add the host the interface is served from
    (`localhost` for local use). Firebase rejects popups from any other origin.
-4. **Project settings → Service accounts → Generate new private key**. Save the JSON **outside
-   this repository** — for example `E:/QCOE-Secrets/firebase-admin.json`. It is a full
+4. **Project settings → Service accounts → Generate new private key**. The credential's own
+   project must equal `FIREBASE_PROJECT_ID`; a key from another project is refused at startup of
+   the verifier with a sanitized 503, because it would otherwise verify the wrong audience.
+   Save the JSON **outside this repository** — for example `E:/QCOE-Secrets/firebase-admin.json`. It is a full
    administrative credential for the project; never commit it, print it or paste it into chat.
 5. **Project settings → Your apps → Web app**: copy the public web configuration into
    `frontend/.env.local` (git-ignored). These values are identifiers, not secrets, and are
@@ -176,6 +198,14 @@ unverified emails, missing subjects, stale and future `auth_time`, malformed tok
 reach Firebase, throttling, a disabled provider keeping an existing link unusable, and password
 sign-in continuing to work with Firebase switched off entirely.
 
+The hardening cases added afterwards cover: linking refused when the provider address differs,
+the address comparison ignoring case and surrounding spaces, sign-in refused when the subject
+no longer matches or the stored row was rewritten, a Google session dying the moment its
+identity is unlinked, a session issued during a concurrent unlink being rolled back, password
+sessions never being revalidated against identities, rejected tokens consuming the throttle, a
+Firebase outage **not** consuming it, a raced duplicate link answering 409, and a
+service-account credential from another project being refused.
+
 `frontend/src/federated.test.tsx` mocks the Firebase module and covers the Google button's
 availability gating, the token exchange, silent popup cancellation, sanitized refusals and the
 *Account & Security* link and unlink flows.
@@ -196,6 +226,9 @@ automated here.
 | "Your browser blocked the sign-in window." | Popup blocker. Allow pop-ups for the serving host. |
 | "That Google account has no verified email address…" | The Google identity carries no verified email, so it is not accepted as identity evidence. |
 | "That Google identity is already linked to another workspace account." | Expected. Unlink it there first; identities are never reassigned automatically. |
+| "That Google account signs in as a different email address than this workspace account." | Linking requires the provider account to use the workspace account's own address. |
+| "This account cannot sign in with that provider…" | The stored binding no longer matches the verified identity, or it was unlinked during the sign-in. Link it again from *Account & Security*. |
+| "…the service-account credentials belong to a different project." | `GOOGLE_APPLICATION_CREDENTIALS` is a key for another Firebase project than `FIREBASE_PROJECT_ID`. |
 
 ## Boundaries
 

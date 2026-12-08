@@ -5,6 +5,7 @@ claim checks, provider gating, identity storage, uniqueness and session rules ar
 """
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -15,6 +16,7 @@ from pymongo import MongoClient
 from backend.app.auth import COOKIE, hash_password
 from backend.app.config import Settings
 from backend.app.federated import GOOGLE, MICROSOFT, Verifier
+from backend.app.federated import INVALID as INVALID_TOKEN
 from backend.app.main import make_app
 from backend.app.models import Problem
 
@@ -214,6 +216,9 @@ def test_an_identity_cannot_be_moved_between_accounts(federated):
         assert link(c, csrf).status_code == 409  # already linked here
         assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
         other = sign_in(c, OTHER_EMAIL, OTHER_PASSWORD)
+        # The same Firebase identity, now presenting the second account's own address so it gets
+        # past the email binding and reaches the ownership check.
+        verifier.answer = claims(email=OTHER_EMAIL)
         stolen = link(c, other, password=OTHER_PASSWORD)
         assert stolen.status_code == 409
         assert "another" in stolen.json()["detail"]
@@ -428,3 +433,224 @@ def test_an_expired_federated_session_is_rejected_like_any_other(federated):
                 {}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(minutes=1)}}
             )
         assert c.get("/api/settings").status_code == 401
+
+
+# --- Hardened identity binding and session authorization -----------------------------------
+
+
+def test_linking_requires_the_provider_account_to_use_the_same_address(federated):
+    """A verified identity may only be linked to the account whose own address it asserts."""
+    cfg, verifier = federated
+    verifier.answer = claims(email="someone.else@example.com")
+    with client(cfg, verifier) as c:
+        csrf = sign_in(c)
+        refused = link(c, csrf)
+        assert refused.status_code == 403
+        assert "different email address" in refused.json()["detail"]
+        # The password was correct, so this is a binding refusal, not a failed confirmation.
+        assert c.get("/api/auth/identities").json()["providers"][0]["linked"] is False
+    assert documents(cfg, "accounts", {"_id": EMAIL})[0].get("identities") in (None, [])
+
+
+def test_the_address_comparison_ignores_case_and_spacing(federated):
+    cfg, verifier = federated
+    verifier.answer = claims(email="  Reviewer@Example.COM ")
+    with client(cfg, verifier) as c:
+        csrf = sign_in(c)
+        assert link(c, csrf).status_code == 200
+    assert documents(cfg, "accounts", {"_id": EMAIL})[0]["identities"][0]["email"] == EMAIL
+
+
+def test_sign_in_refuses_an_identity_whose_subject_no_longer_matches(federated):
+    """The Firebase UID is not enough: the provider's own subject must match what was linked."""
+    cfg, verifier = federated
+    with client(cfg, verifier) as c:
+        csrf = sign_in(c)
+        assert link(c, csrf).status_code == 200
+        assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        # Same provider and Firebase UID, a different Google subject.
+        verifier.answer = claims(subject="209900000000000000001")
+        refused = federated_sign_in(c)
+        assert refused.status_code == 403
+        assert c.get("/api/settings").status_code == 401
+        # The original identity still signs in, so nothing was damaged by the refusal.
+        verifier.answer = claims()
+        assert federated_sign_in(c).status_code == 200
+    assert documents(cfg, "auth_sessions", {"provider": GOOGLE}) != []
+
+
+def test_sign_in_refuses_a_rewritten_identity_row(federated):
+    """A stored row edited outside the linking route cannot authorize the verified identity."""
+    cfg, verifier = federated
+    with client(cfg, verifier) as c:
+        csrf = sign_in(c)
+        assert link(c, csrf).status_code == 200
+        assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
+            mongo[cfg.mongodb_database].accounts.update_one(
+                {"_id": EMAIL},
+                {"$set": {"identities.0.subject": "rewritten"}},
+                bypass_document_validation=True,
+            )
+        assert federated_sign_in(c).status_code == 403
+        assert documents(cfg, "auth_sessions") == []
+
+
+def test_a_google_session_dies_the_moment_its_identity_is_unlinked(federated):
+    """Covers the race: a session row that outlives the unlink sweep is still refused."""
+    cfg, verifier = federated
+    with client(cfg, verifier) as c:
+        csrf = sign_in(c)
+        assert link(c, csrf).status_code == 200
+        assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        assert federated_sign_in(c).status_code == 200
+        assert c.get("/api/settings").status_code == 200
+        # Remove only the identity, leaving the session row behind exactly as a concurrent
+        # sign-in would have done by inserting it just after the unlink deleted sessions.
+        with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
+            mongo[cfg.mongodb_database].accounts.update_one(
+                {"_id": EMAIL}, {"$set": {"identities": []}}
+            )
+        assert documents(cfg, "auth_sessions", {"provider": GOOGLE}) != []
+        assert c.get("/api/settings").status_code == 401
+        assert c.get("/api/auth/session").json()["authenticated"] is False
+    # The dead session is removed when it is rejected, not merely ignored.
+    assert documents(cfg, "auth_sessions", {"provider": GOOGLE}) == []
+
+
+def test_a_session_issued_while_the_identity_is_unlinked_is_rolled_back(federated):
+    """Issuance re-confirms the identity, so the racing sign-in returns no session at all."""
+    cfg, verifier = federated
+    with client(cfg, verifier) as c:
+        csrf = sign_in(c)
+        assert link(c, csrf).status_code == 200
+        assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+
+        # Unlink between the lookup and the session insert, which is the window the race needs.
+        # A collection object is rebuilt on every attribute access, so the seam is the class.
+        store = c.app.state.store
+        collection = type(store.db.auth_sessions)
+        original = collection.insert_one
+
+        async def unlink_then_insert(self, document, *args, **kwargs):
+            if self.name == "auth_sessions":
+                await store.db.accounts.update_one({"_id": EMAIL}, {"$set": {"identities": []}})
+            return await original(self, document, *args, **kwargs)
+
+        collection.insert_one = unlink_then_insert
+        try:
+            raced = federated_sign_in(c)
+        finally:
+            collection.insert_one = original
+        assert raced.status_code == 403
+        assert COOKIE not in raced.cookies
+        assert c.get("/api/settings").status_code == 401
+    assert documents(cfg, "auth_sessions") == []
+    # The rolled-back attempt left no trace of a successful federated sign-in.
+    assert documents(cfg, "accounts", {"_id": EMAIL})[0].get("last_login_provider") == "password"
+
+
+def test_password_sessions_are_never_revalidated_against_identities(federated):
+    """The per-request identity check applies only to federated sessions."""
+    cfg, verifier = federated
+    with client(cfg, verifier) as c:
+        sign_in(c)
+        with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
+            mongo[cfg.mongodb_database].accounts.update_one(
+                {"_id": EMAIL}, {"$set": {"identities": []}}
+            )
+        assert c.get("/api/settings").status_code == 200
+
+
+def test_rejected_tokens_and_identities_consume_the_throttle(federated):
+    cfg, verifier = federated
+    verifier.raises = Problem(INVALID_TOKEN, 401)
+    with client(cfg, verifier) as c:
+        for _ in range(5):
+            assert federated_sign_in(c).status_code == 401
+        blocked = federated_sign_in(c)
+        assert blocked.status_code == 429
+        # A valid token is refused too while the throttle is closed.
+        verifier.raises = None
+        assert federated_sign_in(c).status_code == 429
+
+
+def test_a_firebase_outage_does_not_consume_the_throttle(federated):
+    """An unreachable Firebase is not a failed credential and must not lock anybody out."""
+    cfg, verifier = federated
+    verifier.raises = Problem("Firebase could not be reached to verify that sign-in.", 503)
+    with client(cfg, verifier) as c:
+        for _ in range(8):
+            assert federated_sign_in(c).status_code == 503
+        # Still no lockout, and a real sign-in works the moment Firebase recovers.
+        verifier.raises = None
+        csrf = sign_in(c)
+        assert link(c, csrf).status_code == 200
+        assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        assert federated_sign_in(c).status_code == 200
+
+
+def test_concurrent_linking_of_one_identity_is_refused_by_the_unique_index(federated):
+    """The duplicate-key error becomes a controlled 409, never a 500."""
+    cfg, verifier = federated
+    with client(cfg, verifier) as c:
+        csrf = sign_in(c)
+        assert link(c, csrf).status_code == 200
+        assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        other = sign_in(c, OTHER_EMAIL, OTHER_PASSWORD)
+        verifier.answer = claims(email=OTHER_EMAIL)
+        # Hide the first account's row from the ownership check so the write itself has to be
+        # the one that refuses, which is what a true concurrent link looks like.
+        store = c.app.state.store
+        collection = type(store.db.accounts)
+        original = collection.find_one
+
+        async def blind(self, query=None, *args, **kwargs):
+            if self.name == "accounts" and "identities.key" in (query or {}):
+                return None
+            return await original(self, query, *args, **kwargs)
+
+        collection.find_one = blind
+        try:
+            raced = link(c, other, password=OTHER_PASSWORD)
+        finally:
+            collection.find_one = original
+        assert raced.status_code == 409, raced.text
+        assert "another" in raced.json()["detail"]
+    owners = documents(cfg, "accounts", {"identities.key": f"{GOOGLE}:{UID}"})
+    assert [row["_id"] for row in owners] == [EMAIL]
+
+
+def test_credentials_from_another_firebase_project_are_refused(federated):
+    """The service-account project must match FIREBASE_PROJECT_ID.
+
+    Checked against the credential object the Admin SDK builds. Reaching this through the API
+    would need a syntactically complete service-account key, which no test may hold, so the
+    guard is exercised directly; `test_a_broken_credentials_file_is_reported_without_detail`
+    covers the sanitized answer the API gives.
+    """
+    cfg, _ = federated
+    verifier = Verifier(cfg)
+    for project in ("another-firebase-project", "", None):
+        with pytest.raises(Problem) as refused:
+            verifier._ensure_project(SimpleNamespace(project_id=project))
+        assert refused.value.code == 503
+        detail = refused.value.message
+        assert "different project" in detail
+        # Neither project is named, and nothing about the credential or its path leaks.
+        assert cfg.firebase_project_id not in detail and str(project or "x" * 40) not in detail
+        assert cfg.google_application_credentials not in detail
+    # The matching credential passes, so the check cannot refuse a correct configuration.
+    verifier._ensure_project(SimpleNamespace(project_id=cfg.firebase_project_id))
+
+
+def test_a_broken_credentials_file_is_reported_without_detail(federated):
+    """Any credential failure answers 503 with nothing about the file or the project."""
+    cfg, _ = federated
+    # The fixture's placeholder file is not a usable service-account key.
+    with client(cfg, Verifier(cfg)) as c:
+        answer = federated_sign_in(c)
+        assert answer.status_code == 503
+        detail = answer.json()["detail"]
+        assert detail == "Firebase sign-in is not configured correctly on this server."
+        assert cfg.google_application_credentials not in detail

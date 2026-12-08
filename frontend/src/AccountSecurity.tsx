@@ -113,7 +113,7 @@ export function AccountSecurity({ email, name }: { email?: string; name?: string
       <Panel
         title="Connected accounts"
         icon={Link2}
-        description="A provider can sign in to this workspace only while it is linked here. Linking and unlinking always need your account password."
+        description="A provider can sign in to this workspace only while it is linked here, and the provider account must use this account's own email address. Linking and unlinking always need your account password."
       >
         {!state ? (
           <Spinner label="Loading sign-in methods…" />
@@ -181,7 +181,9 @@ export function AccountSecurity({ email, name }: { email?: string; name?: string
           icon={ShieldCheck}
           description={
             pending.action === "link"
-              ? "After your password is accepted, a provider sign-in window opens so the identity can be verified."
+              ? "After your password is accepted, a provider sign-in window opens so the identity can be verified. Sign in there with " +
+                (email ?? "this account's email address") +
+                "; another address is refused."
               : "Unlinking ends every session that this provider started, including this one if you signed in with it."
           }
         >
