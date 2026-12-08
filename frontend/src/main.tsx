@@ -412,7 +412,11 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           )}
           {page === "settings" && <Settings prefs={prefs} save={setPrefs} />}
           {page === "account" && (
-            <AccountSecurity email={auth.account?.email} name={auth.account?.name} />
+            <AccountSecurity
+              email={auth.account?.email}
+              name={auth.account?.name}
+              hasPassword={auth.account?.has_password !== false}
+            />
           )}
           {page === "help" && <Help />}
           <Previews page={page} />
@@ -435,6 +439,32 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
       )}
     </div>
   );
+}
+
+/** Local keys that hold one account's workspace state. */
+const SCOPED = ["studio-project"];
+
+/**
+ * Drop every trace of the previous account's workspace when the signed-in account changes.
+ *
+ * Browser storage is shared by whoever uses this browser, so a stale project identifier from
+ * another account must never survive a switch, even though the server would refuse it anyway.
+ */
+function useAccountScope(loaded: boolean, email: string | null) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    // Until the session answer arrives the account is unknown, not absent. Acting on the
+    // unknown state would wipe the signed-in account's own project on every reload.
+    if (!loaded) return;
+    const previous = localStorage.getItem("studio-account");
+    if (previous !== (email ?? null)) {
+      for (const key of SCOPED) localStorage.removeItem(key);
+      if (email) localStorage.setItem("studio-account", email);
+      else localStorage.removeItem("studio-account");
+    }
+    setReady(true);
+  }, [loaded, email]);
+  return ready;
 }
 
 function Root() {
@@ -462,8 +492,9 @@ function Root() {
     window.addEventListener("auth-required", expired);
     return () => window.removeEventListener("auth-required", expired);
   }, []);
+  const scoped = useAccountScope(auth !== null, auth?.account?.email ?? null);
   const theme = localStorage.getItem("studio-theme") === "dark" ? " dark" : "";
-  if (!auth)
+  if (!auth || !scoped)
     return (
       <div className={"app" + theme}>
         <div className="boot" role="status">
@@ -492,6 +523,7 @@ function Root() {
     );
   return (
     <Shell
+      key={auth.account?.email ?? "anonymous"}
       auth={auth}
       onSignOut={() => {
         api("/auth/logout", { method: "POST" })

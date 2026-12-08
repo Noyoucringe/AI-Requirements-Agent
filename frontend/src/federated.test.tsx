@@ -196,3 +196,47 @@ it("reports a provider account whose address does not match, and links nothing",
   expect((await screen.findByRole("alert")).textContent).toMatch(/different email address/);
   expect(screen.getByRole("button", { name: "Link Google" })).toBeTruthy();
 });
+
+it("offers registration only when the server enables it, and keeps Microsoft unavailable", () => {
+  const { unmount } = render(<Login configured federated={offered} onSignedIn={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+  unmount();
+  render(
+    <Login configured federated={{ ...offered, registration: true }} onSignedIn={vi.fn()} />,
+  );
+  expect(googleButton().textContent).toContain("register on first use");
+  fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
+  expect(screen.getByRole("button", { name: /Sign up with Google/ })).toBeTruthy();
+  expect(screen.getByText("No separate password required.")).toBeTruthy();
+  // Back to sign-in, with the password form intact.
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(screen.getByLabelText("Password")).toBeTruthy();
+});
+
+it("registers a new Google user and never asks a Google-only account for a password", async () => {
+  const fetcher = vi.fn<Fetch>(async () =>
+    Response.json({ authenticated: true, enforced: true, csrf: "c1" }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  federatedToken.mockResolvedValue("verified-id-token");
+  const onSignedIn = vi.fn();
+  render(
+    <Login configured federated={{ ...offered, registration: true }} onSignedIn={onSignedIn} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
+  fireEvent.click(screen.getByRole("button", { name: /Sign up with Google/ }));
+  await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
+  expect(fetcher.mock.calls[0][0]).toBe("/api/auth/federated");
+
+  cleanup();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<Fetch>(async () => Response.json({ ...connected(true), password: { linked: false, label: "Email and password" } })),
+  );
+  setCsrf("c1");
+  render(<AccountSecurity email="user.a@gmail.com" name="User A" hasPassword={false} />);
+  expect(await screen.findByText(/signs in with Google only/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Unlink Google" }));
+  expect(screen.getByText(/no QCOE password, so there is nothing to confirm/)).toBeTruthy();
+  expect(screen.queryByLabelText("Account password")).toBeNull();
+});

@@ -17,13 +17,15 @@ from uuid import uuid4
 from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import OperationFailure
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
 
 # Federated sign-in providers that may be stored. Only Google can sign in in this build.
 PROVIDERS = ["google.com", "microsoft.com"]
+ROLES = ["administrator", "member"]
+ACCOUNT_STATUS = ["active", "suspended"]
 REVIEW = ["pending", "approved", "rejected"]
 ANALYSIS = ["queued", "processing", "failing", "failed", "completed"]
 SOURCE = ["queued", "processing", "extracted", "failed"]
@@ -90,11 +92,21 @@ VALIDATORS = {
         updated_at=DATE,
     ),
     "accounts": doc(
-        ["_id", "password_hash", "name"],
+        ["_id", "name"],
         _id={"bsonType": "string", "minLength": 3, "maxLength": 254},
-        password_hash={"bsonType": "string", "pattern": "^scrypt\\$"},
+        # Stable identifier used for project ownership. The email `_id` stays the lookup key,
+        # so every existing record and reference keeps working.
+        account_id=S,
+        # Absent on a Google-only account. No account ever stores a fabricated hash.
+        password_hash={"bsonType": ["string", "null"], "pattern": "^scrypt\\$"},
         name=TEXT,
         organization_id=S,
+        role={"enum": ROLES},
+        status={"enum": ACCOUNT_STATUS},
+        email_verified={"bsonType": "bool"},
+        registration_method={"enum": [*PROVIDERS, "password"]},
+        # Raised when an identity is unlinked, so sessions bound to the old linking state die.
+        identity_generation=COUNT,
         # Federated identities an operator explicitly linked to this account. An identity that
         # exists in Firebase grants nothing until it appears here.
         identities={
@@ -128,7 +140,17 @@ VALIDATORS = {
         created_at=DATE,
         expires_at=DATE,
     ),
-    "projects": named("project_id"),
+    "projects": {
+        "$jsonSchema": {
+            **named("project_id")["$jsonSchema"],
+            "properties": {
+                **named("project_id")["$jsonSchema"]["properties"],
+                # The account that owns this project. Absent on records created before
+                # ownership existed; those stay administrator-only until an operator assigns one.
+                "owner_account_id": OPT_S,
+            },
+        }
+    },
     "features": named("feature_id", ["project_id"]),
     "releases": named("release_id", ["project_id"]),
     "analysis_sessions": doc(
@@ -229,6 +251,7 @@ VALIDATORS = {
 INDEXES = {
     "organizations": [("organization_id_unique", [("organization_id", ASCENDING)], {"unique": True})],
     "accounts": [
+        ("account_id_unique", [("account_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"account_id": {"$type": "string"}}}),
         # One Firebase identity belongs to at most one account, so a linked identity can never
         # be reassigned by linking it somewhere else.
         (
@@ -245,6 +268,7 @@ INDEXES = {
     ],
     "projects": [
         ("project_id_unique", [("project_id", ASCENDING)], {"unique": True}),
+        ("owner_account_id", [("owner_account_id", ASCENDING)], {}),
         (
             "organization_name_unique",
             [("organization_id", ASCENDING), ("normalized_name", ASCENDING)],
@@ -451,7 +475,51 @@ async def _migrate_identities(db):
     )
 
 
-async def migrate_legacy(db, org_id):
+async def _migrate_accounts(db, cfg=None):
+    """Give every existing account a stable identifier and its administrator role.
+
+    Accounts that predate self-registration were provisioned by an operator, so they are
+    administrators. Nothing is removed and no existing value is replaced.
+    """
+    async for row in db.accounts.find({"account_id": {"$exists": False}}, {"_id": 1}):
+        await db.accounts.update_one(
+            {"_id": row["_id"], "account_id": {"$exists": False}},
+            {"$set": {"account_id": "ACC-" + uuid4().hex}},
+        )
+    await db.accounts.update_many({"role": {"$exists": False}}, {"$set": {"role": "administrator"}})
+    await db.accounts.update_many({"status": {"$exists": False}}, {"$set": {"status": "active"}})
+    await db.accounts.update_many(
+        {"email_verified": {"$exists": False}}, {"$set": {"email_verified": True}}
+    )
+    await db.accounts.update_many(
+        {"registration_method": {"$exists": False}}, {"$set": {"registration_method": "password"}}
+    )
+    await db.accounts.update_many(
+        {"identity_generation": {"$exists": False}}, {"$set": {"identity_generation": 0}}
+    )
+
+
+async def _migrate_project_owners(db, cfg=None):
+    """Assign existing projects to an explicitly configured administrator, if there is one.
+
+    Never to a newly registered user: with no configured owner the projects simply stay without
+    one, which keeps them visible to administrators only.
+    """
+    unowned = await db.projects.count_documents({"owner_account_id": {"$exists": False}})
+    if not unowned:
+        return
+    email = ((getattr(cfg, "auth_migration_owner_email", "") or "").strip().lower()) if cfg else ""
+    query = {"_id": email} if email else {"role": "administrator"}
+    owners = await db.accounts.find(query, {"account_id": 1}).to_list()
+    if len(owners) != 1 or not owners[0].get("account_id"):
+        return
+    await db.projects.update_many(
+        {"owner_account_id": {"$exists": False}},
+        {"$set": {"owner_account_id": owners[0]["account_id"]}},
+    )
+
+
+async def migrate_legacy(db, org_id, cfg=None):
     """Additive backfills only: no record is removed or has an existing value replaced."""
     await _migrate_session_titles(db)
     await _migrate_counter(db)
@@ -459,13 +527,15 @@ async def migrate_legacy(db, org_id):
     await _migrate_session_fields(db)
     await _migrate_evaluations(db)
     await _migrate_identities(db)
+    await _migrate_accounts(db, cfg)
+    await _migrate_project_owners(db, cfg)
 
 
 async def initialize(db, cfg, migrate_context=None):
     """Idempotent startup initialization. Returns the workspace organization and migration status."""
     await db.command("ping")
     org = await initialize_organization(db, cfg)
-    await migrate_legacy(db, org["organization_id"])
+    await migrate_legacy(db, org["organization_id"], cfg)
     migration = await migrate_context(db, org["organization_id"]) if migrate_context else {}
     # Context mapping may create a legacy project; give it the organization too.
     await _migrate_organization(db, org["organization_id"])
@@ -475,7 +545,7 @@ async def initialize(db, cfg, migrate_context=None):
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

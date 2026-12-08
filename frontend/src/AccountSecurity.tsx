@@ -17,7 +17,16 @@ type Pending = { provider: ConnectedProvider; action: "link" | "unlink" };
 
 const keyOf = (provider: string) => provider.replace(/\..*$/, "") as ProviderKey;
 
-export function AccountSecurity({ email, name }: { email?: string; name?: string }) {
+export function AccountSecurity({
+  email,
+  name,
+  hasPassword = true,
+}: {
+  email?: string;
+  name?: string;
+  /** False for a Google-only account: it has no password to confirm. */
+  hasPassword?: boolean;
+}) {
   const [state, setState] = useState<Connected | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -51,7 +60,7 @@ export function AccountSecurity({ email, name }: { email?: string; name?: string
    */
   async function confirm(e: FormEvent) {
     e.preventDefault();
-    if (!pending || !password) return;
+    if (!pending || (hasPassword && !password)) return;
     const { provider, action } = pending;
     setBusy(true);
     setError("");
@@ -125,9 +134,16 @@ export function AccountSecurity({ email, name }: { email?: string; name?: string
               </span>
               <div>
                 <b>{state.password.label}</b>
-                <span>Always available. It cannot be removed from this screen.</span>
+                <span>
+                  {state.password.linked
+                    ? "Always available. It cannot be removed from this screen."
+                    : "Not set. This account signs in with Google only."}
+                </span>
               </div>
-              <Status value="Enabled" tone="ok" />
+              <Status
+                value={state.password.linked ? "Enabled" : "Not set"}
+                tone={state.password.linked ? "ok" : "neu"}
+              />
             </div>
             {state.providers.map((p) => (
               <div className="linked" key={p.provider}>
@@ -188,20 +204,30 @@ export function AccountSecurity({ email, name }: { email?: string; name?: string
           }
         >
           <form className="stack-v gap-sm" onSubmit={confirm}>
-            <div className="field">
-              <label htmlFor="confirm-password">Account password</label>
-              <input
-                id="confirm-password"
-                className="input"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                disabled={busy}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </div>
+            {hasPassword ? (
+              <div className="field">
+                <label htmlFor="confirm-password">Account password</label>
+                <input
+                  id="confirm-password"
+                  className="input"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  disabled={busy}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+            ) : (
+              <p className="meta">
+                This account has no QCOE password, so there is nothing to confirm here.
+              </p>
+            )}
             <div className="row gap-sm">
-              <button className="btn primary" type="submit" disabled={busy || !password}>
+              <button
+                className="btn primary"
+                type="submit"
+                disabled={busy || (hasPassword && !password)}
+              >
                 {busy && <span className="spin" aria-hidden />}
                 {busy
                   ? "Working…"

@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .access import project_filter, require_administrator
 from .ai import Provider, Usage
 from .auth import RequireSession, make_router
 from .catalog import CONTEXT, migrate, router, validate
@@ -233,6 +234,8 @@ def make_app(cfg=None, provider=None, verifier=None):
 
     @app.put("/api/settings")
     async def update(body: Preferences):
+        # Shared provider configuration and credentials are an administrator concern.
+        require_administrator()
         store = app.state.store
         current = await store.prefs()
         name = choose(body.provider or current["provider"])
@@ -262,6 +265,7 @@ def make_app(cfg=None, provider=None, verifier=None):
     @app.post("/api/settings/test")
     async def connection(body: ProviderTest | None = None):
         """Basic connectivity and structured-output compatibility are reported separately."""
+        require_administrator()
         name, model, _prefs = await selection(body)
         target = cfg.resolve(name, validate_model(model))
         await provider.reachable(target)
@@ -484,7 +488,10 @@ def make_app(cfg=None, provider=None, verifier=None):
         scoped to one project of the workspace organization."""
         store = app.state.store
         query = {"organization_id": store.org_id, "project_id": project_id}
-        if not await store.db.projects.find_one(query, {"_id": 1}):
+        # Ownership is checked here, so a project the caller does not own is simply not found,
+        # whatever identifier the request carries. Every requirement, analysis, evidence,
+        # history, decision, rewrite, reevaluation and deletion route passes through this.
+        if not await store.db.projects.find_one({**query, **project_filter()}, {"_id": 1}):
             raise Problem("Project was not found.", 404)
         for kind, key, value in (("features", "feature_id", feature_id), ("releases", "release_id", release_id)):
             if value:
@@ -599,6 +606,9 @@ def make_app(cfg=None, provider=None, verifier=None):
 
     async def ready(rid, project_id):
         store = app.state.store
+        # The project is authorized first: an unauthorized project is not found, so a guessed
+        # requirement identifier cannot be probed against someone else's workspace.
+        await scope(project_id)
         item = await store.get(rid)
         if item.get("project_id") != project_id or item.get("organization_id") != store.org_id:
             raise Problem("Requirement was not found in this project.", 404)

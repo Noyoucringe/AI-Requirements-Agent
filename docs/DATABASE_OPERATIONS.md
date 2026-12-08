@@ -15,7 +15,13 @@ Startup runs `schema.initialize` every time. It is idempotent and never deletes 
    - a legacy project, feature and release for analyses created before projects existed;
    - an empty `identities` list on accounts and `provider: "password"` on existing sign-in
      sessions, so federated linking has somewhere to write. No identity is ever created by a
-     migration, and no account is modified in any other way.
+     migration, and no account is modified in any other way;
+   - a stable `account_id`, the `administrator` role, `active` status, verified email and
+     `password` registration method on accounts that predate self-registration;
+   - `owner_account_id` on projects that predate ownership, taken from
+     `AUTH_MIGRATION_OWNER_EMAIL` or, when that is empty, from the single administrator. With
+     several administrators and no configured owner the projects stay unowned, which keeps
+     them visible to administrators only. A newly registered user is never given them.
 3. **Indexes**: creates the declared indexes and drops only the listed version 1 indexes they replace.
 4. **Validators**: applies `$jsonSchema` validators with `validationLevel: moderate`.
 5. **Metadata**: records the schema version in `schema_metadata`.

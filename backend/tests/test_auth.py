@@ -75,6 +75,7 @@ def test_protected_routes_require_a_session(secured):
         # The sign-in screen learns which federated providers are offered, and nothing else.
         assert state["federated"] == {
             "enabled": False,
+            "registration": False,
             "providers": {
                 "google": {
                     "available": False,
@@ -105,6 +106,8 @@ def test_sign_in_session_csrf_and_logout(secured):
             "name": "Reviewer",
             "providers": [],
             "last_login_provider": "password",
+            "role": "administrator",
+            "has_password": True,
         }
         assert PASSWORD not in str(body) and "hash" not in str(body) and "scrypt" not in str(body)
         cookie = ok.headers["set-cookie"].lower()

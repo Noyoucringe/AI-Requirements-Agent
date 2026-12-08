@@ -3,6 +3,7 @@ import {
   Eye,
   EyeOff,
   FileSearch,
+  FolderLock,
   Gauge,
   Layers,
   ShieldCheck,
@@ -46,6 +47,7 @@ export function Login({
   federated?: FederatedStatus;
   onSignedIn: (state: AuthState) => void;
 }) {
+  const [registering, setRegistering] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -56,6 +58,7 @@ export function Login({
   // Google is offered only when the server can verify its tokens and this build has the
   // Firebase web configuration. Either half missing means the button would always fail.
   const google = Boolean(federated?.providers?.google?.available) && clientConfigured;
+  const selfRegistration = google && Boolean(federated?.registration);
   const emailError = !email.trim()
     ? "Enter your email address."
     : !EMAIL.test(email.trim())
@@ -124,6 +127,54 @@ export function Login({
         <p className="auth-foot">© Thought Frameworks · QCOE Requirements Studio</p>
       </aside>
       <main className="auth-form-wrap">
+        {registering ? (
+          <div className="auth-form" aria-label="Create account">
+            <div className="stack-v gap-sm">
+              <h2>Create account</h2>
+              <p className="t2">Get started with QCOE.</p>
+            </div>
+            {error && (
+              <Note tone="bad" role="alert">
+                {error}
+              </Note>
+            )}
+            <button
+              type="button"
+              className="btn lg sso-wide"
+              disabled={!!sso}
+              onClick={federatedSignIn}
+            >
+              {sso === "google" ? (
+                <span className="spin" aria-hidden />
+              ) : (
+                <ProviderMark provider="google" size={20} />
+              )}
+              {sso === "google" ? "Creating your workspace…" : "Sign up with Google"}
+            </button>
+            <p className="meta center">No separate password required.</p>
+            <ul className="auth-points">
+              <li>
+                <ShieldCheck aria-hidden /> Verified Google identity
+              </li>
+              <li>
+                <FolderLock aria-hidden /> Private project access
+              </li>
+            </ul>
+            <p className="meta center">
+              Already registered?{" "}
+              <button
+                type="button"
+                className="linkbtn"
+                onClick={() => {
+                  setRegistering(false);
+                  setError("");
+                }}
+              >
+                Sign in
+              </button>
+            </p>
+          </div>
+        ) : (
         <form className="auth-form" onSubmit={submit} noValidate aria-label="Sign in">
           <div className="stack-v gap-sm">
             <h2>Welcome back</h2>
@@ -222,11 +273,26 @@ export function Login({
                 Google
               </span>
               <small>
-                {sso === "google" ? "Signing in…" : google ? "Continue with Google" : "Coming soon"}
+                {sso === "google"
+                  ? "Signing in…"
+                  : !google
+                    ? "Coming soon"
+                    : selfRegistration
+                      ? "Sign in, or register on first use"
+                      : "Continue with Google"}
               </small>
             </button>
           </div>
+          {selfRegistration && (
+            <p className="meta center">
+              New to QCOE?{" "}
+              <button type="button" className="linkbtn" onClick={() => setRegistering(true)}>
+                Create an account
+              </button>
+            </p>
+          )}
         </form>
+        )}
       </main>
     </div>
   );

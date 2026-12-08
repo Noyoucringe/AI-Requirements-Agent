@@ -1,6 +1,6 @@
 # Requirements Studio database schema
 
-Schema version 3. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
+Schema version 4. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
 
 The database is a single native MongoDB instance on loopback. No replica set or multi-document transactions are used, so every state change that must be atomic is a single-document update.
 
@@ -76,9 +76,15 @@ Required fields are marked with an asterisk (\*) and are validated by MongoDB `$
 | Field | Type | Notes |
 | --- | --- | --- |
 | _id\* | string | Lower-case email |
-| password_hash\* | string `scrypt$…` | Never returned by any API |
+| password_hash | string `scrypt$…` | Optional: absent on a Google-only account. Never returned by any API, and never fabricated |
 | name\* | string | |
 | organization_id | string | Set by `backend.account` or the startup backfill |
+| account_id | string | Stable identifier used for project ownership; `_id` stays the lookup key |
+| role | `administrator` `member` | Members reach only their own projects |
+| status | `active` `suspended` | A suspended account's existing sessions stop working |
+| email_verified | bool | |
+| registration_method | `password` `google.com` | How the account came into being |
+| identity_generation | int ≥ 0 | Raised on unlink; sessions are bound to it |
 | identities | array (≤ 8) | Linked federated identities; at most one per provider |
 | last_login_provider | `password` `google.com` `microsoft.com` | Last successful sign-in method |
 | last_login_at | date | |
@@ -94,6 +100,9 @@ only by the authenticated, password-confirmed linking route; see
 `_id`\* (SHA-256 of the cookie token), `email`\*, `csrf`\*, `provider` (`password` or the federated provider that issued it), `created_at`\*, `expires_at`\* (TTL index; also checked on every lookup).
 
 ### projects, features, releases
+Projects also carry `owner_account_id` (the creating account, or absent on records that predate
+ownership; those stay administrator-only until an operator assigns one).
+
 `project_id` / `feature_id` / `release_id`\*, `organization_id`\*, `project_id`\* (features and releases), `name`\* (≤ 240), `normalized_name`\* (NFKC, case-folded, whitespace collapsed), `description` (≤ 4,000), `created_at`\*, `updated_at`\*.
 
 ### analysis_sessions
@@ -182,6 +191,8 @@ The embedded window is bounded at 50 events. With content and evaluation snapsho
 | Collection | Index | Serves |
 | --- | --- | --- |
 | organizations | `organization_id` unique | Workspace lookup |
+| accounts | `account_id` unique partial | One stable identifier per account |
+| projects | `owner_account_id` | Listing a member's own projects |
 | accounts | `identities.key` unique partial | One federated identity belongs to exactly one account |
 | auth_sessions | `expires_at` TTL; `email`; `(email, provider)` | Expiry clean-up; signing out an account; ending one provider's sessions |
 | projects | `project_id` unique; `(organization_id, normalized_name)` unique | Lookup; organization-scoped names |

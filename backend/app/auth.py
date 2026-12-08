@@ -25,12 +25,25 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError
 
-from .federated import DENIED, KNOWN, PASSWORD, connected, identities_of, label, linked
+from .access import ACTIVE, ADMINISTRATOR, MEMBER, reset_caller, set_caller
+from .federated import (
+    DENIED,
+    GOOGLE,
+    KNOWN,
+    PASSWORD,
+    connected,
+    identities_of,
+    label,
+    linked,
+)
 from .models import Problem
 
 COOKIE = "qcoe_session"
 CSRF_HEADER = b"x-csrf-token"
 PUBLIC = {"/api/auth/login", "/api/auth/federated", "/api/auth/session", "/api/health"}
+# Shared provider configuration and credentials. Checked before the body is even parsed, so a
+# member gets the same refusal whatever they send.
+ADMIN_ONLY = {"/api/settings", "/api/settings/test"}
 SAFE = {"GET", "HEAD", "OPTIONS"}
 SCRYPT = {"n": 2**14, "r": 8, "p": 1}
 # A precomputed hash so an unknown email costs the same as a wrong password.
@@ -124,14 +137,18 @@ class Federated(BaseModel):
 
 
 class LinkIdentity(Federated):
-    """Linking needs the account's own password as fresh confirmation."""
+    """Linking needs the account's own password as fresh confirmation.
 
-    password: str = Field(min_length=1, max_length=512)
+    Empty is allowed only so a Google-only account, which has no password, can be answered by
+    the route rather than by request validation; the route still refuses a wrong one.
+    """
+
+    password: str = Field("", max_length=512)
 
 
 class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    password: str = Field(min_length=1, max_length=512)
+    password: str = Field("", max_length=512)
 
 
 def public_account(doc):
@@ -140,6 +157,8 @@ def public_account(doc):
         "name": doc.get("name") or doc["_id"].split("@")[0],
         "providers": [row["provider"] for row in identities_of(doc)],
         "last_login_provider": doc.get("last_login_provider"),
+        "role": doc.get("role") or "administrator",
+        "has_password": bool(doc.get("password_hash")),
     }
 
 
@@ -163,14 +182,21 @@ async def current(db, token):
     if expires <= datetime.now(UTC):
         await db.auth_sessions.delete_one({"_id": key})
         return None
+    account = await db.accounts.find_one({"_id": session["email"]})
+    # A deleted or suspended account cannot keep using a session it was already issued.
+    if not account or (account.get("status") or ACTIVE) != ACTIVE:
+        await db.auth_sessions.delete_one({"_id": key})
+        return None
     provider = session.get("provider", PASSWORD)
     if provider in KNOWN:
-        owner = await db.accounts.find_one(
-            {"_id": session["email"], "identities.provider": provider}, {"_id": 1}
-        )
-        if not owner:
+        # The link must still exist, and must be the same linking generation the session was
+        # bound to: relinking after an unlink does not revive the old session.
+        if not linked(account, provider) or account.get("identity_generation", 0) != session.get(
+            "generation", 0
+        ):
             await db.auth_sessions.delete_one({"_id": key})
             return None
+    session["account"] = account
     return session
 
 
@@ -211,8 +237,15 @@ class RequireSession:
             sent = dict(scope["headers"]).get(CSRF_HEADER, b"").decode("latin1")
             if not sent or not sent.isascii() or not hmac.compare_digest(sent, session["csrf"]):
                 return await deny(403, "The request could not be verified. Reload and try again.")
+        if path in ADMIN_ONLY and scope["method"] not in SAFE:
+            if (session["account"].get("role") or ADMINISTRATOR) != ADMINISTRATOR:
+                return await deny(403, "This operation is restricted to workspace administrators.")
         scope.setdefault("state", {})["account"] = session["email"]
-        return await self.app(scope, receive, send)
+        token = set_caller(session["account"])
+        try:
+            return await self.app(scope, receive, send)
+        finally:
+            reset_caller(token)
 
 
 def make_router(cfg):
@@ -248,6 +281,8 @@ def make_router(cfg):
                 "email": account["_id"],
                 "csrf": csrf,
                 "provider": provider,
+                "account_id": account.get("account_id"),
+                "generation": account.get("identity_generation", 0),
                 "created_at": issued,
                 "expires_at": expires,
             }
@@ -274,6 +309,15 @@ def make_router(cfg):
     def verifier(request):
         return request.app.state.verifier
 
+    def allowed_to_register(email):
+        """An optional allowlist for controlled internal testing. Empty means no allowlist."""
+        entries = [e.strip().lower() for e in cfg.auth_registration_allowlist.split(",")]
+        entries = [e for e in entries if e]
+        if not entries:
+            return True
+        domain = email.rpartition("@")[2]
+        return email in entries or domain in entries or ("@" + domain) in entries
+
     async def signed_in(request):
         """The account of the caller's session. RequireSession has already validated it."""
         db = request.app.state.store.db
@@ -284,7 +328,15 @@ def make_router(cfg):
         return db, account
 
     def confirm(request, account, password):
-        """Fresh password confirmation, throttled like a sign-in."""
+        """Fresh password confirmation, throttled like a sign-in.
+
+        A Google-only account has no password, so it is never asked for one; its session is
+        already proof of the provider sign-in that created it.
+        """
+        if not account.get("password_hash"):
+            if password:
+                raise Problem("This account signs in with Google and has no password.", 400)
+            return
         client = request.client.host if request.client else "local"
         key = f"{client}|confirm|{account['_id']}"
         if throttle.blocked(key):
@@ -345,8 +397,10 @@ def make_router(cfg):
                 status_code=503,
             )
         account = await db.accounts.find_one({"_id": email})
-        stored = account["password_hash"] if account else dummy_hash()
-        if not verify_password(body.password, stored) or not account:
+        # A Google-only account has no hash. It takes the same path, the same work and the same
+        # answer as an unknown address, so password login reveals nothing about either.
+        stored = (account or {}).get("password_hash") or dummy_hash()
+        if not verify_password(body.password, stored) or not account or not account.get("password_hash"):
             throttle.fail(key)
             return JSONResponse({"detail": "Incorrect email or password."}, status_code=401)
         throttle.clear(key)
@@ -377,12 +431,7 @@ def make_router(cfg):
             raise
         account = await db.accounts.find_one({"identities.key": identity.key})
         if not account:
-            throttle.fail(key)
-            raise Problem(
-                f"No workspace account has linked this {label(identity.provider)} identity. Sign "
-                "in with your email and password, then link it in Account & Security.",
-                403,
-            )
+            account = await register(db, identity, key, request.app.state.store.org_id)
         # The key alone proves provider and Firebase UID. Confirm the whole stored binding,
         # including the provider's own subject, so a reused UID or a rewritten row cannot
         # authorize a different identity than the one the account owner linked.
@@ -392,6 +441,65 @@ def make_router(cfg):
             raise Problem(DENIED, 403)
         throttle.clear(key)
         return await start(db, account, response, identity.provider, identity)
+
+    async def register(db, identity, key, org_id):
+        """Create an account for a verified identity nobody has linked, if policy allows it.
+
+        Everything here is decided by the server from the verified token: the caller supplies
+        no email, no name and no role. Without self-registration this simply refuses, which is
+        the behaviour every earlier release had.
+        """
+        unknown = (
+            f"No workspace account has linked this {label(identity.provider)} identity. Sign "
+            "in with your email and password, then link it in Account & Security."
+        )
+        if not cfg.auth_google_self_registration_enabled or identity.provider != GOOGLE:
+            throttle.fail(key)
+            raise Problem(unknown, 403)
+        if not allowed_to_register(identity.email):
+            throttle.fail(key)
+            raise Problem(
+                "This workspace is not open for registration with that email address.", 403
+            )
+        existing = await db.accounts.find_one({"_id": identity.email}, {"_id": 1})
+        if existing:
+            # The address already belongs to a workspace account that has not linked this
+            # identity. Matching addresses never merge accounts; the owner must link it with
+            # their password from Account & Security.
+            throttle.fail(key)
+            raise Problem(
+                "An account already exists for that email address. Sign in with your password "
+                f"and link {label(identity.provider)} in Account & Security.",
+                409,
+            )
+        issued = datetime.now(UTC)
+        document = {
+            "_id": identity.email,
+            "account_id": "ACC-" + secrets.token_hex(16),
+            "name": identity.name or identity.email.split("@")[0],
+            "organization_id": org_id,
+            # A Google-only account has no password hash at all, fabricated or otherwise.
+            "role": MEMBER,
+            "status": ACTIVE,
+            "email_verified": True,
+            "registration_method": identity.provider,
+            "identity_generation": 0,
+            "identities": [identity.record()],
+            "created_at": issued,
+            "updated_at": issued,
+        }
+        try:
+            await db.accounts.insert_one(document)
+        except DuplicateKeyError:
+            # Two registrations of the same identity or address raced. The unique indexes
+            # decide; the loser uses whatever the winner created rather than making a second
+            # account for the same person.
+            account = await db.accounts.find_one({"identities.key": identity.key})
+            if not account:
+                throttle.fail(key)
+                raise Problem(unknown, 403) from None
+            return account
+        return await db.accounts.find_one({"_id": identity.email})
 
     @router.get("/identities")
     async def identities(request: Request):
@@ -453,10 +561,20 @@ def make_router(cfg):
         confirm(request, account, body.password)
         if not linked(account, provider):
             raise Problem(f"{label(provider)} is not linked to this account.", 404)
+        remaining = [row for row in identities_of(account) if row["provider"] != provider]
+        if not account.get("password_hash") and not remaining:
+            raise Problem(
+                f"{label(provider)} is the only way to sign in to this account. Ask an "
+                "administrator to add a password before removing it.",
+                409,
+            )
         await db.accounts.update_one(
             {"_id": account["_id"]},
             {
                 "$pull": {"identities": {"provider": provider}},
+                # Raising the generation kills every session bound to the old linking state,
+                # including any that a concurrent sign-in inserted after the sweep below.
+                "$inc": {"identity_generation": 1},
                 "$set": {"updated_at": datetime.now(UTC)},
             },
         )

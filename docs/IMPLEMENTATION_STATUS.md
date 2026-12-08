@@ -392,3 +392,64 @@ test may hold. The sanitized API answer for any credential failure is covered se
 
 Password authentication, existing workspace data, schema version 3 and its documents, UI styling
 and all previously delivered behaviour. Microsoft remains unimplemented; no database was reset.
+
+## Google self-registration and user-scoped workspace access, 8 December 2026
+
+Built on `5530ff2`. Schema version 4, additive only; no database was reset and no stored record
+was removed or had an existing value replaced.
+
+### Implemented
+
+- **Self-registration**, off unless `AUTH_GOOGLE_SELF_REGISTRATION_ENABLED=true`. A verified
+  Google identity nobody has linked creates an ordinary **member** account with no password
+  hash, no administrative rights and an empty workspace, then receives the ordinary session.
+  Everything is taken from the verified token; the request carries no email, name or role. An
+  optional `AUTH_REGISTRATION_ALLOWLIST` of addresses or domains narrows who may register.
+  Registration is not restricted to one company domain.
+- **No takeover, no duplicates.** A Google address that already belongs to a workspace account
+  answers 409 and directs the owner to link it with their password. Concurrent registrations of
+  one identity or address are decided by the unique indexes, and the loser uses what the winner
+  created.
+- **Google-only accounts.** Password login refuses an account with no hash on exactly the same
+  path and with the same message as an unknown address. *Account & Security* reports the real
+  method, never asks for a password that does not exist, and refuses to unlink the last way in.
+- **Schema v4.** Accounts gain `account_id`, `role`, `status`, `email_verified`,
+  `registration_method` and `identity_generation`; `password_hash` becomes optional. Projects
+  gain `owner_account_id`. New unique partial index on `account_id` and an owner index on
+  projects. Migrations give existing accounts a stable id and the administrator role, and assign
+  existing projects to `AUTH_MIGRATION_OWNER_EMAIL` or the single administrator — never to a
+  newly registered user; with several administrators and no configured owner they stay unowned,
+  which keeps them administrator-only.
+- **User-level authorization.** A context variable publishes the authenticated account, and
+  every project resolution adds an ownership filter, so a member reaches only their own
+  projects and everything beneath them. Requirement, analysis, evidence, history, decision,
+  rewrite, reevaluation, feature, release and deletion routes all pass through it; an
+  unauthorized identifier is simply not found. Shared provider configuration and the connection
+  test are administrator-only, refused before the request body is parsed.
+- **Session binding.** Sessions record `account_id` and the linking generation. A suspended or
+  deleted account, an unlinked provider, or a relink after an unlink all invalidate them.
+- **Interface.** A Create an account link, a dedicated registration panel with Sign up with
+  Google, back-navigation to sign-in, loading states, sanitized errors, and first-time
+  registration messaging on the login button. Switching accounts clears the stored project and
+  remounts the workspace, so one account's state cannot survive into another's.
+
+### Verification results
+
+| Check | Actual result |
+| --- | --- |
+| Full backend suite including real cached media and the Edge browser test | 169 passed, 1 opt-in live test deselected, in 306.65 s |
+| New `test_accounts.py` | 15 passed: first registration, direct re-sign-in, registration disabled, allowlist, password-account collision, simultaneous registration, Google-only password rejection, last-method protection, revoked and unverified tokens registering nothing, suspended account losing its session, empty new workspace, cross-user project/requirement/analysis/feature/rename/delete attempts refused, administrator settings refused to members, administrator keeping the workspace, legacy project migration, logout |
+| Frontend tests | 42 passed across 7 files (2 new: registration gating and the Google-only Account & Security view) |
+| TypeScript, ESLint, production Vite build | Passed |
+| Ruff check, `pip check`, npm audit | Passed; 0 vulnerabilities |
+| Live Google registration with real accounts | **Not verified.** It needs the operator's browser and two real Google accounts. |
+
+### Limitations
+
+- Per-account inference and upload quotas are **not** implemented. Define them before opening
+  registration beyond controlled internal testing.
+- There is no administrator interface for roles, suspension or quotas; those fields are set in
+  MongoDB by an operator.
+- Organization multi-tenancy is deliberately not implemented; ownership is per project within
+  the single workspace.
+- Microsoft remains unimplemented and marked *Coming soon*.

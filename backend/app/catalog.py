@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from pymongo.errors import DuplicateKeyError
 
+from .access import account_id, project_filter, restrict_projects, visible_project_ids
 from .db import now, uid
 from .models import Problem, Short, Strict
 
@@ -32,7 +33,9 @@ async def validate(db, context, org_id):
     feature and release both belong to that project. MongoDB validators cannot enforce this."""
     if any(not isinstance(context.get(key), str) or not context[key] for key in CONTEXT):
         raise Problem("Select a project, feature and release.", 422)
-    if not await db.projects.find_one({"project_id": context["project_id"], "organization_id": org_id}):
+    if not await db.projects.find_one(
+        {"project_id": context["project_id"], "organization_id": org_id, **project_filter()}
+    ):
         raise Problem("Project was not found.", 422)
     for kind in ("features", "releases"):
         if not await db[kind].find_one(
@@ -44,6 +47,7 @@ async def validate(db, context, org_id):
 
 async def save(db, kind, body, org_id, identifier=None):
     key = KEYS[kind]
+    reach = project_filter()
     values = body.model_dump(exclude={"project_id"})
     values.update(normalized_name=normalized(body.name), updated_at=now())
     if not values["normalized_name"]:
@@ -52,21 +56,31 @@ async def save(db, kind, body, org_id, identifier=None):
         raise Problem("Description is limited to 4,000 characters.", 422)
     try:
         if identifier:
+            owned = reach if kind == "projects" else {}
+            if kind != "projects" and reach:
+                parent = await db[kind].find_one({key: identifier}, {"project_id": 1})
+                if not parent or not await db.projects.find_one(
+                    {"project_id": parent.get("project_id"), **reach}, {"_id": 1}
+                ):
+                    raise Problem("Record was not found.", 404)
             result = await db[kind].update_one(
-                {key: identifier, "organization_id": org_id}, {"$set": values}
+                {key: identifier, "organization_id": org_id, **owned}, {"$set": values}
             )
             if not result.matched_count:
                 raise Problem("Record was not found.", 404)
         else:
             if kind != "projects":
                 if not isinstance(body.project_id, str) or not await db.projects.find_one(
-                    {"project_id": body.project_id, "organization_id": org_id}
+                    {"project_id": body.project_id, "organization_id": org_id, **reach}
                 ):
                     raise Problem("Select a valid parent project.", 422)
                 values["project_id"] = body.project_id
             identifier = uid(key.removesuffix("_id").upper())
             # Ownership is assigned by the server, never taken from the request.
             values.update({key: identifier, "organization_id": org_id, "created_at": values["updated_at"]})
+            if kind == "projects":
+                # The owner comes from the authenticated session, never from the request body.
+                values["owner_account_id"] = account_id()
             await db[kind].insert_one(values)
     except DuplicateKeyError:
         raise Problem("This name already exists in the selected scope.", 409) from None
@@ -153,6 +167,10 @@ async def listing(kind: Kind, request: Request, project_id: str | None = None):
     query = {"organization_id": store.org_id}
     if project_id:
         query["project_id"] = project_id
+    if kind == "projects":
+        query.update(project_filter())
+    else:
+        query = restrict_projects(query, await visible_project_ids(db, store.org_id))
     rows = await db[kind].find(query, {"_id": 0}).sort("name", 1).to_list()
     key = KEYS[kind]
     ids = [row[key] for row in rows]
@@ -194,9 +212,12 @@ async def create(kind: Kind, body: Creation, request: Request):
 @router.get("/{kind}/{identifier}")
 async def retrieve(kind: Kind, identifier: str, request: Request):
     store = request.app.state.store
-    row = await store.db[kind].find_one(
-        {KEYS[kind]: identifier, "organization_id": store.org_id}, {"_id": 0}
-    )
+    query = {KEYS[kind]: identifier, "organization_id": store.org_id}
+    if kind == "projects":
+        query.update(project_filter())
+    else:
+        query = restrict_projects(query, await visible_project_ids(store.db, store.org_id))
+    row = await store.db[kind].find_one(query, {"_id": 0})
     if not row:
         raise Problem("Record was not found.", 404)
     return row

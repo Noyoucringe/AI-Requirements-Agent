@@ -238,3 +238,63 @@ automated here.
 - One Firebase project, one Admin app, one web app configuration.
 - Service-account credentials, client secrets and ID tokens are never logged, returned by an API
   or written to browser storage, and the files holding them stay out of version control.
+
+## Self-registration and account types
+
+Self-registration is **off by default**. With `AUTH_GOOGLE_SELF_REGISTRATION_ENABLED=false` an
+unknown verified identity is refused exactly as in earlier releases.
+
+```ini
+AUTH_GOOGLE_SELF_REGISTRATION_ENABLED=false
+AUTH_REGISTRATION_ALLOWLIST=
+AUTH_MIGRATION_OWNER_EMAIL=
+```
+
+`AUTH_REGISTRATION_ALLOWLIST` is an optional comma-separated list of addresses or domains for
+controlled internal testing; empty means no allowlist. Registration is **not** restricted to any
+one company domain, so Gmail and Google Workspace accounts both work when policy allows them.
+Public-facing registration should stay disabled until the company authorizes it.
+
+When it is on, a verified Google identity that no account has linked creates a new account. The
+server decides everything from the verified token — the request carries no email, name or role:
+
+| Field | Value |
+| --- | --- |
+| `_id` | the verified, normalized Google address |
+| `account_id` | a fresh stable identifier used for project ownership |
+| `role` | `member` — never `administrator` |
+| `registration_method` | `google.com` |
+| `password_hash` | **absent**, not a fabricated or dummy hash |
+| `identities` | the one verified identity |
+
+The new account starts with zero projects, analyses, requirements and approvals, and receives
+the ordinary QCOE session. Signing in again with the same identity authenticates that account;
+no second account is ever created. Concurrent registrations of one identity or address are
+decided by the unique indexes, and the loser uses what the winner created.
+
+**An existing address is never taken over.** If the verified Google address already belongs to a
+workspace account that has not linked the identity, registration answers 409 and tells the
+owner to sign in with their password and link it from *Account & Security*. Matching addresses
+still merge nothing.
+
+**Google-only accounts.** Password sign-in refuses an account without a hash on exactly the same
+path, with the same work and the same message as an unknown address, so nothing is revealed.
+*Account & Security* reports the real method, never asks for a password that does not exist, and
+refuses to unlink the only remaining way in.
+
+## Private project ownership
+
+Every project records `owner_account_id` from the authenticated session. A member reaches only
+their own projects; an administrator keeps the whole workspace. The check lives in the server
+queries that resolve a project, so a member who edits a project, analysis, requirement, feature,
+release, evidence, history, decision, rewrite, reevaluation or deletion identifier in a request
+simply gets 404. Shared provider configuration and the connection test are administrator-only,
+refused before the request body is even parsed.
+
+Sessions are bound to the account's status and, for federated sessions, to the current linking
+generation, so suspending an account or unlinking a provider ends its sessions at once.
+
+### Still to do before unrestricted registration
+
+Per-account inference and upload quotas are **not** implemented. Define and enforce them before
+registration is opened beyond controlled internal testing.

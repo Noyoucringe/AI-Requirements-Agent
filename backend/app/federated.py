@@ -132,6 +132,9 @@ class Verifier:
         """Public, non-secret provider state for the sign-in screen and account settings."""
         return {
             "enabled": bool(self.available()),
+            "registration": bool(
+                self.available() and getattr(self.cfg, "auth_google_self_registration_enabled", False)
+            ),
             "providers": {
                 name: {
                     "available": p in self.available(),

@@ -30,10 +30,15 @@ export type Account = {
   /** Providers linked to this account, by identifier. Details live on the Account page. */
   providers?: string[];
   last_login_provider?: string | null;
+  role?: "administrator" | "member";
+  /** False for a Google-only account, which is never asked to confirm a password. */
+  has_password?: boolean;
 };
 /** Which federated providers the server can actually verify right now. */
 export type FederatedStatus = {
   enabled: boolean;
+  /** True when a verified, unknown Google identity may create its own account. */
+  registration?: boolean;
   providers: Record<
     string,
     { available: boolean; configured: boolean; implemented: boolean; label: string }

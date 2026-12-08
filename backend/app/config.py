@@ -107,6 +107,15 @@ class Settings(BaseSettings):
     google_application_credentials: str = Field("", max_length=1024)
     microsoft_tenant_id: str = Field("", max_length=200)
     federated_max_auth_age_minutes: float = Field(10, gt=0, le=120)
+    # Self-registration. Off by default: an unknown verified Google identity is refused, as in
+    # every earlier release. When on, a new account is created as an ordinary member with no
+    # administrative rights and no access to anyone else's projects. The allowlist is an
+    # optional comma-separated list of addresses or domains for controlled internal testing.
+    auth_google_self_registration_enabled: bool = False
+    auth_registration_allowlist: str = Field("", max_length=4000)
+    # Email of the existing administrator that owns projects created before ownership existed.
+    # Left empty, the single administrator is used; with several, projects stay unowned.
+    auth_migration_owner_email: str = Field("", max_length=254)
     backend_host: Literal["127.0.0.1", "localhost"] = "127.0.0.1"
     backend_port: int = Field(8000, ge=1, le=65535)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
