@@ -4,7 +4,7 @@ import logging
 import random
 import ssl
 from datetime import UTC, datetime
-from pathlib import Path
+from functools import cache
 from time import perf_counter
 
 import httpx
@@ -13,9 +13,9 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpe
 from pydantic import ValidationError
 
 from .models import Extraction, Groups, Problem, SessionSummary
+from .prompt_registry import REGISTRY, content_hash, prompt
 from .requirement_template import add_note, harmonize, keep_sources, merge
 
-PROMPTS = Path(__file__).parent / "prompts"
 log = logging.getLogger("requirements_studio.provider")
 
 # Categories a larger request can recover from by splitting rather than retrying.
@@ -309,13 +309,13 @@ class Provider:
             raise classify_status(exc).problem() from None
         return True
 
-    async def ask(self, target, system, payload, schema, usage=None, stage="inference"):
+    async def ask(self, target, system, payload, schema, usage=None, stage="inference", prompt_id=None):
         if self.slots.locked():
             raise Problem("The local provider queue is busy. Try again shortly.", 429, "busy")
         async with self.slots:
-            return await self._request(target, system, payload, schema, usage, stage)
+            return await self._request(target, system, payload, schema, usage, stage, prompt_id)
 
-    async def _request(self, target, system, payload, schema, usage=None, stage="inference"):
+    async def _request(self, target, system, payload, schema, usage=None, stage="inference", prompt_id=None):
         client = self.client(target)
         shape = provider_schema(schema)
         fmt = {}
@@ -328,8 +328,13 @@ class Provider:
                     "json_schema": {"name": schema.__name__, "schema": shape},
                 }
             }
+        instruction = (
+            " Return JSON matching the supplied response schema."
+            if target.output_mode == "json_schema"
+            else " Return JSON matching this schema: " + tight(shape)
+        )
         messages = [
-            {"role": "system", "content": system + " Return JSON matching this schema: " + tight(shape)},
+            {"role": "system", "content": system + instruction},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
         ]
         started = perf_counter()
@@ -364,6 +369,14 @@ class Provider:
         def finish(outcome):
             if usage is None:
                 return
+            trace = {}
+            if prompt_id:
+                trace = dict(
+                    prompt_id=prompt_id, prompt_version=REGISTRY[prompt_id].version,
+                    prompt_hash=content_hash(prompt_id), output_schema=schema.__name__,
+                    output_mode=target.output_mode, temperature=target.temperature,
+                    max_output_tokens=target.token_budget, validation_failures=state["schema"],
+                )
             usage.record(
                 provider=target.provider,
                 model=target.model,
@@ -375,6 +388,7 @@ class Provider:
                 retries=max(state["attempts"] - 1, 0),
                 duration_seconds=round(perf_counter() - started, 3),
                 at=datetime.now(UTC),
+                **trace,
                 **tokens,
             )
 
@@ -424,6 +438,9 @@ class Provider:
                 result = schema.model_validate_json(choice.message.content or "")
                 finish("succeeded")
                 return result
+            except asyncio.CancelledError:
+                finish("cancelled")
+                raise
             except (ValidationError, IndexError, TypeError) as exc:
                 state["schema"] += 1
                 if state["schema"] > target.retries:
@@ -439,7 +456,7 @@ class Provider:
                     {
                         "role": "user",
                         "content": "The previous response failed schema validation. Return complete valid JSON."
-                        + failed_fields(exc),
+                        + failed_fields(exc, schema),
                     }
                 )
             except APITimeoutError:
@@ -461,20 +478,33 @@ class Provider:
                     raise issue.problem() from None
 
     async def template(self, target, name, data, schema, usage=None, stage="inference"):
-        return await self.ask(target, prompt(name), data, schema, usage, stage)
+        system = prompt(name)
+        if schema.__name__ not in REGISTRY[name].schemas:
+            raise ValueError(f"Incompatible output schema for {name}.")
+        return await self.ask(target, system, data, schema, usage, stage, prompt_id=name)
 
 
-def failed_fields(exc):
+@cache
+def schema_fields(schema):
+    shape = provider_schema(schema)
+    return {
+        field for node in (shape, *shape.get("$defs", {}).values())
+        for field in node.get("properties", {})
+    }
+
+
+def failed_fields(exc, schema=Extraction):
     """Where a response broke the schema, so a retry can fix it. Values are not repeated."""
     if not isinstance(exc, ValidationError):
         return ""
     errors = exc.errors(include_url=False, include_context=False, include_input=False)[:5]
-    places = (".".join(map(str, e["loc"]))[:120] or "response" for e in errors)
-    return " Problems: " + "; ".join(f"{p} ({e['type']})" for p, e in zip(places, errors))
-
-
-def prompt(name):
-    return (PROMPTS / (name + ".txt")).read_text(encoding="utf8")
+    # Unknown property names and mapping keys can contain arbitrary provider text.
+    names = schema_fields(schema)
+    hints = []
+    for error in errors:
+        path = ".".join(str(key) if isinstance(key, int) or key in names else "field" for key in error["loc"])
+        hints.append(f"{path[:120] or 'response'} ({error['type']})")
+    return " Problems: " + "; ".join(hints)
 
 
 def batches(items, budget, weight):
@@ -575,9 +605,29 @@ def combine(target, other):
             target[1].append(ref)
 
 
+def obligation(content):
+    template = content["template"]
+    return {
+        "category": content["category"],
+        "description": content["description"],
+        "actor": template["story"]["as_a"]["value"],
+        "trigger": template["story"]["trigger"]["value"],
+        "goal": template["story"]["i_want_to"]["value"],
+        "preconditions": template["story"]["preconditions"],
+        "postconditions": template["story"]["postconditions"],
+        "behaviours": [r["behaviour"] for r in template["functional"]],
+        "in_scope": template["business"]["in_scope"],
+        "out_of_scope": template["business"]["out_of_scope"],
+        "dependencies": template["metadata"]["dependencies"],
+        "constraints": template["business"]["constraints"],
+        "criteria": [r["description"] for r in content["acceptance_criteria"]],
+    }
+
+
 async def analyze(provider, target, segments, sources, budget, stage, usage=None):
     rows = []
     summaries = []
+    by_obligation = {}
     room = headroom("extract", Extraction, budget)
     for i, chunk in enumerate(batches(segments, room, lambda s: serialized(s["text"]) + 120), 1):
         await stage(f"Analyzing source chunk {i}")
@@ -586,18 +636,13 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
             summaries.append({"session_title": result.session_title, "summary": result.summary})
             for item in result.requirements:
                 row = evidence(item, lookup, sources)
-                duplicate = next(
-                    (
-                        known
-                        for known in rows
-                        if known[0]["description"].casefold() == row[0]["description"].casefold()
-                    ),
-                    None,
-                )
+                signature = tight(obligation(row[0]))
+                duplicate = by_obligation.get(signature)
                 if duplicate:
                     combine(duplicate, row)
                 else:
                     rows.append(row)
+                    by_obligation[signature] = row
     await stage("Consolidating requirements")
     # Compare every block pair so equivalent requirements across distant chunks can meet.
     parent = list(range(len(rows)))
@@ -608,13 +653,12 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
             i = parent[i]
         return i
 
+    comparisons = [dict(obligation(content), title=content["title"]) for content, _ in rows]
     blocks = list(
         batches(
             range(len(rows)),
             headroom("groups", Groups, budget) // 2,
-            lambda i: (
-                serialized({"title": rows[i][0]["title"], "description": rows[i][0]["description"]}) + 50
-            ),
+            lambda i: serialized(comparisons[i]) + 50,
         )
     )
     for a, block in enumerate(blocks):
@@ -625,14 +669,21 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
             result = await provider.template(
                 target,
                 "groups",
-                [{"title": rows[i][0]["title"], "description": rows[i][0]["description"]} for i in ids],
+                [comparisons[i] for i in ids],
                 Groups,
                 usage,
                 "consolidation",
             )
+            assigned = set()
             for group in result.groups:
-                if len(group) < 2 or any(i < 0 or i >= len(ids) for i in group):
+                if (
+                    len(set(group)) != len(group) or assigned.intersection(group)
+                    or len(group) < 2 or any(i < 0 or i >= len(ids) for i in group)
+                ):
                     raise Problem("Provider returned invalid consolidation indices.", 502)
+                assigned.update(group)
+                if len({comparisons[ids[i]]["category"] for i in group}) != 1:
+                    continue
                 for j in group[1:]:
                     parent[root(ids[j])] = root(ids[group[0]])
             for index, note in result.clarification_notes.items():

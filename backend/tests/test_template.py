@@ -179,7 +179,12 @@ def test_every_output_mode_sends_the_one_template_schema(cfg, provider_server, m
         assert analyze(c)["status"] == "completed"
         assert c.get("/api/requirements").json()[0]["template"]["template_version"] == "1.0"
     sent = provider_server[1]["extraction_request"]
-    shape = json.loads(sent["messages"][0]["content"].split("Return JSON matching this schema: ")[1])
+    system = sent["messages"][0]["content"]
+    if mode == "json_schema":
+        shape = sent["response_format"]["json_schema"]["schema"]
+        assert "Return JSON matching this schema: " not in system
+    else:
+        shape = json.loads(system.split("Return JSON matching this schema: ")[1])
     assert shape == provider_schema(Extraction)
     assert shape["$defs"]["Proposed"]["required"][:2] == ["metadata", "business"]
     # Property names that read like annotations survive the compaction.

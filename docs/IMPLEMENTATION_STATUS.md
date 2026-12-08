@@ -598,6 +598,25 @@ Before Phase 2, at `CHUNK_CHARACTERS=10000`, about eight small requirements shar
 
 ### Roadmap
 
-Retrieval augmentation (RAG) has been removed from the roadmap. Stage 2 now has seven phases. Phase 3 has not been started.
+Stage 2 has seven phases. Retrieval augmentation is deferred.
 
 [Assessment rules](QUALITY_ASSESSMENT.md) · [Benchmark results](QUALITY_BENCHMARK.md)
+
+## Stage 2, Phase 3 — prompt engineering and generation control
+
+The generation pipeline now uses five versioned prompts. Extraction includes classification.
+Consolidation compares obligation details and retains unique evidence and criteria. The existing
+rewrite and assessment operations share the same registry and untrusted-data boundary.
+Request records capture prompt provenance, inference settings and validation failures.
+
+The controlled library example retained its one expected obligation and both fixture scores.
+Extraction message content fell from 9,033 to 7,804 characters. At a 10,000-character budget,
+eight standardized evaluation inputs still occupied eight batches. Phase 4 can use these
+measurements to evaluate batching changes. Live model accuracy and token usage remain unmeasured.
+
+[Generation controls](PROMPT_ENGINEERING.md) · [Before-and-after measurements](GENERATION_BASELINE.md)
+
+Release verification passed 245 backend tests, including the six-input Edge workflow, and 51
+frontend tests. One live provider test was deselected. A subsequent focused check of the final
+request-recording and consolidation changes passed all seven tests, including the additional
+exhausted-retry regression. TypeScript, ESLint, Ruff, pip check and the production build passed.

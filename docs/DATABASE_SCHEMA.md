@@ -1,5 +1,7 @@
 # Requirements Studio database schema
 
+Phase 3 adds optional prompt provenance to `llm_requests`: `prompt_id`, `prompt_version`, `prompt_hash`, `output_schema`, `output_mode`, `temperature`, `max_output_tokens` and `validation_failures`. Completed sessions have a `prompt_versions` map for the original analysis. Historical documents remain readable without these fields. This additive change uses schema v6 and requires no backfill.
+
 Schema version 6. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
 
 The database is a single native MongoDB instance on loopback. No replica set or multi-document transactions are used, so every state change that must be atomic is a single-document update.

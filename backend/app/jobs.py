@@ -193,9 +193,14 @@ class Jobs:
             await db.sources.update_one(
                 {"source_id": key}, {"$set": {"status": "extracted", "segments": len(rows)}}
             )
-        summary, rows = await analyze(
-            self.provider, target, segments, sources, target.chunk_characters, stage, usage
-        )
+        try:
+            summary, rows = await analyze(
+                self.provider, target, segments, sources, target.chunk_characters, stage, usage
+            )
+        finally:
+            generation_requests = len(usage.records)
+            if generation_requests:
+                await db.llm_requests.insert_many([dict(row) for row in usage.records])
         # Scoring never gates extraction: a failed evaluation still yields reviewable requirements.
         # A bounded evaluation deadline reserves time for persistence, so a slow evaluator can
         # never cost the analysis its extracted and consolidated requirements.
@@ -228,6 +233,10 @@ class Jobs:
                 else "Evaluation exceeded its time limit. The requirements were saved without "
                 "complete alignment scores."
             )
+        finally:
+            assessment_requests = usage.records[generation_requests:]
+            if assessment_requests:
+                await db.llm_requests.insert_many([dict(row) for row in assessment_requests])
         for i, result in enumerate(evaluations):
             if result is None:
                 evaluations[i] = unavailable(
@@ -243,8 +252,10 @@ class Jobs:
         evaluated = sum(1 for row in evaluations if row["evaluation_status"] == "evaluated")
         totals = usage.totals()
         totals["analysis_seconds"] = round(perf_counter() - clock, 3)
-        if usage.records:
-            await db.llm_requests.insert_many([dict(row) for row in usage.records])
+        prompt_versions = {
+            row["prompt_id"]: {"version": row["prompt_version"], "hash": row["prompt_hash"]}
+            for row in usage.records if "prompt_id" in row
+        }
         await db.analysis_sessions.update_one(
             {"session_id": sid},
             {
@@ -256,6 +267,7 @@ class Jobs:
                     "generated_count": len(rows),
                     "completed_at": now(),
                     "usage": totals,
+                    "prompt_versions": prompt_versions,
                     "evaluated_count": evaluated,
                     "unevaluated_count": len(rows) - evaluated,
                     "evaluation_error": expired,
