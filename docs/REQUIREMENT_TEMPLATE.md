@@ -13,7 +13,7 @@ relates to the stored record.
 ## Where the template lives
 
 One authoritative collection, `requirements`, holds both legacy and standardized records. A
-standardized requirement carries the existing fields (`title`, `category`, `description`,
+standardized requirement carries the existing fields (`title`, `description`,
 `acceptance_criteria`, `clarification_notes`, `sources`, `evaluation`, …) plus a `template`
 subdocument. A legacy requirement carries `template: null` and is displayed as unrecorded; its
 original approved content is never rewritten to fabricate the newer sections. No collection is

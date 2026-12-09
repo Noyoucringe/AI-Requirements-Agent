@@ -2,7 +2,7 @@
 
 One authoritative definition of the standardized requirement content, shared by the generation
 pipeline, the review lifecycle, the stored documents and the client. It is additive: the
-existing `title`, `category`, `description`, `acceptance_criteria` and `clarification_notes`
+existing `title`, `description`, `acceptance_criteria` and `clarification_notes`
 stay exactly as they were, so legacy requirements remain readable and the evaluation, search and
 review code paths are untouched. A standardized requirement carries those same fields plus a
 `template` document holding the sections below.

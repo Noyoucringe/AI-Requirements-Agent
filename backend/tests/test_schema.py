@@ -187,8 +187,8 @@ def test_history_actor_freezing_and_bounded_embedding(cfg):
         approved = c.post(base + "/decision", json=dict(guard, status="approved")).json()
         assert approved["approved_by"] == email and approved["approved_at"]
         guard = dict(guard, sequence=guard["sequence"] + 1, expected_status="approved")
-        assert c.post(base + "/decision", json=dict(guard, status="rejected")).status_code == 409
-        content = {k: rows[0][k] for k in ("title", "category", "description", "acceptance_criteria", "clarification_notes")}
+        assert c.post(base + "/decision", json=dict(guard, status="rejected", reason="Not needed.")).status_code == 409
+        content = {k: rows[0][k] for k in ("title", "description", "acceptance_criteria", "clarification_notes")}
         assert c.post(base + "/revision", json=dict(guard, content=content)).status_code == 409
         events = c.get(base + "/history").json()
     assert [e["sequence"] for e in events] == list(range(1, len(events) + 1))

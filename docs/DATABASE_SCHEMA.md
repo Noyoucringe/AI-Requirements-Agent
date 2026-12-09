@@ -48,7 +48,7 @@ Identifiers are immutable strings: `ORG-`, `PROJECT-`, `FEATURE-`, `RELEASE-`, `
 Each project is a separate requirements workspace inside the one organization. The collections are shared, but every query is scoped by ownership fields. No collection is created per project.
 
 - **Every requirement and analysis endpoint takes a project.**
-  - Endpoints: `GET /api/requirements`, `GET /api/analyses`, `GET` and `DELETE /api/analyses/{id}`, and every `/api/requirements/{id}` route (detail, history, decision, proposal, revision, reevaluation, deletion).
+  - Endpoints: `GET /api/requirements`, `GET /api/analyses`, `GET` and `DELETE /api/analyses/{id}`, and every `/api/requirements/{id}` route (detail, history, decision, proposal, revision, reevaluation, deletion). Catalog records are managed through `/api/catalog/{kind}/{id}`; `DELETE` requires the owning project's exact name and cascades to the analyses and requirements beneath the record.
   - A missing `project_id` is rejected with 422; a project outside the organization returns 404.
 - **Filters must belong to the project.** A feature or release from another project returns 422. An analysis session from another project returns 404.
 - **Records outside the project can't be reached.** A requirement or analysis of another project returns 404 and is never read, changed or deleted.
@@ -137,7 +137,8 @@ ownership; those stay administrator-only until an operator assigns one).
 | requirement_id\* | `REQ-` + digits | Globally unique, never reused |
 | organization_id\*, project_id\*, feature_id\*, release_id\*, session_id\* | string | Copied from the analysis |
 | session_number | int | Position within the analysis; unique per analysis |
-| title\*, category\*, description\* | | Category is one of the six model categories |
+| rejection_reason | string or null | Why the requirement is rejected. Required with a rejection (`POST /api/requirements/{id}/decision` with `status: rejected` needs a `reason`); cleared by any later approval or confirmed rewrite. The reason is also stored on the rejection's revision event |
+| title\*, description\* | | Requirements no longer carry a category. Older documents may still hold a `category` value; it is ignored and never returned for editing or sent to a model |
 | acceptance_criteria\* | array ≤ 30 | `{description, origin: explicit or suggested}` |
 | clarification_notes\* | array ≤ 30 | Unresolved evidence |
 | template | object or `null` | The canonical requirement template; `null` on legacy records. Requires `template_version`. See [REQUIREMENT_TEMPLATE.md](REQUIREMENT_TEMPLATE.md) |

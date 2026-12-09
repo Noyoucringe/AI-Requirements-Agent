@@ -193,6 +193,7 @@ export function Confirm({
   confirm,
   danger = false,
   busy = false,
+  disabled = false,
   onConfirm,
   onClose,
 }: {
@@ -201,6 +202,8 @@ export function Confirm({
   confirm: string;
   danger?: boolean;
   busy?: boolean;
+  /** Keeps the confirm button off until the dialog's own input is complete. */
+  disabled?: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -220,8 +223,8 @@ export function Confirm({
           <button
             className={"btn " + (danger ? "danger-solid" : "primary")}
             onClick={onConfirm}
-            disabled={busy}
-            autoFocus
+            disabled={busy || disabled}
+            autoFocus={!disabled}
           >
             {busy && <span className="spin" aria-hidden />}
             {confirm}

@@ -143,10 +143,15 @@ try {
   await detail.getByText("Who owns lending policy?", { exact: true }).waitFor();
   const quality = detail.getByRole("region", { name: "Requirement quality", exact: true });
   await quality.getByText(/\d+ \/ 100/).waitFor();
-  await detail.getByRole("heading", { name: "Context alignment", exact: true }).waitFor();
+  assert.equal(await detail.getByRole("heading", { name: "Context alignment", exact: true }).count(), 0);
   await shot("review");
   await detail.getByRole("button", { name: "Reject", exact: true }).click();
+  const rejection = page.getByRole("alertdialog", { name: "Reject requirement?" });
+  assert.equal(await rejection.getByRole("button", { name: "Reject requirement" }).isDisabled(), true);
+  await rejection.getByLabel("Reason for rejection").fill("Needs a lending policy owner first.");
+  await rejection.getByRole("button", { name: "Reject requirement" }).click();
   await detail.locator(".st", { hasText: "Rejected" }).waitFor();
+  await detail.getByText("Needs a lending policy owner first.").waitFor();
   await detail.getByRole("button", { name: "Rewrite", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "Rewrite requirement" });
   await drawer.getByLabel("AI rewrite instructions").fill("Clarify active loans.");
@@ -164,7 +169,7 @@ try {
   await page.reload();
   await go("Approved Requirements");
   await page.getByLabel("Search requirements").fill("Library");
-  await page.getByLabel("Category filter").selectOption("Functional");
+  assert.equal(await page.getByLabel("Category filter").count(), 0);
   const rows = page.locator(".tbl tbody tr");
   await rows.first().waitFor();
   assert.equal(await rows.count(), 1);

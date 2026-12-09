@@ -539,6 +539,18 @@ def make_app(cfg=None, provider=None, verifier=None):
         )
         return counted(item, await coverage([sid]))
 
+    @app.get("/api/analyses/{sid}/inputs")
+    async def analysis_inputs(sid: str, project_id: Project):
+        """What the model was given: each source with the extracted text segments it was sent."""
+        db = app.state.store.db
+        await scope(project_id)
+        await owned_session(sid, project_id)
+        sources = await db.sources.find({"session_id": sid}, {"_id": 0, "extension": 0}).sort("position", 1).to_list()
+        segments = {}
+        async for row in db.source_segments.find({"session_id": sid}, {"_id": 0, "session_id": 0}).sort("_id", 1):
+            segments.setdefault(row["source_id"], []).append(row)
+        return [dict(source, segments=segments.get(source["source_id"], [])) for source in sources]
+
     @app.get("/api/requirements")
     async def requirements(
         project_id: Project,
@@ -547,7 +559,6 @@ def make_app(cfg=None, provider=None, verifier=None):
         feature_id: str | None = None,
         release_id: str | None = None,
         status: str | None = None,
-        category: str | None = None,
         q: Annotated[str, Query(max_length=240)] = "",
     ):
         query = await scope(project_id, feature_id, release_id)
@@ -564,8 +575,6 @@ def make_app(cfg=None, provider=None, verifier=None):
             query["session_id"] = session_id
         if approved:
             query["status"] = "approved"
-        if category:
-            query["category"] = category
         if q:
             query["$or"] = [
                 {field: {"$regex": re.escape(q), "$options": "i"}}
@@ -581,8 +590,13 @@ def make_app(cfg=None, provider=None, verifier=None):
 
     @app.middleware("http")
     async def serialize_review(request, call_next):
-        if request.method in {"POST", "DELETE"} and (
-            request.url.path.startswith("/api/requirements/") or request.method == "DELETE"
+        path = request.url.path
+        # Catalog changes and new analyses join the review mutations, so deleting a project, feature
+        # or release can never race an analysis that is being created inside it.
+        if request.method in {"POST", "PUT", "DELETE"} and (
+            request.method == "DELETE"
+            or path == "/api/analyses"
+            or path.startswith(("/api/catalog/", "/api/requirements/"))
         ):
             async with mutation_lock:
                 return await call_next(request)
@@ -636,7 +650,9 @@ def make_app(cfg=None, provider=None, verifier=None):
     @app.post("/api/requirements/{rid}/decision")
     async def decision(rid: str, project_id: Project, body: Decision, request: Request):
         await ready(rid, project_id)
-        return await app.state.store.change(rid, body, body.status, actor=actor(request))
+        return await app.state.store.change(
+            rid, body, body.status, actor=actor(request), reason=body.reason
+        )
 
     @app.post("/api/requirements/{rid}/proposal")
     async def proposal(rid: str, project_id: Project, body: Instruction):

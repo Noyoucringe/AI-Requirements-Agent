@@ -50,6 +50,7 @@ const studio: { page: Page; label: string }[] = [
   { page: "generate", label: "Generate Requirements" },
   { page: "review", label: "Review Requirements" },
   { page: "approved", label: "Approved Requirements" },
+  { page: "rejected", label: "Rejected Requirements" },
   { page: "history", label: "Analysis History" },
 ];
 const admin: NavItem[] = [
@@ -65,6 +66,7 @@ const titles: Record<Page, string> = {
   generate: "Generate Requirements",
   review: "Review Requirements",
   approved: "Approved Requirements",
+  rejected: "Rejected Requirements",
   history: "Analysis History",
   settings: "AI Settings",
   org: "Organization Structure",
@@ -251,20 +253,6 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
             <span className="lbl">Collapse navigation</span>
           </button>
           {navItem({ page: "help", label: "Help & documentation", icon: HelpCircle })}
-          <div className="me">
-            <span className="av" aria-hidden>
-              {initials(name)}
-            </span>
-            <span className="lbl">
-              <b>{name}</b>
-              <span>{auth.enforced ? auth.account?.email : "Sign-in not enforced"}</span>
-            </span>
-            {auth.enforced && (
-              <button className="iconbtn" aria-label="Sign out" onClick={() => setLeaving(true)}>
-                <LogOut />
-              </button>
-            )}
-          </div>
         </div>
       </aside>
       <div className="main">
@@ -363,6 +351,12 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
             <Projects
               selected={ctx.project_id}
               onSelect={(id) => setContext(id === ctx.project_id ? ctx : { ...emptyContext, project_id: id })}
+              onRemoved={(kind, id) =>
+                setCtx((c) => {
+                  const key = kind === "features" ? "feature_id" : "release_id";
+                  return c[key] === id ? { ...c, [key]: "" } : c;
+                })
+              }
               onGenerate={(c) => {
                 setContext(c);
                 go("generate");
@@ -389,10 +383,11 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
               onCreateProject={() => go("projects")}
             />
           </div>
-          {(page === "review" || page === "approved") && (
+          {(page === "review" || page === "approved" || page === "rejected") && (
             <Review
               key={page + ":" + ctx.project_id}
               approved={page === "approved"}
+              rejected={page === "rejected"}
               sid={sid}
               setSid={setSid}
               context={ctx}

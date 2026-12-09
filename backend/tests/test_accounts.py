@@ -349,7 +349,7 @@ def test_members_cannot_read_or_reassess_each_other_s_requirements(workspace):
         other = google(c, verifier, B).json()["csrf"]
         own = make_project(c, other, "Project B")
         guard = {"expected_status": "pending", "version": 1, "sequence": 1}
-        keys = ("title", "category", "description", "acceptance_criteria", "clarification_notes", "template")
+        keys = ("title", "description", "acceptance_criteria", "clarification_notes", "template")
         content = {k: row[k] for k in keys}
         calls = len(documents(cfg, "llm_requests"))
         for project_id in (project, own):

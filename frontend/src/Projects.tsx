@@ -7,6 +7,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Trash2,
   WandSparkles,
 } from "lucide-react";
 import {
@@ -17,6 +18,7 @@ import {
   shortDate,
   type CatalogEntry,
   type RecordItem,
+  visibleNumber,
   type Session,
 } from "./api";
 import { AlignmentBar, Drawer, Empty, Note, PageHeader, Panel, Status, useToast } from "./ui";
@@ -76,22 +78,112 @@ export function ContextName({ value, catalog }: { value: Partial<Context>; catal
   return <p className="meta">{contextNames(value, catalog).join(" › ")}</p>;
 }
 
-type Editing = { kind: Kind; id?: string; name: string; description: string; project_id?: string };
+type Editing = {
+  kind: Kind;
+  id?: string;
+  name: string;
+  description: string;
+  project_id?: string;
+  /** Open straight on the delete confirmation instead of the edit form. */
+  deleting?: boolean;
+};
 
-/** Create or edit project, feature or release metadata through the existing catalog API. */
+/** Create or edit project, feature or release metadata, or delete it, through the catalog API. */
 function Editor({
   editing,
+  projectName,
   onClose,
   onSaved,
+  onDeleted,
 }: {
   editing: Editing;
+  /** The project that owns the record. Deleting any record requires typing this name. */
+  projectName: string;
   onClose: () => void;
   onSaved: (row: CatalogEntry) => void;
+  onDeleted: () => void;
 }) {
   const [draft, setDraft] = useState(editing);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   const label = labels[draft.kind].toLowerCase();
+  const [confirming, setConfirming] = useState(!!editing.deleting);
+  const [typedName, setTypedName] = useState("");
+  if (confirming) {
+    // The server checks the name again; this only keeps the button off until it matches.
+    const matches = projectName !== "" && typedName === projectName;
+    const remove = async () => {
+      if (!matches || saving) return;
+      setSaving(true);
+      setProblem("");
+      try {
+        await api(
+          "/catalog/" + editing.kind + "/" + editing.id,
+          json({ project_name: typedName }, "DELETE"),
+        );
+        announceCatalog();
+        onDeleted();
+      } catch (e) {
+        setProblem(errorMessage(e));
+      } finally {
+        setSaving(false);
+      }
+    };
+    return (
+      <Drawer
+        title={"Delete " + label + "?"}
+        onClose={() => {
+          if (!saving) onClose();
+        }}
+        footer={
+          <>
+            <button className="btn" disabled={saving} onClick={onClose}>
+              Cancel
+            </button>
+            <button className="btn danger" disabled={saving || !matches} onClick={() => void remove()}>
+              {saving ? "Deleting…" : "Delete permanently"}
+            </button>
+          </>
+        }
+      >
+        <div className="stack-v">
+          <p>
+            This permanently deletes the {label} <strong>{editing.name}</strong> and every analysis,
+            requirement, source and revision history created under it.
+            {editing.kind === "projects"
+              ? " All features and releases in this project are deleted too."
+              : " The project and its " +
+                (editing.kind === "features" ? "releases" : "features") +
+                " are kept."}{" "}
+            This cannot be undone.
+          </p>
+          <div className="field">
+            <label htmlFor="delete-confirm">
+              Type the project name <strong>{projectName}</strong> to confirm
+            </label>
+            <input
+              id="delete-confirm"
+              className="input"
+              autoFocus
+              autoComplete="off"
+              value={typedName}
+              disabled={saving}
+              onChange={(e) => setTypedName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void remove();
+              }}
+            />
+            <span className="hint">The name must match exactly, including capitals and spaces.</span>
+          </div>
+          {problem && (
+            <Note tone="bad" role="alert">
+              {problem}
+            </Note>
+          )}
+        </div>
+      </Drawer>
+    );
+  }
   async function save() {
     setSaving(true);
     setProblem("");
@@ -116,6 +208,9 @@ function Editor({
       onClose={onClose}
       footer={
         <>
+          {editing.id && <button className="btn danger" disabled={saving} onClick={() => {
+            setProblem(""); setConfirming(true);
+          }}>Delete {label}</button>}
           <button className="btn" onClick={onClose} disabled={saving}>
             Cancel
           </button>
@@ -283,7 +378,12 @@ export function ContextPicker({
       {editing && (
         <Editor
           editing={editing}
+          projectName={catalog.projects.find((p) => p.project_id === value.project_id)?.name ?? ""}
           onClose={() => setEditing(null)}
+          onDeleted={() => {
+            onChange(editing.kind === "projects" ? emptyContext : { ...value, [keys[editing.kind]]: "" });
+            setEditing(null);
+          }}
           onSaved={(row) => {
             if (!editing.id)
               onChange(
@@ -334,11 +434,13 @@ function ChildTable({
   kind,
   rows,
   onEdit,
+  onDelete,
   onNew,
 }: {
   kind: "features" | "releases";
   rows: CatalogEntry[];
   onEdit: (row: CatalogEntry) => void;
+  onDelete: (row: CatalogEntry) => void;
   onNew: () => void;
 }) {
   const label = labels[kind];
@@ -385,10 +487,16 @@ function ChildTable({
                 <td className="num tnum">{r.counts?.pending ?? 0}</td>
                 <td className="meta nowrap">{shortDate(r.updated_at)}</td>
                 <td className="num">
-                  <button className="btn sm ghost" aria-label={"Edit " + r.name} onClick={() => onEdit(r)}>
-                    <Pencil aria-hidden />
-                    Edit
-                  </button>
+                  <div className="row" style={{ justifyContent: "flex-end" }}>
+                    <button className="btn sm ghost" aria-label={"Edit " + r.name} onClick={() => onEdit(r)}>
+                      <Pencil aria-hidden />
+                      Edit
+                    </button>
+                    <button className="btn sm danger" aria-label={"Delete " + r.name} onClick={() => onDelete(r)}>
+                      <Trash2 aria-hidden />
+                      Delete
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -441,7 +549,6 @@ function ProjectRequirements({
             <tr>
               <th>ID</th>
               <th>Title</th>
-              <th>Category</th>
               <th>Version</th>
               <th>Status</th>
               <th>Alignment</th>
@@ -450,9 +557,8 @@ function ProjectRequirements({
           <tbody>
             {rows.map((r) => (
               <tr key={r.requirement_id}>
-                <td className="mono nowrap">{r.requirement_id}</td>
-                <td>{r.title}</td>
-                <td className="t2">{r.category}</td>
+                <td className="mono nowrap">{visibleNumber(r)}</td>
+                <td>{r.title}<div className="meta">{r.session_title || "Untitled analysis"}</div></td>
                 <td className="tnum">v{r.version}</td>
                 <td>
                   <Status value={r.status} />
@@ -534,11 +640,14 @@ function ProjectAnalyses({ project, onReview }: { project: string; onReview: (se
 export function Projects({
   selected,
   onSelect,
+  onRemoved,
   onGenerate,
   onReview,
 }: {
   selected: string;
   onSelect: (id: string) => void;
+  /** A feature or release was deleted; pages must stop using it as their context. */
+  onRemoved?: (kind: "features" | "releases", id: string) => void;
   onGenerate: (c: Context) => void;
   onReview: (c: Context, session?: string) => void;
 }) {
@@ -643,10 +752,28 @@ export function Projects({
                   <td className="num tnum">{p.counts?.approved ?? 0}</td>
                   <td className="num tnum">{p.counts?.pending ?? 0}</td>
                   <td className="num nowrap">
-                    <button className="btn sm ghost" onClick={() => onGenerate({ ...emptyContext, project_id: p.project_id })}>
-                      <WandSparkles aria-hidden />
-                      Generate
-                    </button>
+                    <div className="row" style={{ justifyContent: "flex-end" }}>
+                      <button className="btn sm ghost" onClick={() => onGenerate({ ...emptyContext, project_id: p.project_id })}>
+                        <WandSparkles aria-hidden />
+                        Generate
+                      </button>
+                      <button
+                        className="btn sm danger"
+                        aria-label={"Delete " + p.name}
+                        onClick={() =>
+                          setEditing({
+                            kind: "projects",
+                            id: p.project_id,
+                            name: p.name,
+                            description: p.description,
+                            deleting: true,
+                          })
+                        }
+                      >
+                        <Trash2 aria-hidden />
+                        Delete
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -748,6 +875,15 @@ export function Projects({
                 rows={features}
                 onNew={() => setEditing({ kind: "features", name: "", description: "", project_id: selected })}
                 onEdit={(r) => setEditing({ kind: "features", id: r.feature_id, name: r.name, description: r.description })}
+                onDelete={(r) =>
+                  setEditing({
+                    kind: "features",
+                    id: r.feature_id,
+                    name: r.name,
+                    description: r.description,
+                    deleting: true,
+                  })
+                }
               />
             )}
             {tab === "releases" && (
@@ -756,6 +892,15 @@ export function Projects({
                 rows={releases}
                 onNew={() => setEditing({ kind: "releases", name: "", description: "", project_id: selected })}
                 onEdit={(r) => setEditing({ kind: "releases", id: r.release_id, name: r.name, description: r.description })}
+                onDelete={(r) =>
+                  setEditing({
+                    kind: "releases",
+                    id: r.release_id,
+                    name: r.name,
+                    description: r.description,
+                    deleting: true,
+                  })
+                }
               />
             )}
             {tab === "requirements" && <ProjectRequirements project={selected} onReview={(s) => onReview(base, s)} />}
@@ -775,7 +920,18 @@ export function Projects({
       {editing && (
         <Editor
           editing={editing}
+          // A project is confirmed by its own name, which may not be the selected project's.
+          projectName={editing.kind === "projects" ? editing.name : (project?.name ?? "")}
           onClose={() => setEditing(null)}
+          onDeleted={() => {
+            if (editing.kind === "projects") {
+              if (editing.id === selected) onSelect("");
+            } else if (editing.id) {
+              onRemoved?.(editing.kind, editing.id);
+            }
+            toast.show("Deleted " + editing.name);
+            setEditing(null);
+          }}
           onSaved={(row) => {
             if (editing.kind === "projects" && !editing.id) onSelect(row.project_id);
             toast.show((editing.id ? "Saved " : "Created ") + row.name);

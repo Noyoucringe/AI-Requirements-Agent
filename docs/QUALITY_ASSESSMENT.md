@@ -1,5 +1,28 @@
 # Requirement quality assessment
 
+## Current rubric 3.0
+
+The nine weights below remain in effect. Each dimension receives integer points within its own maximum and a rationale grounded in the original requirement. The server validates the bounds, sums the points and applies the documented structural checks and caps. A completed assessment has a minimum score of 1. Missing assessments have no score.
+
+| Score | Classification | Readiness |
+| --- | --- | --- |
+| 90–100 | Excellent | Ready |
+| 75–89 | Good | Needs Minor Refinement |
+| 60–74 | Average | Needs Major Refinement |
+| 40–59 | Poor | Not Ready |
+| 1–39 | Very Poor | Not Ready |
+
+Reports include strengths, gaps, relevant missing scenarios, assumptions, stakeholder questions and a proposed user story and acceptance criteria. The proposal is separate from the original content and its score. The supplied 96 and 24 examples illustrate arithmetic, not objective accuracy. Calibration against independent BA/QA ratings is pending.
+
+## Historical rubric 2.0
+
+New evaluations use nine weighted dimensions. User story structure contributes 10 points, clarity 15, completeness 15, acceptance criteria quality 20, testability and measurability 15, positive and negative scenarios 10, business rules and validations 5, security and non-functional requirements 5, and consistency and feasibility 5.
+
+Each dimension receives its maximum for met, half rounded down for partial, and zero for absent. The server applies structural checks and the existing material-defect caps before classification. Justified non-applicability can receive full credit. Saved results retain the rubric and component weights used at assessment time.
+
+## Historical rubric 1.0
+
+
 Quality rubric 1.0 evaluates the canonical enterprise template 1.0. It asks whether a reviewer could understand, implement and test an obligation. Context alignment v2 evaluates fidelity to the supplied source. Human approval remains a separate lifecycle decision. Neither score is a calibrated probability. Only the Excellent benchmark (90–100) comes from the supplied stakeholder example. All dimensions, weights, other bands and caps are provisional engineering proposals.
 
 | Quality dimension | Maximum | Scoring anchors |
@@ -41,7 +64,7 @@ Confirmed edits clear both assessments for the new version. Reevaluation uses th
 
 A re-check that fails for one assessment keeps the result already held for the same content version and records the reason as `last_failure`, which Review shows beside the score. A result is never kept across content versions.
 
-Formatting slips do not discard an assessment: fixed choices are accepted however they are capitalized or spaced, blank list lines are dropped, over-long quality reasons are shortened to 500 characters, over-long lists are cut (claims to 50, keeping contradictions, unsupported and uncertain findings first; assumptions, unsupported claims and questions to 20), and quality recommendations beyond eight are cut. A quality judgment is applied only when its index names one requirement of its batch, once; if the evaluator renumbers its answers, none of that batch's quality judgments are used. An unrecognized claim status still fails the alignment for its batch, because dropping one claim could hide a contradiction. A half that is still invalid is not requested again automatically, so Reevaluate is the recovery. One invalid or missing alignment item fails alignment for every requirement in its batch.
+Formatting slips do not discard an assessment: fixed choices are accepted however they are capitalized or spaced, blank list lines are dropped, over-long quality reasons are shortened to 500 characters, over-long lists are cut (claims to 50, keeping contradictions, unsupported and uncertain findings first; assumptions, unsupported claims and questions to 20), and quality strengths, gaps, missing scenarios, questions, assumptions, improved criteria and recommendations beyond eight are cut. A single requirement whose evaluator reply is cut off at the output limit is left unscored with a message saying so; Reevaluate retries it. A quality judgment is applied only when its index names one requirement of its batch, once; if the evaluator renumbers its answers, none of that batch's quality judgments are used. An unrecognized claim status still fails the alignment for its batch, because dropping one claim could hide a contradiction. A half that is still invalid is not requested again automatically, so Reevaluate is the recovery. One invalid or missing alignment item fails alignment for every requirement in its batch.
 
 Alignment scores recorded before evaluation version 2 examined only the summary fields. Review says so on standardized records.
 

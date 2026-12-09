@@ -130,7 +130,7 @@ def test_harmonize_derives_the_flat_fields_and_leaves_legacy_content_alone():
 
 def test_a_candidate_carries_the_template_and_content_accepts_either_shape():
     assert Candidate(**CANDIDATE, evidence=[]).template.metadata.module.value == "Lending"
-    assert Content(title="t", category="Functional", description="d",
+    assert Content(title="t", description="d",
                    acceptance_criteria=[], clarification_notes=[]).template is None
 
 
@@ -254,7 +254,6 @@ def test_a_structured_revision_is_editable_and_invalidates_the_evaluation(cfg):
         guard = {"expected_status": "pending", "version": row["version"], "sequence": row["sequence"]}
         content = {
             "title": row["title"],
-            "category": row["category"],
             "description": row["description"],
             "acceptance_criteria": [],
             "clarification_notes": [],
@@ -289,7 +288,7 @@ def test_revision_history_keeps_the_template_of_every_version(cfg):
             "note": "",
         }
         content = dict(
-            {k: row[k] for k in ("title", "category", "description")},
+            {k: row[k] for k in ("title", "description")},
             acceptance_criteria=[],
             clarification_notes=[],
             template=edited,
@@ -344,7 +343,7 @@ def test_an_approved_requirement_keeps_its_template_frozen(cfg):
             "sequence": frozen["sequence"],
         }
         content = dict(
-            {k: frozen[k] for k in ("title", "category", "description")},
+            {k: frozen[k] for k in ("title", "description")},
             acceptance_criteria=[],
             clarification_notes=[],
             template=copy.deepcopy(TEMPLATE),
@@ -452,7 +451,7 @@ def test_a_legacy_requirement_can_still_be_revised_and_deleted(cfg):
         base = "/api/requirements/" + legacy["requirement_id"]
         row = c.get(base).json()
         content = dict(
-            {k: row[k] for k in ("title", "category", "description")},
+            {k: row[k] for k in ("title", "description")},
             acceptance_criteria=[{"description": "The due date changes.", "origin": "explicit"}],
             clarification_notes=[],
             template=None,
@@ -545,7 +544,7 @@ def test_a_standardized_requirement_cannot_lose_its_template(cfg, provider_serve
         analyze(c)
         row = c.get("/api/requirements").json()[0]
         base = "/api/requirements/" + row["requirement_id"]
-        flat = {k: row[k] for k in ("title", "category", "description",
+        flat = {k: row[k] for k in ("title", "description",
                                     "acceptance_criteria", "clarification_notes")}
         refused = c.post(base + "/revision", json=dict(revise_guard(row), content=flat))
         assert refused.status_code == 422
@@ -749,7 +748,7 @@ def test_a_compact_rewrite_keeps_what_it_left_out(cfg, provider_server):
         row = c.get("/api/requirements").json()[0]
         base = "/api/requirements/" + row["requirement_id"]
         before = row["template"]
-        flat = {k: row[k] for k in ("title", "category", "description")}
+        flat = {k: row[k] for k in ("title", "description")}
         provider_server[1]["rewrite"] = dict(
             flat,
             acceptance_criteria=[],

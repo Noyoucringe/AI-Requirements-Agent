@@ -303,7 +303,7 @@ def test_rewrite_invalidates_and_reevaluation_restores(cfg, provider_server):
 
         # Rejected requirements may still be reevaluated.
         guard = {"version": 2, "sequence": 3, "expected_status": "pending"}
-        c.post(base + "/decision", json=dict(guard, status="rejected")).raise_for_status()
+        c.post(base + "/decision", json=dict(guard, status="rejected", reason="Not needed.")).raise_for_status()
         rejected = {"version": 2, "sequence": 4, "expected_status": "rejected"}
         assert (
             c.post(base + "/reevaluation", json=rejected).json()["evaluation"]["alignment_score"]
@@ -325,7 +325,10 @@ def test_stale_guard_blocks_persistence(cfg, provider_server):
         rid = rows[0]["requirement_id"]
         c.post(
             "/api/requirements/" + rid + "/decision",
-            json={"version": 1, "sequence": 1, "expected_status": "pending", "status": "rejected"},
+            json={
+                "version": 1, "sequence": 1, "expected_status": "pending",
+                "status": "rejected", "reason": "Not needed.",
+            },
         ).raise_for_status()
         stored = c.get("/api/requirements/" + rid).json()["evaluation"]
 

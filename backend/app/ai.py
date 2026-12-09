@@ -608,7 +608,6 @@ def combine(target, other):
 def obligation(content):
     template = content["template"]
     return {
-        "category": content["category"],
         "description": content["description"],
         "actor": template["story"]["as_a"]["value"],
         "trigger": template["story"]["trigger"]["value"],
@@ -682,8 +681,6 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
                 ):
                     raise Problem("Provider returned invalid consolidation indices.", 502)
                 assigned.update(group)
-                if len({comparisons[ids[i]]["category"] for i in group}) != 1:
-                    continue
                 for j in group[1:]:
                     parent[root(ids[j])] = root(ids[group[0]])
             for index, note in result.clarification_notes.items():

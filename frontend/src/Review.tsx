@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  AlertTriangle,
   ArrowLeft,
   Check,
   CircleHelp,
@@ -15,7 +14,6 @@ import {
   RefreshCw,
   ScanSearch,
   Search,
-  ShieldAlert,
   Sparkles,
   Trash2,
   X,
@@ -24,8 +22,6 @@ import {
   alignmentLabel,
   alignmentOf,
   api,
-  bands,
-  categories,
   date,
   errorMessage,
   evaluationState,
@@ -47,6 +43,7 @@ import {
   type Provenance,
   type RecordItem,
   type Session,
+  type SourceInput,
   type Template,
   type TemplateClarifications,
   type TemplateMetadata,
@@ -62,7 +59,6 @@ import {
   Empty,
   Note,
   PageHeader,
-  ScorePill,
   Spinner,
   Status,
 } from "./ui";
@@ -80,7 +76,6 @@ type Catalog = ReturnType<typeof useCatalog>["catalog"];
 function content(r: RecordItem): Content {
   return {
     title: r.title,
-    category: r.category,
     description: r.description,
     acceptance_criteria: r.acceptance_criteria,
     clarification_notes: r.clarification_notes,
@@ -910,58 +905,75 @@ function TemplateEditor({
   );
 }
 
-function Flags({
-  kind,
-  title,
-  icon: Icon,
-  values,
-}: {
-  kind: "q" | "a" | "u";
-  title: string;
-  icon: typeof Info;
-  values: string[];
-}) {
-  if (!values.length) return null;
-  return (
-    <div className={"flag-sec " + kind}>
-      <h3 className="dsec-h">
-        <Icon aria-hidden />
-        {title}
-      </h3>
-      <ul>
-        {values.map((v, i) => (
-          <li key={i}>{v}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 const RECHECK_FAILED =
   "The latest re-check did not complete, so the earlier result for this content is shown.";
+
+function currentQuality(item: RecordItem) {
+  const quality = item.quality_evaluation;
+  return quality?.content_version === item.version && quality.evaluation_status === "evaluated"
+    && quality.quality_score !== null ? quality : null;
+}
+
+const qualityLabels: Record<string,string> = {
+  user_story_structure: "User story structure", clarity: "Clarity and unambiguity",
+  completeness: "Completeness of requirements", acceptance_criteria_quality: "Acceptance criteria quality",
+  testability: "Testability and measurability", positive_and_negative_scenarios: "Positive and negative scenarios",
+  business_rules_and_validations: "Business rules and validations",
+  security_and_non_functional_requirements: "Security and non-functional requirements",
+  consistency: "Consistency and feasibility",
+};
+
+const qualityInterpretation: Record<string, string> = {
+  Excellent: "Clear, complete, testable, and ready for development review.",
+  Good: "Well-defined with a few minor gaps.",
+  Average: "Understandable but requires clarification.",
+  Poor: "Significant gaps in requirements and acceptance criteria.",
+  "Very Poor": "Vague or incomplete and not ready for development.",
+};
 
 export function QualityBox({ item }: { item: RecordItem }) {
   const q = item.quality_evaluation;
   const current = q?.content_version === item.version;
   const status = !q ? "Unavailable" : !current ? "Stale" : q.evaluation_status;
+  const score = currentQuality(item)?.quality_score ?? null;
+  const tone = score === null ? "neutral" : score >= (q?.rubric_version === "3.0" ? 75 : 80) ? "strong" : score >= 60 ? "partial" : "weak";
   return (
-    <section className="score-box" aria-label="Requirement quality">
-      <h3>Requirement quality</h3>
-      <p>{status === "evaluated" ? <strong>{q?.quality_score} / 100 · {q?.classification}</strong> : status}</p>
+    <section className={"score-box quality-panel " + tone} aria-label="Requirement quality">
+      <h3 className="ch">Requirement quality</h3>
+      <p className="meta">{status}</p>
+      {score !== null && <>
+        <div className="score-num"><b>{score}</b><span>/ 100</span></div>
+        <div className="score-label row"><span className={"bar grow " + tone} aria-hidden>
+          <i style={{width: score + "%"}} /></span><strong>{q?.classification}</strong></div>
+      </>}
       {q && current && <>
-        <p className="meta">{q.explanation}</p>
+        {q.rubric_version === "3.0" && q.classification && <p>{qualityInterpretation[q.classification]}</p>}
+        {/* Records stored earlier carry a "Rubric total X; final Y" sentence; the score above is the only one shown. */}
+        {q.explanation && !/^Rubric total \d+\/100(; final \d+\/100)?\.$/.test(q.explanation) && (
+          <p className="meta">{q.explanation}</p>
+        )}
         {q.last_failure && <p className="meta" role="status">{RECHECK_FAILED} {q.last_failure}</p>}
-        {status === "evaluated" && <details><summary>Rubric and findings</summary>
+        {status === "evaluated" && <details open><summary>Rubric and findings</summary>
           <p className="meta">Rubric {q.rubric_version} · Template {q.template_version} · Content v{q.content_version}</p>
-          <dl>{Object.entries(q.components).map(([name, c]) => <div key={name}>
-            <dt>{name.replaceAll("_", " ")} · {c.points}/{c.maximum}</dt><dd>{c.reason}</dd>
+          {q.readiness && <p><b>Readiness</b> · {q.readiness}</p>}
+          <dl className="quality-dimensions">{Object.entries(q.components).map(([name, c]) => <div key={name}>
+            <dt>{(q.rubric_version !== "1.0" && qualityLabels[name]) || name.replaceAll("_", " ")} <strong>{c.points}/{c.maximum}</strong></dt>
+            <dd><span className={"bar " + tone} aria-hidden><i style={{width: (100*c.points/c.maximum) + "%"}} /></span>{c.reason}</dd>
           </div>)}</dl>
           {Object.entries({
+            "Strengths": q.strengths ?? [], "Gaps": q.gaps ?? [],
+            "Missing scenarios": q.missing_scenarios ?? [], "Assumptions": q.assumptions ?? [],
+            "Stakeholder questions": q.stakeholder_questions ?? [],
             "Score caps": q.score_caps.map(c => c.limit + " · " + c.reason),
             "Missing information": q.missing_information, "Ambiguities": q.ambiguities,
             "Testability gaps": q.testability_findings, "Recommendations": q.recommendations,
           }).map(([label, lines]) => lines.length > 0 && <div key={label}><b>{label}</b>
             <ul>{lines.map((line,i) => <li key={i}>{line}</li>)}</ul></div>)}
+          {q.improved_user_story && <section className="quality-draft"><h4>Suggested revision</h4>
+            <strong>User story</strong><p>{q.improved_user_story}</p>
+            {!!q.improved_acceptance_criteria?.length && <><strong>Acceptance criteria</strong>
+              <ul>{q.improved_acceptance_criteria.map((line,i) => <li key={i}>{line}</li>)}</ul></>}
+          </section>}
           <p className="meta">{[q.evaluator_provider, q.evaluator_model, q.evaluated_at && date(q.evaluated_at)].filter(Boolean).join(" · ")}</p>
         </details>}
       </>}
@@ -1101,6 +1113,7 @@ function HistoryDrawer({ item, onClose }: { item: RecordItem; onClose: () => voi
               <div className="row meta">
                 <b>v{e.version}</b> · {e.action} · {date(e.at)}
               </div>
+              {e.reason && <p className="t2">Reason: {e.reason}</p>}
               {e.content ? (
                 <details className="history-entry tl-card mt-sm">
                   <summary>{e.content.title}</summary>
@@ -1221,7 +1234,6 @@ function RewriteDrawer({
         <div className="rw-orig">
           <span className="rw-label">Original · v{item.version}</span>
           <b>{item.title}</b>
-          <span className="chip">{item.category}</span>
           <p className="t2">{item.description}</p>
           {item.template && storySentence(item.template.story) && (
             <p className="t2">{storySentence(item.template.story)}</p>
@@ -1274,19 +1286,6 @@ function RewriteDrawer({
               value={draft.title}
               onChange={(e) => setDraft({ ...draft, title: e.target.value })}
             />
-          </div>
-          <div className="field">
-            <label htmlFor="rw-cat">Category</label>
-            <select
-              id="rw-cat"
-              className="select"
-              value={draft.category}
-              onChange={(e) => setDraft({ ...draft, category: e.target.value })}
-            >
-              {categories.map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
           </div>
           <div className="field">
             <label htmlFor="rw-desc">Description</label>
@@ -1439,12 +1438,14 @@ export function RequirementDetail({
       setBusy("");
     }
   }
-  const decide = (status: "approved" | "rejected") =>
-    void run(status, async () => {
-      await api(at("/decision"), json({ ...guard, status }));
+  const decide = (status: "approved" | "rejected", reason?: string) =>
+    run(status, async () => {
+      await api(at("/decision"), json({ ...guard, status, ...(reason ? { reason } : {}) }));
+      setRejecting(false);
       onChanged?.();
     });
-  const ev = item.evaluation?.content_version === item.version ? item.evaluation : null;
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
   return (
     <article className="panel detail" aria-label={"Requirement " + visibleNumber(item)}>
       <div className="dt-head">
@@ -1458,7 +1459,6 @@ export function RequirementDetail({
           <Status value={item.status} />
           <span className="meta">{visibleNumber(item)}</span>
           <span className="meta">v{item.version}</span>
-          <span className="chip">{item.category}</span>
           {frozen && (
             <span className="chip">
               <LockKeyhole aria-hidden />
@@ -1484,7 +1484,7 @@ export function RequirementDetail({
                 type="button"
                 className="btn primary"
                 disabled={!!busy || frozen}
-                onClick={() => decide("approved")}
+                onClick={() => void decide("approved")}
               >
                 {busy === "approved" ? <span className="spin" aria-hidden /> : <Check aria-hidden />}
                 Approve
@@ -1493,7 +1493,11 @@ export function RequirementDetail({
                 type="button"
                 className="btn"
                 disabled={!!busy || frozen || item.status === "rejected"}
-                onClick={() => decide("rejected")}
+                onClick={() => {
+                  setReason("");
+                  setError("");
+                  setRejecting(true);
+                }}
               >
                 <X aria-hidden />
                 Reject
@@ -1556,11 +1560,16 @@ export function RequirementDetail({
             </>
           )}
         </div>
-        {error && (
+        {error && !rejecting && (
           <div className="mt">
             <Note tone="bad" role="alert">
               {error}
             </Note>
+          </div>
+        )}
+        {item.status === "rejected" && item.rejection_reason && (
+          <div className="mt">
+            <Note tone="warn">Rejected: {item.rejection_reason}</Note>
           </div>
         )}
       </div>
@@ -1614,24 +1623,6 @@ export function RequirementDetail({
         </div>
         <aside className="dt-side">
           <QualityBox item={item} />
-          <ScoreBox item={item} />
-          {ev?.content_version === item.version && !!ev.claim_findings?.length && <details>
-            <summary>Template claim findings</summary>
-            <ul>{ev.claim_findings.map((c,i) => <li key={i}>{c.field} · {c.status}: {c.finding}</li>)}</ul>
-          </details>}
-          <Flags
-            kind="q"
-            title="Clarification questions"
-            icon={CircleHelp}
-            values={ev?.clarification_questions ?? []}
-          />
-          <Flags kind="a" title="AI assumptions" icon={AlertTriangle} values={ev?.assumptions ?? []} />
-          <Flags
-            kind="u"
-            title="Unsupported claims"
-            icon={ShieldAlert}
-            values={ev?.unsupported_claims ?? []}
-          />
         </aside>
       </div>
       {drawer === "rewrite" && (
@@ -1645,6 +1636,41 @@ export function RequirementDetail({
         />
       )}
       {drawer === "history" && <HistoryDrawer item={item} onClose={() => setDrawer("")} />}
+      {rejecting && (
+        <Confirm
+          title="Reject requirement?"
+          confirm="Reject requirement"
+          danger
+          busy={busy === "rejected"}
+          disabled={!reason.trim()}
+          onClose={() => setRejecting(false)}
+          onConfirm={() => void decide("rejected", reason.trim())}
+        >
+          <div className="stack-v gap-sm">
+            <p>
+              {visibleNumber(item)} · {item.title} moves to Rejected Requirements. Say why it is being
+              rejected.
+            </p>
+            <div className="field">
+              <label htmlFor="reject-reason">Reason for rejection</label>
+              <textarea
+                id="reject-reason"
+                className="textarea"
+                rows={4}
+                maxLength={4000}
+                autoFocus
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </div>
+            {error && (
+              <Note tone="bad" role="alert">
+                {error}
+              </Note>
+            )}
+          </div>
+        </Confirm>
+      )}
       {drawer === "delete" && (
         <Confirm
           title="Delete requirement?"
@@ -1677,6 +1703,13 @@ function Summary({ session, rows }: { session: Session; rows: RecordItem[] }) {
     ["Rejected", rows.filter((r) => r.status === "rejected").length],
     ["Evaluated", rows.filter((r) => alignmentOf(r) !== null).length],
   ];
+  const scores = rows.flatMap((r) => {
+    const s = currentQuality(r)?.quality_score;
+    return typeof s === "number" ? [s] : [];
+  });
+  const overall = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+  const band = overall === null ? "" : overall >= 90 ? "Excellent" : overall >= 75 ? "Good" : overall >= 60 ? "Average" : overall >= 40 ? "Poor" : "Very Poor";
+  const tone = overall === null ? "" : overall >= 75 ? "c-ok" : overall >= 60 ? "c-warn" : "c-bad";
   return (
     <section className="panel summ" aria-label="Analysis summary">
       <div className="summ-main">
@@ -1684,6 +1717,20 @@ function Summary({ session, rows }: { session: Session; rows: RecordItem[] }) {
         <p className="t2 mt-sm">{session.summary || session.error || session.stage}</p>
       </div>
       <dl className="summ-stats">
+        <div
+          title={
+            overall === null
+              ? "No requirement has a current quality score yet."
+              : "Average of the current quality scores of " + scores.length + " of " + rows.length + " requirements."
+          }
+        >
+          <dt>Overall quality</dt>
+          <dd className={tone}>
+            {overall ?? "—"}
+            {overall !== null && <span className="summ-of"> / 100</span>}
+          </dd>
+          <dd className="summ-band">{overall === null ? "Not scored" : band + " · " + scores.length + "/" + rows.length + " scored"}</dd>
+        </div>
         {stats.map(([k, n]) => (
           <div key={k}>
             <dt>{k}</dt>
@@ -1733,30 +1780,110 @@ function Summary({ session, rows }: { session: Session; rows: RecordItem[] }) {
   );
 }
 
+const inputLabels: Record<string, string> = {
+  text: "Text",
+  voice: "Voice recording",
+  audio: "Audio",
+  word: "Word document",
+  excel: "Excel spreadsheet",
+  video: "Video",
+};
+
+/** Everything the model was given for an analysis: each source, its type and its extracted text. */
+function ModelInput({ session, project }: { session: Session; project: string }) {
+  const [open, setOpen] = useState(false);
+  const [inputs, setInputs] = useState<SourceInput[] | null>(null);
+  const [error, setError] = useState("");
+  const id = session.session_id;
+  useEffect(() => {
+    setInputs(null);
+    setError("");
+  }, [id]);
+  useEffect(() => {
+    if (!open || inputs) return;
+    let live = true;
+    api<SourceInput[]>(inProject("/analyses/" + id + "/inputs", project))
+      .then((rows) => live && setInputs(rows))
+      .catch((e) => live && setError(errorMessage(e)));
+    return () => {
+      live = false;
+    };
+  }, [open, inputs, id, project]);
+  const count = session.source_count;
+  return (
+    <details className="panel mb input-panel" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        Model input · {count} {count === 1 ? "source" : "sources"}
+      </summary>
+      <div className="input-body">
+        {error && (
+          <Note tone="bad" role="alert">
+            {error}
+          </Note>
+        )}
+        {open && !inputs && !error && <Spinner label="Loading input…" />}
+        {inputs?.map((s) => (
+          <section className="input-src" key={s.source_id}>
+            <div className="row wrap">
+              <b>{s.filename}</b>
+              <span className="chip">{inputLabels[s.source_type] ?? s.source_type}</span>
+              <span className="meta">
+                {s.size.toLocaleString()} bytes · {s.segments.length}{" "}
+                {s.segments.length === 1 ? "segment" : "segments"} · {s.status}
+              </span>
+            </div>
+            {s.segments.length ? (
+              s.segments.map((g) => (
+                <figure className="ev" key={g.segment_id}>
+                  <blockquote className="input-text">{g.text}</blockquote>
+                  <figcaption className="meta">
+                    {Object.entries(g.reference)
+                      .filter(([k]) => k !== "offset")
+                      .map(([k, v]) => k.replaceAll("_", " ") + " " + String(v))
+                      .join(" · ")}
+                    {Object.keys(g.reference).some((k) => k !== "offset") ? " · " : ""}
+                    {g.segment_id}
+                  </figcaption>
+                </figure>
+              ))
+            ) : (
+              <p className="meta">No extracted text is stored for this source.</p>
+            )}
+          </section>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+const qualityRanges = [
+  { min: 90, max: 100, label: "Excellent" },
+  { min: 75, max: 89, label: "Good" },
+  { min: 60, max: 74, label: "Average" },
+  { min: 40, max: 59, label: "Poor" },
+  { min: 1, max: 39, label: "Very Poor" },
+];
+
 function Filters({
   q,
   setQ,
-  cat,
-  setCat,
   status,
   setStatus,
   alignment,
   setAlignment,
   order,
   setOrder,
-  showStatus,
+  approved,
 }: {
   q: string;
   setQ: (v: string) => void;
-  cat: string;
-  setCat: (v: string) => void;
   status: string;
   setStatus: (v: string) => void;
   alignment: string;
   setAlignment: (v: string) => void;
   order: string;
   setOrder: (v: string) => void;
-  showStatus: boolean;
+  approved: boolean;
 }) {
   return (
     <div className="filters mb">
@@ -1769,18 +1896,7 @@ function Filters({
           placeholder="Search ID, title or description"
         />
       </label>
-      <select
-        className="select"
-        aria-label="Category filter"
-        value={cat}
-        onChange={(e) => setCat(e.target.value)}
-      >
-        <option value="">All categories</option>
-        {categories.map((c) => (
-          <option key={c}>{c}</option>
-        ))}
-      </select>
-      {showStatus && (
+      {!approved && (
         <select
           className="select"
           aria-label="Status filter"
@@ -1797,14 +1913,15 @@ function Filters({
       )}
       <select
         className="select"
-        aria-label="Alignment filter"
+        aria-label="Quality score range"
         value={alignment}
         onChange={(e) => setAlignment(e.target.value)}
       >
-        <option value="">All alignment</option>
-        {[...bands, notEvaluated].map((b) => (
-          <option key={b}>{b}</option>
+        <option value="">All score ranges</option>
+        {qualityRanges.map(({ min, max, label }) => (
+          <option key={label} value={label}>{min}–{max} · {label}</option>
         ))}
+        <option>{notEvaluated}</option>
       </select>
       <select
         className="select"
@@ -1813,8 +1930,8 @@ function Filters({
         onChange={(e) => setOrder(e.target.value)}
       >
         <option value="updated">Recently updated</option>
-        <option value="lowest">Lowest alignment first</option>
-        <option value="highest">Highest alignment first</option>
+        <option value="lowest">Lowest quality first</option>
+        <option value="highest">Highest quality first</option>
         <option value="id">Requirement ID</option>
       </select>
     </div>
@@ -1823,18 +1940,22 @@ function Filters({
 
 export function Review({
   approved,
+  rejected = false,
   sid,
   setSid,
   context,
   onContext,
 }: {
   approved: boolean;
+  /** List the project's rejected requirements instead of reviewing an analysis. */
+  rejected?: boolean;
   sid: string;
   setSid: (v: string) => void;
   context: Context;
   onContext: (c: Context) => void;
 }) {
   const { catalog } = useCatalog();
+  const archive = approved || rejected;
   const scope = new URLSearchParams(Object.entries(context).filter(([, v]) => v)).toString();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [session, setSession] = useState<Session | null>(null);
@@ -1842,7 +1963,6 @@ export function Review({
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState(false);
   const [q, setQ] = useState("");
-  const [cat, setCat] = useState("");
   const [status, setStatus] = useState("");
   const [alignment, setAlignment] = useState("");
   const [order, setOrder] = useState("updated");
@@ -1867,8 +1987,9 @@ export function Review({
       setBusy(true);
       setError("");
       try {
-        if (approved) {
-          const all = await api<RecordItem[]>("/requirements?approved=true&" + scope);
+        if (archive) {
+          const filter = approved ? "approved=true&" : "status=rejected&";
+          const all = await api<RecordItem[]>("/requirements?" + filter + scope);
           if (live) setRows(all);
           return;
         }
@@ -1881,12 +2002,10 @@ export function Review({
           if (sid) setSid("");
           return;
         }
+        // Requirements are reviewed one analysis at a time: none are loaded until one is chosen.
         if (!sid) {
-          const r = await api<RecordItem[]>("/requirements?" + scope);
-          if (live) {
-            setSession(null);
-            setRows(r);
-          }
+          setSession(null);
+          setRows([]);
           return;
         }
         const [s, r] = await Promise.all([
@@ -1913,19 +2032,18 @@ export function Review({
     return () => {
       live = false;
     };
-  }, [approved, sid, setSid, tick, scope, project]);
+  }, [approved, archive, sid, setSid, tick, scope, project]);
 
   // Unevaluated records sort as -1 so the lowest-first order surfaces them for manual review.
-  const rank = (r: RecordItem) => alignmentOf(r) ?? -1;
+  const rank = (r: RecordItem) => currentQuality(r)?.quality_score ?? -1;
   const filtered = rows
     .filter(
       (r) =>
-        (!cat || r.category === cat) &&
         (!status || r.status === status) &&
         (!alignment ||
           (alignment === notEvaluated
-            ? alignmentOf(r) === null
-            : alignmentLabel(r) === alignment)) &&
+            ? rank(r) === -1
+            : qualityRanges.some(({min, max, label}) => label === alignment && rank(r) >= min && rank(r) <= max))) &&
         [r.title, r.description, visibleNumber(r), r.session_title || ""]
           .join(" ")
           .toLowerCase()
@@ -1940,29 +2058,38 @@ export function Review({
             ? visibleNumber(a).localeCompare(visibleNumber(b), undefined, { numeric: true })
             : 0,
     );
-  const current = approved
+  const current = archive
     ? rows.find((r) => r.requirement_id === selected)
     : (filtered.find((r) => r.requirement_id === selected) ?? filtered[0]);
-  const filtering = !!(q || cat || status || alignment);
+  const filtering = !!(q || status || alignment);
   const running = !!session && ["queued", "processing", "failing"].includes(session.status);
 
+  const choosing = !archive && !sid && sessions.length > 0;
   const empty = (
     <section className="panel">
       <Empty
         icon={ClipboardCheck}
         title={
-          filtering
-            ? "No matching requirements"
-            : approved
-              ? "No approved requirements yet"
-              : "No requirements to review"
+          choosing
+            ? "Select an analysis session"
+            : filtering
+              ? "No matching requirements"
+              : approved
+                ? "No approved requirements yet"
+                : rejected
+                  ? "No rejected requirements"
+                  : "No requirements to review"
         }
       >
-        {filtering
-          ? "Adjust the search or filters."
-          : approved
-            ? "Approve a requirement in Review to see it here."
-            : "Generate an analysis or select a completed session."}
+        {choosing
+          ? "Choose an analysis session above to review its requirements."
+          : filtering
+            ? "Adjust the search or filters."
+            : approved
+              ? "Approve a requirement in Review to see it here."
+              : rejected
+                ? "Requirements you reject in Review are kept here."
+                : "Generate an analysis or select a completed session."}
       </Empty>
     </section>
   );
@@ -1970,11 +2097,13 @@ export function Review({
   return (
     <>
       <PageHeader
-        title={approved ? "Approved Requirements" : "Review Requirements"}
+        title={approved ? "Approved Requirements" : rejected ? "Rejected Requirements" : "Review Requirements"}
         description={
           approved
             ? "Frozen requirements with their evidence, evaluation and revision history."
-            : "Check each requirement against its source evidence, then approve, reject or revise it."
+            : rejected
+              ? "Requirements that were rejected in review. Open one to approve it after all, or delete it."
+              : "Check each requirement against its source evidence, then approve, reject or revise it."
         }
         actions={
           <button type="button" className="btn" aria-label="Refresh requirements" onClick={refresh}>
@@ -1993,7 +2122,7 @@ export function Review({
             setSelected("");
           }}
         />
-        {!approved && sessions.length > 0 && (
+        {!archive && sessions.length > 0 && (
           <div className="row mt" style={{ alignItems: "flex-end" }}>
             <div className="field grow">
               <label htmlFor="analysis-picker">Analysis session</label>
@@ -2006,7 +2135,7 @@ export function Review({
                   setSelected("");
                 }}
               >
-                <option value="">All analyses</option>
+                <option value="">Select an analysis</option>
                 {sessions.map((s) => (
                   <option key={s.session_id} value={s.session_id}>
                     {s.session_title || "Untitled analysis"} · {s.source_count}{" "}
@@ -2029,7 +2158,8 @@ export function Review({
           </div>
         )}
       </section>
-      {!approved && session && !busy && <Summary session={session} rows={rows} />}
+      {!archive && session && !busy && <Summary session={session} rows={rows} />}
+      {!archive && session && !busy && <ModelInput session={session} project={project} />}
       {session?.evaluation_error && !busy && (
         <div className="mb">
           <Note tone="warn">{session.evaluation_error}</Note>
@@ -2038,16 +2168,17 @@ export function Review({
       {!project && (
         <section className="panel">
           <Empty icon={ClipboardCheck} title="Select a project">
-            {approved
-              ? "Approved requirements are shown one project at a time. Choose a project above."
+            {archive
+              ? (approved ? "Approved" : "Rejected") +
+                " requirements are shown one project at a time. Choose a project above."
               : "Requirements are reviewed one project at a time. Choose a project above."}
           </Empty>
         </section>
       )}
       <div hidden={!project}>
       <Filters
-        {...{ q, setQ, cat, setCat, status, setStatus, alignment, setAlignment, order, setOrder }}
-        showStatus={!approved}
+        {...{ q, setQ, status, setStatus, alignment, setAlignment, order, setOrder }}
+        approved={archive}
       />
       {error && (
         <div className="mb">
@@ -2058,36 +2189,36 @@ export function Review({
       )}
       {busy ? (
         <Spinner label="Loading requirements…" />
-      ) : approved ? (
+      ) : archive ? (
         filtered.length ? (
           <section className="panel">
             <div className="tbl-wrap">
               <table className="tbl">
-                <caption className="sr-only">Approved requirements</caption>
+                <caption className="sr-only">{approved ? "Approved" : "Rejected"} requirements</caption>
                 <thead>
                   <tr>
                     <th>ID</th>
                     <th>Title</th>
-                    <th>Category</th>
                     <th>Project</th>
                     <th>Feature</th>
                     <th>Release</th>
-                    <th className="num">Version</th>
-                    <th>Alignment</th>
-                    <th>Approved</th>
+                    <th>Requirement quality</th>
+                    <th>{approved ? "Approved" : "Rejected"}</th>
+                    {!approved && <th>Reason</th>}
                     <th>State</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.map((r) => {
                     const [p, f, rel] = contextNames(r, catalog);
+                    const quality = currentQuality(r);
                     return (
                       <tr
                         key={r.requirement_id}
                         className="clickable"
                         onClick={() => setSelected(r.requirement_id)}
                       >
-                        <td className="meta nowrap">{visibleNumber(r)}</td>
+                        <td className="meta">{visibleNumber(r)}<div>{r.session_title || "Untitled analysis"}</div></td>
                         <td>
                           <button
                             type="button"
@@ -2100,20 +2231,31 @@ export function Review({
                             {r.title}
                           </button>
                         </td>
-                        <td>{r.category}</td>
                         <td>{p}</td>
                         <td>{f}</td>
                         <td>{rel}</td>
-                        <td className="num">v{r.version}</td>
                         <td>
-                          <ScorePill score={alignmentOf(r)} />
+                          {quality ? `${quality.quality_score} / 100 · ${quality.classification}` : notEvaluated}
                         </td>
-                        <td className="nowrap">{r.approved_at ? shortDate(r.approved_at) : "—"}</td>
+                        <td className="nowrap">
+                          {approved
+                            ? r.approved_at
+                              ? shortDate(r.approved_at)
+                              : "—"
+                            : r.updated_at
+                              ? shortDate(r.updated_at)
+                              : "—"}
+                        </td>
+                        {!approved && <td className="t2">{r.rejection_reason || "—"}</td>}
                         <td>
-                          <span className="chip">
-                            <LockKeyhole aria-hidden />
-                            Frozen
-                          </span>
+                          {approved ? (
+                            <span className="chip">
+                              <LockKeyhole aria-hidden />
+                              Frozen
+                            </span>
+                          ) : (
+                            <Status value={r.status} />
+                          )}
                         </td>
                       </tr>
                     );
@@ -2147,17 +2289,16 @@ export function Review({
                       <span>
                         {visibleNumber(r)} · v{r.version}
                       </span>
-                      <ScorePill score={alignmentOf(r)} />
+                      <span className="score-pill" title="Requirement quality">{currentQuality(r)?.quality_score ?? "—"}</span>
                     </span>
                     <span className="rq-t">{r.title}</span>
                     <span className="row meta">
                       <Status value={r.status} />
-                      <span>
-                        {r.clarification_required && (
+                      {r.clarification_required && (
+                        <span>
                           <CircleHelp aria-label="Needs clarification" className="ic" />
-                        )}{" "}
-                        {r.category}
-                      </span>
+                        </span>
+                      )}
                     </span>
                     {!sid && <span className="meta">{r.session_title || "Untitled analysis"}</span>}
                   </button>
@@ -2185,14 +2326,26 @@ export function Review({
         empty
       )}
       </div>
-      {approved && current && (
+      {archive && current && (
         <Drawer
           wide
           title={visibleNumber(current) + " · " + current.title}
-          subtitle="Approved and frozen. Read-only."
+          subtitle={approved ? "Approved and frozen. Read-only." : "Rejected. Reopen it by approving, or delete it."}
           onClose={() => setSelected("")}
         >
-          <RequirementDetail item={current} catalog={catalog} readOnly />
+          {approved ? (
+            <RequirementDetail item={current} catalog={catalog} readOnly />
+          ) : (
+            <RequirementDetail
+              key={current.requirement_id + "-" + current.version + "-" + current.status}
+              item={current}
+              catalog={catalog}
+              onChanged={() => {
+                setSelected("");
+                refresh();
+              }}
+            />
+          )}
         </Drawer>
       )}
       {removing && session && (

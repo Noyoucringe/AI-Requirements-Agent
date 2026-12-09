@@ -83,7 +83,7 @@ it("validates uploads against server limits, detects kinds and removes sources",
   expect(screen.getByText(/Select a project, feature and release/)).toBeTruthy();
 });
 
-it("sends one multipart session with notes and exposes backend failures", async () => {
+it("sends one multipart session with text context and exposes backend failures", async () => {
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     void init;
     return catalog(url) ?? Response.json({ detail: "Local queue is full." }, { status: 429 });
@@ -92,9 +92,6 @@ it("sends one multipart session with notes and exposes backend failures", async 
   const { container } = render(<Harness />);
   fireEvent.change(screen.getByRole("textbox", { name: "Text context" }), {
     target: { value: "Track overdue loans." },
-  });
-  fireEvent.change(screen.getByRole("textbox", { name: "Additional stakeholder notes" }), {
-    target: { value: "Librarians approve waivers." },
   });
   fireEvent.change(container.querySelector("input[type=file]")!, {
     target: { files: [new File(["document"], "meeting.docx")] },
@@ -109,9 +106,7 @@ it("sends one multipart session with notes and exposes backend failures", async 
   const form = call[1]!.body as FormData;
   expect(form.get("project_id")).toBe("p");
   expect(form.getAll("kinds")).toEqual(["word"]);
-  expect(form.get("context")).toBe(
-    "Track overdue loans.\n\nAdditional stakeholder notes:\nLibrarians approve waivers.",
-  );
+  expect(form.get("context")).toBe("Track overdue loans.");
 });
 
 it("follows real backend stages and lists clarifications after completion", async () => {
@@ -173,7 +168,6 @@ it.each([false, true])("renders frozen controls when approved=%s", async (approv
     project_id: "p1",
     session_id: "s",
     title: "Renew loans",
-    category: "Functional",
     description: "Renew online.",
     status: approved ? "approved" : "pending",
     version: 1,
@@ -223,7 +217,7 @@ it.each([false, true])("renders frozen controls when approved=%s", async (approv
     expect(screen.getByText("Frozen")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText("REQ-000001")).toBeTruthy();
+    expect(screen.getByText("REQ-001")).toBeTruthy();
     return;
   }
   fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
@@ -231,7 +225,7 @@ it.each([false, true])("renders frozen controls when approved=%s", async (approv
   expect(
     screen.getByRole("option", { name: /Library Management System · 1 source · Completed/ }),
   ).toBeTruthy();
-  expect(screen.getByText("REQ-000001")).toBeTruthy();
+  expect(screen.getByText("REQ-001")).toBeTruthy();
   expect(screen.getByText("Renew a loan.")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
 });
@@ -241,10 +235,10 @@ it("confirms before deleting a requirement and never uses window.confirm", async
   const calls: string[] = [];
   const row = {
     requirement_id: "REQ-000002",
+    session_number: 1,
     project_id: "p1",
     session_id: "s",
     title: "Reserve books",
-    category: "Functional",
     description: "Reserve.",
     status: "pending",
     version: 1,
@@ -258,18 +252,20 @@ it("confirms before deleting a requirement and never uses window.confirm", async
     vi.fn(async (path: string, init?: RequestInit) => {
       calls.push((init?.method ?? "GET") + " " + path);
       if (path.includes("/catalog/")) return Response.json([]);
-      if (path.startsWith("/api/analyses?")) return Response.json([{ session_id: "s", status: "completed", source_count: 1, created_at: new Date().toISOString() }]);
+      const session = { session_id: "s", status: "completed", source_count: 1, created_at: new Date().toISOString() };
+      if (path.startsWith("/api/analyses?")) return Response.json([session]);
+      if (!init?.method && path.startsWith("/api/analyses/s")) return Response.json(session);
       if (path.includes("/requirements?")) return Response.json(init?.method ? [] : [row]);
       return Response.json({ status: "deleted" });
     }),
   );
-  render(<Review approved={false} sid="" setSid={() => {}} context={project} onContext={() => {}} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Delete REQ-000002" }));
+  render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete REQ-001" }));
   const dialog = screen.getByRole("alertdialog", { name: "Delete requirement?" });
   expect(dialog.textContent).toMatch(/cannot be undone/);
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(calls.some((c) => c.startsWith("DELETE"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Delete REQ-000002" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete REQ-001" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
   await waitFor(() => expect(calls).toContain("DELETE /api/requirements/REQ-000002?project_id=p1"));
   expect(confirm).not.toHaveBeenCalled();

@@ -33,6 +33,7 @@ import {
   type Kind,
   type Prefs,
   type RecordItem,
+  visibleNumber,
   type Session,
 } from "./api";
 import { ContextPicker, useCatalog, type Context } from "./Projects";
@@ -157,7 +158,6 @@ export function Generate({
   const validContext = Object.values(association).every(Boolean);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [text, setText] = useState("");
-  const [notes, setNotes] = useState("");
   const [mode, setMode] = useState<"write" | "talk">("write");
   const [session, setSession] = useState<Session | null>(null);
   const [sending, setSending] = useState(false);
@@ -170,9 +170,7 @@ export function Generate({
   const running = !!session && ["queued", "processing", "failing"].includes(session.status);
   const finished = !!session && !running;
   const busy = sending || running;
-  const context = [text.trim(), notes.trim() && "Additional stakeholder notes:\n" + notes.trim()]
-    .filter(Boolean)
-    .join("\n\n");
+  const context = text.trim();
   const textBytes = new Blob([context]).size;
   const count = entries.length + Number(Boolean(context));
   const bytes = entries.reduce((sum, e) => sum + e.file.size, 0) + textBytes;
@@ -238,7 +236,6 @@ export function Generate({
     if (!keep) {
       setEntries([]);
       setText("");
-      setNotes("");
     }
   }
 
@@ -311,7 +308,7 @@ export function Generate({
     () =>
       (results ?? []).flatMap((r) =>
         [...(r.clarification_notes ?? []), ...(r.evaluation?.clarification_questions ?? [])].map(
-          (q, i) => ({ key: r.requirement_id + i, id: r.requirement_id, title: r.title, q }),
+          (q, i) => ({ key: r.requirement_id + i, id: visibleNumber(r), title: r.title, q }),
         ),
       ),
     [results],
@@ -784,21 +781,6 @@ export function Generate({
                     placeholder="Paste a brief, meeting notes or a stakeholder conversation…"
                   />
                 </div>
-                <div className="field">
-                  <label htmlFor="ctx-notes">Additional stakeholder notes</label>
-                  <textarea
-                    id="ctx-notes"
-                    className="textarea"
-                    disabled={busy}
-                    rows={3}
-                    value={notes}
-                    onChange={(e) => {
-                      setNotes(e.target.value);
-                      if (finished) reset(true);
-                    }}
-                    placeholder="Constraints, priorities or decisions not captured elsewhere…"
-                  />
-                </div>
                 <div className="row meta" style={{ justifyContent: "space-between" }}>
                   <span className={tooLong ? "err-text" : ""}>
                     {context.length.toLocaleString()} / {MAX_TEXT.toLocaleString()} characters
@@ -808,21 +790,18 @@ export function Generate({
                       type="button"
                       className="linkbtn"
                       disabled={busy}
-                      onClick={() => {
-                        setText("");
-                        setNotes("");
-                      }}
+                      onClick={() => setText("")}
                     >
                       Remove text
                     </button>
                   )}
                 </div>
               </div>
-              <p className="meta">
-                {prefs?.local
-                  ? "Analysis uses the configured local model. Recordings are transcribed on this server."
-                  : "Cloud inference sends extracted text to the configured provider. Use synthetic or authorized data only."}
-              </p>
+              {prefs?.local && (
+                <p className="meta">
+                  Analysis uses the configured local model. Recordings are transcribed on this server.
+                </p>
+              )}
             </div>
           </section>
 

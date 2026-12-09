@@ -22,7 +22,6 @@ function requirement(project: string, title: string) {
     release_id: "r-" + project,
     session_id: "s-" + project,
     title,
-    category: "Functional",
     description: title + " description",
     acceptance_criteria: [],
     clarification_notes: [],

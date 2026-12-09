@@ -49,7 +49,6 @@ function record(over: Partial<RecordItem> = {}): RecordItem {
     project_id: "p1",
     session_id: "s",
     title: "Renew loans",
-    category: "Functional",
     description: "Renew online.",
     status: "pending",
     version: 2,
@@ -108,26 +107,13 @@ function serve(rows: RecordItem[]) {
   return fetcher;
 }
 
-it("shows the score, justification, assumptions and the review disclaimer", async () => {
+it("shows only requirement quality in the assessment sidebar", async () => {
   const fetcher = serve([record()]);
   render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
-  const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
-    .closest("aside")!;
-  expect(within(panel).getByText("72")).toBeTruthy();
-  expect(within(panel).getAllByText("Mostly supported").length).toBeGreaterThan(0);
-  expect(within(panel).getByText(/Status · evaluated/)).toBeTruthy();
-  expect(within(panel).getByText(/Content v2/)).toBeTruthy();
-  expect(within(panel).getByText(/renewal obligation/)).toBeTruthy();
-  expect(within(panel).getByText("AI assumptions")).toBeTruthy();
-  expect(within(panel).getByText(/logo belongs in the header/)).toBeTruthy();
-  expect(within(panel).getByText("Unsupported claims")).toBeTruthy();
-  expect(within(panel).getByText(/two second limit/)).toBeTruthy();
-  expect(within(panel).getByText("Clarification questions")).toBeTruthy();
-  expect(within(panel).getByText(/Score limits applied/)).toBeTruthy();
-  expect(within(panel).getByText(/source grounding/i)).toBeTruthy();
-  expect(
-    within(panel).getByText(/heuristic review aid, not a calibrated/),
-  ).toBeTruthy();
+  const panel = (await screen.findByRole("heading", { name: "Requirement quality" })).closest("aside")!;
+  for (const label of ["Context alignment", "Clarification questions", "Template claim findings", "AI assumptions", "Unsupported claims"]) {
+    expect(within(panel).queryByText(label)).toBeNull();
+  }
   // The analysis summary reports provider metrics and evaluation coverage.
   expect(screen.getByText(/180 total tokens/)).toBeTruthy();
   expect(screen.getByText(/10 requests · 2 retries/)).toBeTruthy();
@@ -174,25 +160,17 @@ it.each(["failed", "unavailable", "required"] as const)(
       }),
     ]);
     render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
-    const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
-      .closest("aside")!;
-    expect(within(panel).getAllByText("Not evaluated").length).toBeGreaterThan(0);
-    expect(within(panel).getByText(/quota or rate limit/)).toBeTruthy();
-    expect(within(panel).queryByText("72")).toBeNull();
-    expect(within(panel).getAllByText("--").length).toBeGreaterThan(0);
+    const panel = await screen.findByRole("region", {name: "Requirement quality"});
+    expect(within(panel).getByText("Unavailable")).toBeTruthy();
+    expect(screen.queryByRole("heading", {name: "Context alignment"})).toBeNull();
   },
 );
 
 it("treats a legacy record without evaluation fields as not evaluated", async () => {
   serve([record({ evaluation: undefined })]);
   render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
-  const panel = (await screen.findByRole("heading", { name: "Context alignment" }))
-    .closest("aside")!;
-  expect(within(panel).getAllByText("Not evaluated").length).toBeGreaterThan(0);
-  expect(within(panel).getByText(/Status · not evaluated/)).toBeTruthy();
-  expect(
-    within(panel).getByText(/No evaluation has been recorded/),
-  ).toBeTruthy();
+  const panel = await screen.findByRole("region", {name: "Requirement quality"});
+  expect(within(panel).getByText("Unavailable")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Reevaluate" })).toBeTruthy();
 });
 
@@ -202,21 +180,22 @@ it("hides rewrite and reevaluate controls on approved requirements", async () =>
   // Approved requirements are listed in a table; the detail opens read-only.
   fireEvent.click(await screen.findByRole("button", { name: "Renew loans" }));
   const drawer = screen.getByRole("dialog");
-  await within(drawer).findByRole("heading", { name: "Context alignment" });
+  await within(drawer).findByRole("heading", { name: "Requirement quality" });
+  expect(within(drawer).queryByRole("heading", { name: "Context alignment" })).toBeNull();
   expect(within(drawer).getAllByText("Frozen").length).toBeGreaterThan(0);
   for (const name of ["Rewrite", "Reevaluate", "Approve", "Reject"])
     expect(within(drawer).queryByRole("button", { name })).toBeNull();
   expect(within(drawer).getByRole("button", { name: "History" })).toBeTruthy();
-  // The score stays visible on a frozen record, in the table and in the detail panel.
-  expect(screen.getAllByText("72").length).toBe(2);
+  // A missing quality assessment must never fall back to the alignment score.
+  expect(screen.queryByText("72")).toBeNull();
 });
 
-it("filters by alignment band and sorts the weakest requirements first", async () => {
+it("filters by quality score range and sorts the weakest requirements first", async () => {
   const rows = [
     record({
       requirement_id: "REQ-000001",
       project_id: "p1",
-      title: "Strong record",
+      title: "Strong record", quality_evaluation: {...q, content_version: 2, quality_score: 90},
       evaluation: {
         ...evaluated,
         alignment_score: 95,
@@ -226,7 +205,7 @@ it("filters by alignment band and sorts the weakest requirements first", async (
     record({
       requirement_id: "REQ-000002",
       project_id: "p1",
-      title: "Unclear record",
+      title: "Unclear record", quality_evaluation: {...q, content_version: 2, quality_score: 59},
       evaluation: {
         ...evaluated,
         alignment_score: 55,
@@ -277,16 +256,16 @@ it("filters by alignment band and sorts the weakest requirements first", async (
     "Unscored record",
   ]);
 
-  fireEvent.change(screen.getByLabelText("Alignment filter"), {
-    target: { value: "Requires clarification" },
+  fireEvent.change(screen.getByLabelText("Quality score range"), {
+    target: { value: "Poor" },
   });
   expect(titles()).toEqual(["Unclear record"]);
-  fireEvent.change(screen.getByLabelText("Alignment filter"), {
+  fireEvent.change(screen.getByLabelText("Quality score range"), {
     target: { value: "Not evaluated" },
   });
   expect(titles()).toEqual(["Unscored record"]);
-  fireEvent.change(screen.getByLabelText("Alignment filter"), {
-    target: { value: "Strongly supported" },
+  fireEvent.change(screen.getByLabelText("Quality score range"), {
+    target: { value: "Excellent" },
   });
   expect(titles()).toEqual(["Strong record"]);
 });
@@ -307,7 +286,7 @@ it("hides a stale quality score and shows a current rubric breakdown", () => {
   expect(screen.getByText("Stale")).toBeTruthy();
   expect(screen.queryByText(/85/)).toBeNull();
   rerender(<QualityBox item={record({quality_evaluation: {...q, content_version: 2}})} />);
-  expect(screen.getByText("85 / 100 · Good")).toBeTruthy();
+  expect(within(screen.getByRole("region", {name:"Requirement quality"})).getByText("85")).toBeTruthy();
   expect(screen.getByText("Deadline unclear.")).toBeTruthy();
 });
 
@@ -322,7 +301,7 @@ it("keeps an earlier result on screen and says the latest re-check failed", () =
       <ScoreBox item={item} />
     </>,
   );
-  expect(screen.getByText("85 / 100 · Good")).toBeTruthy();
+  expect(within(screen.getByRole("region", {name:"Requirement quality"})).getByText("85")).toBeTruthy();
   expect(screen.getByText("72")).toBeTruthy();
   const notes = screen.getAllByRole("status").map((node) => node.textContent);
   expect(notes[0]).toMatch(/did not complete.*The provider is busy\./);

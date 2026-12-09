@@ -1,11 +1,3 @@
-export const categories = [
-  "Functional",
-  "Non-functional",
-  "Constraint",
-  "Business",
-  "Interface",
-  "Data",
-];
 export type Kind = "Text" | "Voice" | "Audio" | "Word" | "Excel" | "Video";
 export type Page =
   | "control"
@@ -13,6 +5,7 @@ export type Page =
   | "generate"
   | "review"
   | "approved"
+  | "rejected"
   | "history"
   | "settings"
   | "org"
@@ -140,7 +133,19 @@ export type Source = {
   size: number;
   status: string;
 };
+/** A source of an analysis with the extracted text segments the model was given. */
+export type SourceInput = Source & {
+  segments: { segment_id: string; source_id: string; text: string; reference: Record<string, unknown> }[];
+};
 export type QualityEvaluation = {
+  readiness?: string;
+  strengths?: string[];
+  gaps?: string[];
+  missing_scenarios?: string[];
+  stakeholder_questions?: string[];
+  assumptions?: string[];
+  improved_user_story?: string;
+  improved_acceptance_criteria?: string[];
   evaluation_status: string;
   last_failure?: string | null;
   quality_score: number | null;
@@ -302,7 +307,6 @@ export type Template = {
 };
 export type Content = {
   title: string;
-  category: string;
   description: string;
   acceptance_criteria: Criterion[];
   clarification_notes: string[];
@@ -325,6 +329,8 @@ export type RecordItem = Content & {
   project_id?:string; feature_id?:string; release_id?:string;
   session_title?: string;
   status: "approved" | "pending" | "rejected";
+  /** Why the requirement was rejected; present only while it is rejected. */
+  rejection_reason?: string | null;
   version: number;
   approved_at: string | null;
   created_at?: string;
@@ -344,6 +350,8 @@ export type EventItem = {
   version: number;
   action: string;
   at: string;
+  /** The reason given with a rejection. */
+  reason?: string;
   content?: Content;
 };
 let csrf = "";
@@ -395,7 +403,10 @@ export const size = (n: number) =>
       : (n / 1048576).toFixed(1) + " MB";
 export const date = (s: string) => new Date(s).toLocaleString();
 
-export const visibleNumber = (r: RecordItem) => r.requirement_id;
+export const visibleNumber = (r: RecordItem) =>
+  Number.isInteger(r.session_number) && r.session_number > 0
+    ? "REQ-" + String(r.session_number).padStart(3, "0")
+    : r.requirement_id;
 
 export const notEvaluated = "Not evaluated";
 export const bands = [

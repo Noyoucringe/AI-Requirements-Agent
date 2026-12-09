@@ -99,7 +99,6 @@ function record(over: Partial<RecordItem> = {}): RecordItem {
     project_id: "p1",
     session_id: "s",
     title: "Renew borrowed books",
-    category: "Functional",
     description: "Members can renew books online.",
     status: "pending",
     version: 1,

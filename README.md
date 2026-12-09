@@ -228,7 +228,7 @@ Matching is deliberately lightweight and installs no embedding models: requireme
 
 The Projects page creates and edits project metadata and its features and releases. Names use Unicode normalization, whitespace normalization and case-insensitive uniqueness. Features and releases are reusable within their parent project. Project statistics query MongoDB for total, pending, approved and rejected requirements and feature and release counts.
 
-Generation requires valid project_id, feature_id and release_id fields. The API checks ownership before accepting an analysis. Every generated requirement inherits these references from its session. The model only generates requirement content and session titles. Review supports combined analyses and project, feature, release, session, category and status filters. Approved records retain the same context and their frozen lifecycle.
+Generation requires valid project_id, feature_id and release_id fields. The API checks ownership before accepting an analysis. Every generated requirement inherits these references from its session. The model only generates requirement content and session titles. Review supports combined analyses and project, feature, release, session and status filters. Approved records retain the same context and their frozen lifecycle.
 
 The REST API exposes GET and POST /api/catalog/projects, /api/catalog/features and /api/catalog/releases. GET and PUT on /api/catalog/{kind}/{identifier} retrieve and edit metadata. Child collection lists accept project_id. Analysis and requirement lists accept project_id, feature_id and release_id. GET /api/catalog/migration reports unresolved historical mappings. Metadata editing preserves identifiers and parent associations.
 

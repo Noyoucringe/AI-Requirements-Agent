@@ -10,10 +10,10 @@ from backend.app.db import Store
 from backend.app.evaluation import Combined, assess, request_for
 from backend.app.main import make_app
 from backend.app.models import Guard, Problem
-from backend.app.quality import Semantic, assess_quality, classify
+from backend.app.quality import WEIGHTS, Semantic, assess_quality, classify
 from backend.app.requirement_template import Template
 
-from .support import BASE
+from .support import BASE, QUALITY_REPORT
 from .test_evaluation import FULL, TARGET, analyze_one
 
 
@@ -30,7 +30,7 @@ def inputs(case):
         {
             "metadata": metadata,
             "business": {"objective": entry(x["value"])},
-            "story": {"as_a": entry(x["actor"]), "i_want_to": entry(x["goal"])},
+            "story": {"as_a": entry(x["actor"]), "i_want_to": entry(x["goal"]), "so_that": entry(x["value"])},
             "functional": [{"ref": "F1", "behaviour": x["behaviour"], "sources": ["s"]}],
             "criteria": [{"ref": "C1", **{key: x[key] for key in ("given", "when", "then")}}],
         }
@@ -38,7 +38,6 @@ def inputs(case):
     content = {
         "title": "Parcel receipt",
         "description": x["behaviour"],
-        "category": "Functional",
         "acceptance_criteria": [],
         "clarification_notes": [],
         "template": template,
@@ -46,11 +45,11 @@ def inputs(case):
     semantic = Semantic(
         index=0,
         **{
-            k: {"level": case["reviewer_levels"].get(k, "met"), "reason": case["rationale"]}
-            for k in ("clarity", "testability", "consistency", "atomicity", "business_value")
+            k: {"points": {"met": WEIGHTS[k], "partial": WEIGHTS[k] // 2, "absent": 0}[case["reviewer_levels"].get(k, "met")], "reason": case["rationale"]}
+            for k in WEIGHTS
         },
         material_defects=case["material_defects"],
-        recommendations=[],
+        **QUALITY_REPORT, recommendations=[],
     )
     return (
         content,
@@ -85,8 +84,8 @@ def test_structure_and_references():
     t["functional"][0]["sources"] = ["foreign"]
     result = assess_quality(content, refs, segments, judgment, TARGET)
     assert result["quality_score"] <= 79
-    assert result["components"]["traceability"]["points"] == 0
-    assert "duplicate identifiers" in result["components"]["template_compliance"]["reason"]
+    assert "Unknown segment references." in result["missing_information"]
+    assert any("duplicate identifiers" in cap["reason"] for cap in result["score_caps"])
     assert "Repeated acceptance criteria." in result["testability_findings"]
     assert (
         assess_quality(dict(content, template=None), refs, segments, judgment, TARGET)["evaluation_status"]
@@ -170,9 +169,9 @@ def test_bounds_and_missing_information_policy():
     result = assess_quality(content, refs, segments, judgment, TARGET)
     assert any("business_analyst" in finding for finding in result["missing_information"])
     assert not any("metadata.module" in finding for finding in result["missing_information"])
-    assert result["components"]["template_compliance"]["points"] == 5
+    assert result["components"]["security_and_non_functional_requirements"]["points"] == 5
     with pytest.raises(ValidationError):
-        Semantic.model_validate(dict(judgment.model_dump(), clarity={"level": "perfect", "reason": "x"}))
+        Semantic.model_validate(dict(judgment.model_dump(), clarity={"points": 16, "reason": "x"}))
 
 
 # --- Lifecycle of the two assessments -------------------------------------------------------
@@ -192,7 +191,7 @@ def reassess(client, row):
 
 
 def revise(client, row):
-    keys = ("title", "category", "description", "acceptance_criteria", "clarification_notes", "template")
+    keys = ("title", "description", "acceptance_criteria", "clarification_notes", "template")
     content = dict({k: row[k] for k in keys}, description="Renew an active loan online.")
     answer = client.post(
         f"/api/requirements/{row['requirement_id']}/revision", json=dict(guard(row), content=content)
@@ -268,13 +267,13 @@ def test_approval_freezes_both_assessments(cfg, provider_server):
         c.post(base + "/decision", json=dict(guard(row), status="approved")).raise_for_status()
         frozen, history = c.get(base).json(), c.get(base + "/history").json()
         assert frozen["quality_evaluation"]["quality_score"] == 100
-        keys = ("title", "category", "description", "acceptance_criteria", "clarification_notes", "template")
+        keys = ("title", "description", "acceptance_criteria", "clarification_notes", "template")
         content = {k: frozen[k] for k in keys}
         for suffix, body in (
             ("/reevaluation", guard(frozen)),
             ("/revision", dict(guard(frozen), content=content)),
             ("/proposal", dict(guard(frozen), instructions="Shorten")),
-            ("/decision", dict(guard(frozen), status="rejected")),
+            ("/decision", dict(guard(frozen), status="rejected", reason="Not needed.")),
         ):
             assert c.post(base + suffix, json=body).status_code == 409, suffix
         assert c.get(base).json() == frozen
@@ -376,7 +375,7 @@ def test_the_evaluator_receives_the_whole_template_and_every_cited_segment(cfg, 
 def test_harmless_variations_do_not_discard_an_assessment():
     claims = [{"field": f"f{i}", "status": "Supported", "finding": "ok"} for i in range(60)]
     claims.append({"field": "metadata.priority", "status": "Contradiction", "finding": "reversed"})
-    judgment = {"level": "Met", "reason": "x" * 700}
+    judgment = {"points": 4, "reason": "x" * 700}
     answer = Combined.model_validate_json(
         json.dumps(
             {
@@ -386,9 +385,8 @@ def test_harmless_variations_do_not_discard_an_assessment():
                 "quality": [
                     {
                         "index": 0,
-                        **{k: judgment for k in ("clarity", "testability", "business_value",
-                                                 "atomicity", "consistency")},
-                        "material_defects": ["Unrelated behaviours", "unrelated_behaviours"],
+                        **{k: judgment for k in WEIGHTS},
+                        **QUALITY_REPORT, "material_defects": ["Unrelated behaviours", "unrelated_behaviours"],
                         "recommendations": [f"step {i}" for i in range(12)],
                     }
                 ],
@@ -399,7 +397,7 @@ def test_harmless_variations_do_not_discard_an_assessment():
     # The list is trimmed, never at the expense of a contradiction.
     assert len(kept) == 50 and kept[0].status == "contradiction"
     semantic = answer.quality[0]
-    assert semantic.clarity.level == "met" and len(semantic.clarity.reason) == 500
+    assert semantic.clarity.points == 4 and len(semantic.clarity.reason) == 500
     assert semantic.material_defects == ["unrelated_behaviours"] and len(semantic.recommendations) == 8
 
 
@@ -415,7 +413,7 @@ class Canned:
         return schema.model_validate(self.payload)
 
 
-JUDGMENTS = ("clarity", "testability", "business_value", "atomicity", "consistency")
+JUDGMENTS = WEIGHTS
 
 
 def aligned(index):
@@ -430,8 +428,8 @@ def aligned(index):
 def judged(index, **levels):
     return {
         "index": index,
-        **{key: {"level": levels.get(key, "met"), "reason": "Fixture anchor."} for key in JUDGMENTS},
-        "material_defects": [],
+        **{key: {"points": 0 if levels.get(key) == "absent" else WEIGHTS[key], "reason": "Fixture anchor."} for key in JUDGMENTS},
+        **QUALITY_REPORT, "material_defects": [],
         "recommendations": [],
     }
 
@@ -498,3 +496,18 @@ def test_placeholder_wording_is_neither_behaviour_nor_a_test(word):
     )
     assert result["quality_score"] <= 39
     assert "No actionable functional behaviour." in [cap["reason"] for cap in result["score_caps"]]
+
+@pytest.mark.parametrize(("points", "score", "band", "readiness"), [
+    ([10, 15, 15, 19, 14, 10, 5, 4, 4], 96, "Excellent", "Ready"),
+    ([7, 4, 3, 3, 2, 2, 1, 1, 1], 24, "Very Poor", "Not Ready"),
+    ([0] * 9, 1, "Very Poor", "Not Ready"),
+])
+def test_framework_examples(points, score, band, readiness):
+    content, refs, segments, judgment = inputs(CASES[0])
+    payload = judgment.model_dump()
+    for dimension, value in zip(WEIGHTS, points, strict=True):
+        payload[dimension]["points"] = value
+    result = assess_quality(content, refs, segments, Semantic.model_validate(payload), TARGET)
+    assert result["original_total"] == sum(points)
+    assert (result["quality_score"], result["classification"], result["readiness"]) == (score, band, readiness)
+    assert result["improved_user_story"] == QUALITY_REPORT["improved_user_story"]

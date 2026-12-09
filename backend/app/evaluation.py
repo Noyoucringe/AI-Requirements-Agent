@@ -223,7 +223,6 @@ def request_for(index, content, refs, segments):
         "index": index,
         "requirement": {
             "title": content["title"],
-            "category": content["category"],
             "template": template,
             "description": content["description"],
             "acceptance_criteria": content["acceptance_criteria"],
@@ -324,11 +323,15 @@ async def assess(
                             quality_results,
                         )
                     continue
+                cut_off = exc.category == "output_truncated"
                 for i, _ in batch:
                     results[i] = unavailable(
                         rows[i][0].get("version", 1),
                         "unavailable",
-                        "This requirement is too large to evaluate within the model's context.",
+                        "The evaluator's reply was cut off at the model's output limit, so this requirement "
+                        "was not scored. Use Reevaluate."
+                        if cut_off
+                        else "This requirement is too large to evaluate within the model's context.",
                     )
                 continue
             for i, _ in batch:

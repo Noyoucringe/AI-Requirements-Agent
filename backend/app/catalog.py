@@ -227,3 +227,43 @@ async def retrieve(kind: Kind, identifier: str, request: Request):
 async def update(kind: Kind, identifier: str, body: Metadata, request: Request):
     store = request.app.state.store
     return await save(store.db, kind, body, store.org_id, identifier)
+
+
+class DeleteConfirmation(Strict):
+    project_name: str
+
+
+@router.delete("/{kind}/{identifier}")
+async def delete_catalog_entry(kind: Kind, identifier: str, body: DeleteConfirmation, request: Request):
+    """Permanently delete one project, feature or release and the work created under it.
+
+    The caller must repeat the exact name of the project, otherwise nothing is deleted. A project
+    takes its features and releases with it; a feature or release leaves its project and the other
+    kind in place. In every case the analyses under it go too, with their requirements, sources,
+    segments, revisions and LLM usage. Nothing is deleted while one of those analyses is running.
+    """
+    store = request.app.state.store
+    db = store.db
+    # Both lookups apply the caller's project visibility, so another member's record is "not found".
+    row = await retrieve(kind, identifier, request)
+    project = row if kind == "projects" else await retrieve("projects", row["project_id"], request)
+    if body.project_name != project["name"]:
+        raise Problem("Type the exact project name to confirm deletion.", 422)
+    scope = {"project_id": project["project_id"]}
+    if kind != "projects":
+        scope[KEYS[kind]] = identifier
+    running = {**scope, "status": {"$in": ["queued", "processing", "failing"]}}
+    if await db.analysis_sessions.find_one(running, {"_id": 1}):
+        raise Problem("Wait for the affected analyses to finish before deleting.", 409)
+    # The catalog record goes last: an interrupted deletion leaves it in place, so it can be retried.
+    sessions = [s["session_id"] async for s in db.analysis_sessions.find(scope, {"session_id": 1})]
+    for sid in sessions:
+        await store.delete_session(sid)
+    requirements = [r["requirement_id"] async for r in db.requirements.find(scope, {"requirement_id": 1})]
+    for rid in requirements:
+        await store.delete_requirement(rid)
+    if kind == "projects":
+        for child in ("features", "releases"):
+            await db[child].delete_many(scope)
+    await db[kind].delete_one({KEYS[kind]: identifier, "organization_id": store.org_id})
+    return {"status": "deleted"}

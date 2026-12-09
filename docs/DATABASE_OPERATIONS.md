@@ -147,6 +147,7 @@ This clears every project and everything under it in the configured database, ke
 ## Retention limitations
 
 - Deleting a requirement or analysis is permanent. Revisions, sources, segments and LLM usage of a deleted analysis are removed with it. The only recovery is a backup.
+- Deleting a project, feature or release (`DELETE /api/catalog/{kind}/{id}`) is permanent and requires the exact project name in the request body. A project takes its features and releases with it; a feature or release leaves its project in place. All analyses and requirements under the deleted record are removed as described above. The request is refused with 409 while any affected analysis is queued, processing or failing.
 - Embedded history keeps the latest 50 events per requirement; the complete history is in `requirement_revisions`.
 - For analyses created before schema version 2, `generated_count` is copied from the stored count. Earlier versions overwrote that count when a requirement was deleted.
 - Sign-in sessions expire after `AUTH_SESSION_HOURS`. The login throttle is kept in memory only.

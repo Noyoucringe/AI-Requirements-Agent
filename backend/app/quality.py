@@ -11,23 +11,24 @@ from pydantic import (
     Field,
     StringConstraints,
     ValidationError,
+    model_validator,
 )
 
 from .providers import model_name, provider_name
 from .requirement_template import EMPTY, REASON_QUESTION, TEMPLATE_VERSION, Template, cited, spelled
 
-VERSION = "1.0"
+VERSION = "3.0"
 WEIGHTS = {
-    "completeness": 20,
+    "user_story_structure": 10,
     "clarity": 15,
-    "testability": 20,
-    "business_value": 10,
-    "atomicity": 10,
-    "traceability": 10,
-    "consistency": 10,
-    "template_compliance": 5,
+    "completeness": 15,
+    "acceptance_criteria_quality": 20,
+    "testability": 15,
+    "positive_and_negative_scenarios": 10,
+    "business_rules_and_validations": 5,
+    "security_and_non_functional_requirements": 5,
+    "consistency": 5,
 }
-LEVELS = ("met", "partial", "absent")
 DEFECTS = ("contradiction", "unrelated_behaviours", "unresolvable_ambiguity", "untestable")
 REASON_LIMIT, ADVICE_LIMIT = 500, 8
 
@@ -59,17 +60,36 @@ class Strict(BaseModel):
 
 
 class Judgment(Strict):
-    level: Annotated[Literal["met", "partial", "absent"], spelled(*LEVELS)]
+    points: int = Field(ge=0, le=20)
     reason: Reason
 
 
 class Semantic(Strict):
     index: int = Field(ge=0)
+    user_story_structure: Judgment
     clarity: Judgment
+    completeness: Judgment
+    acceptance_criteria_quality: Judgment
     testability: Judgment
-    business_value: Judgment
-    atomicity: Judgment
+    positive_and_negative_scenarios: Judgment
+    business_rules_and_validations: Judgment
+    security_and_non_functional_requirements: Judgment
     consistency: Judgment
+    strengths: Annotated[list[Reason], BeforeValidator(first_few)] = Field(max_length=8)
+    gaps: Annotated[list[Reason], BeforeValidator(first_few)] = Field(max_length=8)
+    missing_scenarios: Annotated[list[Reason], BeforeValidator(first_few)] = Field(max_length=8)
+    stakeholder_questions: Annotated[list[Reason], BeforeValidator(first_few)] = Field(max_length=8)
+    assumptions: Annotated[list[Reason], BeforeValidator(first_few)] = Field(max_length=8)
+    improved_user_story: Reason
+    improved_acceptance_criteria: Annotated[list[Reason], BeforeValidator(first_few)] = Field(max_length=8)
+
+    @model_validator(mode="after")
+    def check_dimension_bounds(self):
+        for name, maximum in WEIGHTS.items():
+            if getattr(self, name).points > maximum:
+                raise ValueError(f"{name} exceeds its rubric maximum.")
+        return self
+
     material_defects: Annotated[list[Defect], AfterValidator(lambda found: list(dict.fromkeys(found)))] = (
         Field(max_length=16)
     )
@@ -86,7 +106,6 @@ LIMITS = {
 IMPLIED = {
     "clarity": "unresolvable_ambiguity",
     "testability": "untestable",
-    "atomicity": "unrelated_behaviours",
     "consistency": "contradiction",
 }
 
@@ -133,10 +152,10 @@ def meaningful(value):
 
 
 def classify(score):
-    for floor, label in ((90, "Excellent"), (80, "Good"), (60, "Needs improvement"), (40, "Poor")):
+    for floor, label in ((90, "Excellent"), (75, "Good"), (60, "Average"), (40, "Poor")):
         if score >= floor:
             return label
-    return "Critical gaps"
+    return "Very Poor"
 
 
 def assess_quality(content, refs, segments, semantic, target):
@@ -160,11 +179,11 @@ def assess_quality(content, refs, segments, semantic, target):
     def cap(limit, reason):
         caps.append({"limit": limit, "reason": reason})
 
-    for key in ("clarity", "testability", "business_value", "atomicity", "consistency"):
+    for key in WEIGHTS:
         judgment = getattr(semantic, key)
         component(
             key,
-            {"met": WEIGHTS[key], "partial": WEIGHTS[key] // 2, "absent": 0}[judgment.level],
+            judgment.points,
             judgment.reason,
         )
 
@@ -193,11 +212,6 @@ def assess_quality(content, refs, segments, semantic, target):
             structural.append(f"{section}: duplicate identifiers")
     if structural:
         cap(79, "Invalid mandatory structure: " + ", ".join(structural))
-    component(
-        "template_compliance",
-        0 if structural else 5,
-        "; ".join(structural) or "Compatible sections and identifiers.",
-    )
     behaviour = any(meaningful(r.behaviour) for r in validated.functional)
 
     def covered(entry):
@@ -205,16 +219,17 @@ def assess_quality(content, refs, segments, semantic, target):
             entry.state == "not_applicable" and meaningful(entry.note) and entry.note != REASON_QUESTION
         )
 
-    actor = covered(validated.story.as_a) or any(meaningful(name) for name in validated.business.personas)
-    goal = covered(validated.story.i_want_to)
+    story = validated.story
+    parts = [covered(entry) for entry in (story.as_a, story.i_want_to, story.so_that)]
+    story_limit = sum(points for present, points in zip(parts, (3, 4, 3)) if present)
+    detail = components["user_story_structure"]
+    if detail["points"] > story_limit:
+        absent_parts = [name for name, present in zip(("actor", "goal", "benefit"), parts) if not present]
+        component("user_story_structure", story_limit, detail["reason"] + " Missing: " + ", ".join(absent_parts))
     if not behaviour:
         cap(39, "No actionable functional behaviour.")
         missing.append("Core behaviour is missing.")
-    component(
-        "completeness",
-        10 * behaviour + 5 * actor + 5 * goal,
-        f"Core behaviour: {behaviour}. Actor: {actor}. Story goal: {goal}.",
-    )
+        component("completeness", 0, "No actionable functional behaviour.")
     triples = [
         tuple(getattr(c, k).strip().casefold() for k in ("given", "when", "then")) for c in validated.criteria
     ]
@@ -227,8 +242,8 @@ def assess_quality(content, refs, segments, semantic, target):
     if len(set(triples)) < len(triples):
         tests.append("Repeated acceptance criteria.")
     if tests:
-        j = components["testability"]
-        component("testability", min(j["points"], 10 if usable else 0), " ".join([j["reason"], *tests]))
+        j = components["acceptance_criteria_quality"]
+        component("acceptance_criteria_quality", min(j["points"], 10 if usable else 0), " ".join([j["reason"], *tests]))
     verified = {
         r.get("segment_id")
         for r in refs
@@ -236,25 +251,17 @@ def assess_quality(content, refs, segments, semantic, target):
         and r["original_text"] in segments.get(r.get("segment_id"), {}).get("text", "")
     }
     invalid = (cited(objects) | {r.get("segment_id") for r in refs}) - segments.keys()
-    trace = 0 if invalid or not verified else 10
-    component(
-        "traceability",
-        trace,
-        "Unknown segment references."
-        if invalid
-        else "Resolvable evidence quotation."
-        if verified
-        else "No verifiable quotation.",
-    )
+    if invalid or not verified:
+        missing.append("Unknown segment references." if invalid else "No verifiable quotation.")
     # An absent judgment describes the same condition as its defect, so it carries that ceiling
     # even when the evaluator did not also flag the defect.
-    implied = [IMPLIED[key] for key in IMPLIED if getattr(semantic, key).level == "absent"]
+    implied = [IMPLIED[key] for key in IMPLIED if getattr(semantic, key).points == 0]
     for defect in dict.fromkeys([*semantic.material_defects, *implied]):
         limit, reason = LIMITS[defect]
         if {"limit": limit, "reason": reason} not in caps:
             cap(limit, reason)
     total = sum(c["points"] for c in components.values())
-    final = min([total, *(c["limit"] for c in caps)])
+    final = max(1, min([total, *(c["limit"] for c in caps)]))
     return dict(
         result,
         evaluation_status="evaluated",
@@ -264,11 +271,19 @@ def assess_quality(content, refs, segments, semantic, target):
         components=components,
         score_caps=caps,
         missing_information=missing,
-        ambiguities=[semantic.clarity.reason] if semantic.clarity.level != "met" else [],
+        ambiguities=[semantic.clarity.reason] if semantic.clarity.points < WEIGHTS["clarity"] else [],
         testability_findings=tests
-        + ([semantic.testability.reason] if semantic.testability.level != "met" else []),
+        + ([semantic.testability.reason] if semantic.testability.points < WEIGHTS["testability"] else []),
         recommendations=semantic.recommendations,
-        explanation=f"Rubric total {total}/100; final {final}/100.",
+        **semantic.model_dump(include={"strengths", "gaps", "missing_scenarios", "stakeholder_questions",
+                                       "assumptions", "improved_user_story", "improved_acceptance_criteria"}),
+        readiness=("Ready" if final >= 90 else "Needs Minor Refinement" if final >= 75
+                   else "Needs Major Refinement" if final >= 60 else "Not Ready"),
+        explanation=(
+            "Score limited by: " + "; ".join(c["reason"] for c in caps if c["limit"] <= total)
+            if final < total
+            else ""
+        ),
         evaluated_at=datetime.now(UTC),
         evaluator_provider=provider_name(target),
         evaluator_model=model_name(target),

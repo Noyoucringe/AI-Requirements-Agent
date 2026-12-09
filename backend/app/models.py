@@ -1,12 +1,11 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .requirement_template import Proposed, Template
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
-Category = Literal["Functional", "Non-functional", "Constraint", "Business", "Interface", "Data"]
 Status = Literal["pending", "approved", "rejected"]
 
 
@@ -21,7 +20,6 @@ class Criterion(Strict):
 
 class Content(Strict):
     title: Short
-    category: Category
     description: Body
     acceptance_criteria: list[Criterion] = Field(max_length=30)
     clarification_notes: list[Body] = Field(max_length=30)
@@ -44,12 +42,11 @@ class Citation(Strict):
 class Candidate(Strict):
     """What the extractor returns for one requirement: the template plus its citations.
 
-    The flat title, category, description and note fields the rest of the pipeline stores are
+    The flat title, description and note fields the rest of the pipeline stores are
     derived from this on the server, so a provider has one structure to fill, not two.
     """
 
     title: Short
-    category: Category
     description: Body
     template: Proposed
     evidence: list[Citation] = Field(max_length=32)
@@ -103,6 +100,16 @@ class Guard(Strict):
 
 class Decision(Guard):
     status: Literal["approved", "rejected"]
+    # Why the requirement was rejected. Required for a rejection and meaningless for an approval.
+    reason: Body | None = None
+
+    @model_validator(mode="after")
+    def reason_matches_status(self):
+        if self.status == "rejected" and not self.reason:
+            raise ValueError("A reason is required to reject a requirement.")
+        if self.status == "approved" and self.reason is not None:
+            raise ValueError("A reason applies only to a rejection.")
+        return self
 
 
 class Revision(Guard):

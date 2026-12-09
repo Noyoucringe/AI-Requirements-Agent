@@ -4,21 +4,22 @@ The provider loads server-owned UTF-8 files through `backend/app/prompt_registry
 
 | ID | Version | Operation | Valid output |
 | --- | --- | --- | --- |
-| extract | 2.0 | Extract and classify each supported obligation, cite evidence and summarize its chunk | Extraction |
-| groups | 2.0 | Identify equivalent obligations across chunks and flag conflicts | Groups |
+| extract | 3.1 | Extract each supported obligation, cite evidence and summarize its chunk | Extraction |
+| groups | 3.0 | Identify equivalent obligations across chunks and flag conflicts | Groups |
 | summary | 2.0 | Combine partial summaries and session titles | SessionSummary |
-| rewrite | 2.0 | Propose an operator-requested revision that preserves unaffected fields and references | Rewrite |
-| evaluate | 2.0 | Judge source fidelity and internal requirement quality | Combined for canonical templates, Assessments for legacy alignment |
+| rewrite | 3.0 | Propose an operator-requested revision that preserves unaffected fields and references | Rewrite |
+| evaluate | 3.1 | Judge source fidelity and internal requirement quality | Combined for canonical templates, Assessments for legacy alignment |
 
 The registry identifies applicable template and rubric versions. Phase 3 uses template 1.0, quality rubric 1.0 and alignment evaluation version 2. Session summarization has no template dependency.
 
 ## Audit and decisions
 
-- Extraction previously instructed the model to put every non-explicit detail into clarifications while also asking for typed inferred and suggested entries. The revised prompt keeps explicit obligations in the summary fields, uses typed provenance elsewhere, defines the existing six categories and requires coverage without prescribing a count.
-- Consolidation used descriptions for automatic matching and sent only titles and descriptions for semantic comparison. The comparison now includes actor, trigger, behaviours, criteria, category and constraints. Exact matches still take the deterministic path. The server rejects overlapping or invalid index groups, skips cross-category merges and retains the existing evidence and template merge logic.
+- Extraction previously instructed the model to put every non-explicit detail into clarifications while also asking for typed inferred and suggested entries. The revised prompt keeps explicit obligations in the summary fields, uses typed provenance elsewhere, no longer classifies obligations into categories and requires coverage without prescribing a count.
+- Consolidation used descriptions for automatic matching and sent only titles and descriptions for semantic comparison. The comparison now includes actor, trigger, behaviours, criteria and constraints. Exact matches still take the deterministic path. The server rejects overlapping or invalid index groups and retains the existing evidence and template merge logic.
 - The alignment prompt repeated schema and provenance rules. The revised prompt gives separate anchors for fidelity and quality, requests field-specific evidence, and preserves all score weights, caps, indices and failure handling. The server computes totals.
+- Version 3.1 (extract, evaluate) addressed a benchmark story that scored about 49 instead of 90-100. The evaluator now judges each requirement as one atomic obligation, so criteria and scenarios that belong to sibling requirements are not deducted, non-applicable dimensions earn full credit, and the four material defects (which cap the score) have strict definitions. Replies are kept compact so they are not cut off at the output limit. The extractor keeps the parent story's actor, benefit and preconditions on each requirement, omits unknown fields instead of writing tbd entries, and no longer reports as missing what another part of the source states. These changes were checked only offline; a live re-run is still needed.
 - Rewrites retain the original evidence, obligation and template fields. Unsupported changes become proposals or clarification questions. The existing overlay, reviewer confirmation, version guards and approval freeze remain in the request path.
-- Classification stays inside extraction and both assessments share the existing inference operation. One candidate bypasses semantic grouping and a single partial summary bypasses summary inference. Phase 3 adds no provider operation.
+- Both assessments share the existing inference operation. One candidate bypasses semantic grouping and a single partial summary bypasses summary inference. Phase 3 adds no provider operation.
 
 ## Trust, validation and traceability
 

@@ -8,6 +8,7 @@ from threading import Thread
 from docx import Document
 from openpyxl import Workbook
 
+from backend.app.quality import WEIGHTS
 from backend.app.requirement_template import harmonize
 
 #: A canonical template a provider could return, used by the synthetic inference fixture.
@@ -57,9 +58,13 @@ TEMPLATE = {
 }
 
 #: What an extractor returns for one requirement: the summary fields plus the template.
+QUALITY_REPORT = dict(strengths=["Identified actor."], gaps=[], missing_scenarios=[],
+                      stakeholder_questions=[], assumptions=[], improved_user_story="As a member I want online renewal.",
+                      improved_acceptance_criteria=["Given an active loan, when renewed, show its new due date."])
+
+
 CANDIDATE = {
     "title": "Renew borrowed books",
-    "category": "Functional",
     "description": "Members can renew books online.",
     "template": TEMPLATE,
 }
@@ -217,9 +222,9 @@ def endpoint():
                 }
                 if any(item["requirement"].get("template") for item in rows):
                     result["quality"] = [
-                        {"index": item["index"], **{k: {"level": "met", "reason": "Fixture anchor."}
-                         for k in ("clarity", "testability", "business_value", "atomicity", "consistency")},
-                         "material_defects": [], "recommendations": []} for item in rows
+                        {"index": item["index"], **{k: {"points": WEIGHTS[k], "reason": "Fixture anchor."}
+                         for k in WEIGHTS},
+                         **QUALITY_REPORT, "material_defects": [], "recommendations": []} for item in rows
                     ]
                 if state["eval_break"]:
                     half = {"alignment": "assessments", "quality": "quality"}[state["eval_break"]]

@@ -32,7 +32,6 @@ REVIEW = ["pending", "approved", "rejected"]
 ANALYSIS = ["queued", "processing", "failing", "failed", "completed"]
 SOURCE = ["queued", "processing", "extracted", "failed"]
 ACTIONS = ["extracted", "revised", "approved", "rejected", "pending", "reevaluated"]
-CATEGORIES = ["Functional", "Non-functional", "Constraint", "Business", "Interface", "Data"]
 
 # Collections an operator reset may clear. Accounts, organizations, preferences, counters and
 # schema_metadata are deliberately absent.
@@ -199,7 +198,6 @@ VALIDATORS = {
             *CONTEXT,
             "session_id",
             "title",
-            "category",
             "description",
             "acceptance_criteria",
             "clarification_notes",
@@ -217,7 +215,6 @@ VALIDATORS = {
         session_id=S,
         session_number={"bsonType": ["int", "long"], "minimum": 1},
         title=S,
-        category={"enum": CATEGORIES},
         description=S,
         acceptance_criteria={"bsonType": "array", "maxItems": 30},
         clarification_notes={"bsonType": "array", "maxItems": 30},
@@ -229,6 +226,7 @@ VALIDATORS = {
             "properties": {"template_version": S},
         },
         sources={"bsonType": "array"},
+        rejection_reason={"bsonType": ["string", "null"], "maxLength": 4000},
         status={"enum": REVIEW},
         version={"bsonType": ["int", "long"], "minimum": 1},
         sequence={"bsonType": ["int", "long"], "minimum": 1},

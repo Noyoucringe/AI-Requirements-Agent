@@ -48,7 +48,7 @@ def test_management_mapping_filters_counts(cfg):
         assert (
             c.post(
                 base + "/decision",
-                json={**guard, "sequence": 2, "expected_status": "approved", "status": "rejected"},
+                json={**guard, "sequence": 2, "expected_status": "approved", "status": "rejected", "reason": "Out of scope."},
             ).status_code
             == 409
         )
@@ -113,3 +113,24 @@ def test_legacy_context_idempotency_and_orphans(cfg):
             assert len(c.get("/api/catalog/projects").json()) == 1
     with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
         assert mongo[cfg.mongodb_database].counters.find_one({"_id": "requirements"})["value"] == 99
+
+def test_individual_catalog_deletion_requires_exact_project_name(cfg):
+    with TestClient(make_app(cfg), base_url="http://localhost") as client:
+        ctx = context_for(client)
+        project = "/api/catalog/projects/" + ctx["project_id"]
+        name = client.get(project).json()["name"]
+        sid = client.post("/api/analyses", data={**ctx, "context": "renew books"}).json()["session_id"]
+        assert wait(client, sid)["status"] == "completed"
+        other = client.post("/api/catalog/projects", json={"name": "Other"}).json()["project_id"]
+        for kind, key in (("features", "feature_id"), ("releases", "release_id"), ("projects", "project_id")):
+            url = "/api/catalog/" + kind + "/" + ctx[key]
+            assert client.request("DELETE", url, json={"project_name": name + " "}).status_code == 422
+            assert client.get(url).status_code == 200
+            client.request("DELETE", url, json={"project_name": name}).raise_for_status()
+            assert client.get(url).status_code == 404
+            if kind != "projects":
+                assert client.get(project).status_code == 200
+            if kind == "features":
+                assert client.get("/api/catalog/releases/" + ctx["release_id"]).status_code == 200
+                assert client.get("/api/analyses/" + sid, params={"project_id": ctx["project_id"]}).status_code == 404
+        assert client.get("/api/catalog/projects/" + other).status_code == 200

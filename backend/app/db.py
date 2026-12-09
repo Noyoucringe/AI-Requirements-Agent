@@ -9,7 +9,6 @@ from .models import Problem
 
 CONTENT = (
     "title",
-    "category",
     "description",
     "acceptance_criteria",
     "clarification_notes",
@@ -155,7 +154,7 @@ class Store:
             raise Problem("Requirement was not found.", 404)
         return item
 
-    async def change(self, rid, guard, status, content=None, actor=None):
+    async def change(self, rid, guard, status, content=None, actor=None, reason=None):
         old = await self.get(rid)
         if old["status"] == "approved" and (content is not None or status != "approved"):
             raise Problem("Approved requirements are frozen.", 409)
@@ -173,6 +172,11 @@ class Store:
             approved_at=t if approved else None,
             approved_by=actor if approved else None,
         )
+        # The reason belongs to the current rejection; any other state clears it.
+        if status != "rejected":
+            updates["rejection_reason"] = None
+        elif reason:
+            updates["rejection_reason"] = reason
         version = old["version"]
         if content:
             version += 1
@@ -191,6 +195,8 @@ class Store:
             actor=actor,
             at=t,
         )
+        if status == "rejected" and reason:
+            event["reason"] = reason
         if content:
             event["content"] = content
             event["evaluation"] = updates["evaluation"]
