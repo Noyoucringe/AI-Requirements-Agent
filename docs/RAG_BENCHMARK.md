@@ -8,15 +8,15 @@ Scripted inference, synthetic library documents with expected requirements (repe
 
 | Document | Segments | Requests before → after | Characters sent before → after | Change |
 | --- | --- | --- | --- | --- |
-| Small | 13 | 8 → 4 | 109,289 → 55,449 | -49% |
-| Medium | 55 | 17 → 8 | 215,853 → 110,367 | -49% |
-| Large | 235 | 31 → 18 | 313,310 → 222,953 | -29% |
+| Small | 13 | 8 → 4 | 109,289 → 56,165 | -49% |
+| Medium | 55 | 17 → 8 | 215,853 → 112,515 | -48% |
+| Large | 235 | 31 → 18 | 313,310 → 230,829 | -26% |
 
 | Document | Expected requirements kept | False merges | Distant evidence retrieved | Indexing | Retrieval |
 | --- | --- | --- | --- | --- | --- |
-| Small | 6/6 | 0 | 1/1 | 354 ms | 61 ms |
-| Medium | 11/11 | 0 | 2/2 | 282 ms | 115 ms |
-| Large | 11/11 | 0 | 2/2 | 1,067 ms | 229 ms |
+| Small | 6/6 | 0 | 1/1 | 501 ms | 58 ms |
+| Medium | 11/11 | 0 | 2/2 | 295 ms | 108 ms |
+| Large | 11/11 | 0 | 2/2 | 750 ms | 127 ms |
 
 ## What this does and does not show
 

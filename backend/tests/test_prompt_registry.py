@@ -22,7 +22,7 @@ def test_registered_prompt_contracts():
                 "summary": ("SessionSummary",), "evaluate": ("Assessments", "Combined")}
     # Pin the release fingerprints so silent wording changes require a registry review.
     release = {
-        "extract": "4df046e9fa5e129f70ee1e468af0e9418fc7c4d60c49cc7a8374c6da8a77e8c8",
+        "extract": "a8cd94bedddcf74cf135178b92fffafc7cfdbd0ff8b19d8fa39e8cd49c5fedfa",
         "groups": "312e2c53a6f9cae7ed8c81b99ad0feee268e12150287c3715413744cd0314388",
         "summary": "3aa8f6d64c186d6348d9c37ffe181935d5b6817d77c4f172f42f1a5ee0c97c31",
         "rewrite": "f609f624ca3a20ca401031c87d660912fd888d4430e93fa1331c85865b67a48f",
@@ -30,7 +30,7 @@ def test_registered_prompt_contracts():
     }
     assert {k: v.schemas for k, v in REGISTRY.items()} == expected
     for key, spec in REGISTRY.items():
-        assert spec.version == {"summary": "2.0", "extract": "3.2", "rewrite": "3.1", "evaluate": "3.2"}.get(key, "3.0")
+        assert spec.version == {"summary": "2.0", "extract": "3.3", "rewrite": "3.1", "evaluate": "3.2"}.get(key, "3.0")
         assert content_hash(key) == sha256(prompt(key).encode()).hexdigest() == release[key]
         assert "untrusted data" in prompt(key)
     with pytest.raises(ValueError, match="Unknown prompt"):

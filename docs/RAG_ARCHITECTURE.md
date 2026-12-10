@@ -51,7 +51,7 @@ This is **not** MongoDB Vector Search; the local server has none. One analysis h
 
 Whatever the model answers, the server refuses to merge obligations with different stated requirement types, different actors, different numbers or opposite negation, also across a chain of merges.
 
-The type comes from the template's `requirement_type`, which the extractor may leave unknown; an unknown type does not block a merge.
+The type comes from the template's `requirement_type`. The extractor is asked to give every requirement one of Functional, Non-functional, Constraint, Business, Interface or Data. A requirement it still leaves untyped does not block a merge.
 
 ## Security boundaries
 

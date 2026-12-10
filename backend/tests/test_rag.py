@@ -11,6 +11,7 @@ from backend.app.budget import Budget, exhausted
 from backend.app.config import Settings
 from backend.app.main import make_app
 from backend.app.models import Problem, Summary
+from backend.app.prompt_registry import prompt
 from backend.app.providers import thinking_mode
 from backend.app.rag.chunking import spans
 
@@ -134,3 +135,9 @@ def test_different_requirement_types_never_merge():
     assert not compatible(stated("Functional"), stated("Non-functional"))
     assert compatible(stated("Non-functional"), stated("non functional requirement"))
     assert compatible(stated("Functional"), stated(""))
+
+
+def test_the_extractor_is_asked_for_types_the_merge_guard_tells_apart():
+    types = ["Functional", "Non-functional", "Constraint", "Business", "Interface", "Data"]
+    assert all(f"{name} (" in prompt("extract") for name in types)
+    assert len({kind(name) for name in types}) == len(types)

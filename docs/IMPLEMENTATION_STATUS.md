@@ -27,6 +27,15 @@ Both requests of the settings connection test are now reserved in the spending l
 | Frontend | Unchanged, not rerun |
 | Live provider | Not run |
 
+Extraction prompt 3.3 then asked for a type on every requirement.
+
+| Check | Actual result |
+| --- | --- |
+| Pytest, excluding `live` and `media` | 254 passed, 6 deselected |
+| Ruff | Passed |
+| Static benchmark | Rerun: same request counts; characters sent are now 26% to 49% below the baseline |
+| Live provider | Not run. Whether the model keeps to the type list is unchecked |
+
 The MongoDB service stopped unexpectedly during a first run (cause not found), so these results come from a temporary local MongoDB 8.3 instance.
 
 Verified on 4 December 2026 on Windows 11 with Python 3.13.9, Node 22.18.0, native MongoDB, FFmpeg, FFprobe and the existing cached Whisper Small model.

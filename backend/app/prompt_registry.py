@@ -28,7 +28,7 @@ class Specification:
 
 
 REGISTRY = MappingProxyType({
-    "extract": Specification("extraction_and_classification", ("Extraction",), version="3.2"),
+    "extract": Specification("extraction_and_classification", ("Extraction",), version="3.3"),
     "groups": Specification("consolidation", ("Groups",), version="3.0"),
     "summary": Specification("session_summary", ("SessionSummary",), template_version=None),
     "rewrite": Specification("rewrite", ("Rewrite",), version="3.1"),

@@ -4,7 +4,7 @@ The provider loads server-owned UTF-8 files through `backend/app/prompt_registry
 
 | ID | Version | Operation | Valid output |
 | --- | --- | --- | --- |
-| extract | 3.2 | Extract each supported obligation, cite evidence and summarize its chunk | Extraction |
+| extract | 3.3 | Extract each supported obligation, cite evidence and summarize its chunk | Extraction |
 | groups | 3.0 | Identify equivalent obligations across chunks and flag conflicts | Groups |
 | summary | 2.0 | Combine partial summaries and session titles | SessionSummary |
 | rewrite | 3.1 | Propose an operator-requested revision that preserves unaffected fields and references | Rewrite |
@@ -17,6 +17,7 @@ The registry identifies applicable template and rubric versions. Phase 3 uses te
 - Extraction previously instructed the model to put every non-explicit detail into clarifications while also asking for typed inferred and suggested entries. The revised prompt keeps explicit obligations in the summary fields, uses typed provenance elsewhere, no longer classifies obligations into categories and requires coverage without prescribing a count.
 - Consolidation used descriptions for automatic matching and sent only titles and descriptions for semantic comparison. The comparison now includes actor, trigger, behaviours, criteria and constraints. Exact matches still take the deterministic path. The server rejects overlapping or invalid index groups and retains the existing evidence and template merge logic.
 - The alignment prompt repeated schema and provenance rules. The revised prompt gives separate anchors for fidelity and quality, requests field-specific evidence, and preserves all score weights, caps, indices and failure handling. The server computes totals.
+- Extract 3.3 asks for a `requirement_type` on every requirement, one of Functional, Non-functional, Constraint, Business, Interface or Data, so the merge guard has something to compare. Earlier records show free text there, including document labels such as User Story. Not checked against a live model.
 - The following versions (extract 3.2, evaluate 3.2, rewrite 3.1) added retrieved `related_context`, once-per-request segment text, `context_only` opening lines for later extraction chunks, and shorter evaluator replies. Not checked against a live model.
 - Version 3.1 (extract, evaluate) addressed a benchmark story that scored about 49 instead of 90-100. The evaluator now judges each requirement as one atomic obligation, so criteria and scenarios that belong to sibling requirements are not deducted, non-applicable dimensions earn full credit, and the four material defects (which cap the score) have strict definitions. Replies are kept compact so they are not cut off at the output limit. The extractor keeps the parent story's actor, benefit and preconditions on each requirement, omits unknown fields instead of writing tbd entries, and no longer reports as missing what another part of the source states. These changes were checked only offline; a live re-run is still needed.
 - Rewrites retain the original evidence, obligation and template fields. Unsupported changes become proposals or clarification questions. The existing overlay, reviewer confirmation, version guards and approval freeze remain in the request path.
