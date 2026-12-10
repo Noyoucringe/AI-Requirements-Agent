@@ -25,7 +25,8 @@ STATE = ROOT / ".studio"
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=ROOT / ".env", extra="ignore", env_file_encoding="utf-8", hide_input_in_errors=True
+        env_file=ROOT / ".env", extra="ignore", env_file_encoding="utf-8", hide_input_in_errors=True,
+        env_ignore_empty=True,
     )
     mongodb_uri: SecretStr = SecretStr("mongodb://127.0.0.1:27017")
     mongodb_database: str = Field("requirements_agent", pattern=r"^[a-zA-Z0-9_-]{1,63}$")
@@ -78,6 +79,27 @@ class Settings(BaseSettings):
     evaluation_timeout_seconds: int = Field(900, ge=30, le=7200)
     persistence_reserve_seconds: int = Field(60, ge=5, le=600)
     chunk_characters: int = Field(10000, ge=2000, le=60000)
+    # DeepSeek reasoning control, sent only to the DeepSeek endpoint. "default" sends nothing.
+    llm_thinking: Literal["disabled", "enabled", "default"] = "disabled"
+    llm_thinking_stages: str = ""  # comma-separated stages that keep thinking on, e.g. "rewrite"
+    # Local spending guard for one analysis, rewrite or reevaluation. 0 disables a limit.
+    analysis_max_requests: int = Field(120, ge=0)
+    analysis_max_tokens: int = Field(600000, ge=0)
+    analysis_max_cost_usd: float = Field(0.25, ge=0)
+    # What this application may still spend in total. Unset means no cumulative limit.
+    llm_spend_allowance_usd: float | None = Field(None, ge=0)
+    llm_pricing_file: str = ""
+    # Evaluation batching.
+    evaluation_batch_size: int = Field(4, ge=1, le=20)
+    evaluation_batch_characters: int = Field(32000, ge=4000, le=200000)
+    # Local retrieval. The embedding model runs on CPU and is never downloaded while serving.
+    rag_enabled: bool = True
+    rag_top_k: int = Field(4, ge=0, le=10)
+    rag_context_characters: int = Field(3000, ge=0, le=20000)
+    rag_min_similarity: float = Field(0.25, ge=-1, le=1)
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_revision: str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+    embedding_threads: int = Field(2, ge=1, le=8)
     whisper_threads: int = Field(2, ge=1, le=8)
     whisper_model: str = "small"
     whisper_device: str = "cpu"
@@ -219,6 +241,10 @@ class Settings(BaseSettings):
             retry_budget_seconds=self.llm_retry_budget_seconds,
             split_depth=self.llm_split_depth,
             chunk_characters=self.chunk_characters,
+            thinking=self.llm_thinking,
+            thinking_stages=self.llm_thinking_stages,
+            evaluation_batch_size=self.evaluation_batch_size,
+            evaluation_batch_characters=self.evaluation_batch_characters,
         )
 
     def restore(self, snapshot):

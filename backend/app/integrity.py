@@ -81,6 +81,9 @@ async def check(db):
         if source_session.get(row["source_id"]) != row.get("session_id"):
             wrong.add(row["segment_id"])
     add("source segments assigned to another analysis than their source", wrong)
+    add("embeddings whose analysis does not exist", await _ids(db, "source_embeddings", "embedding_id", {"session_id": {"$nin": list(sessions)}}))
+    segments = await _ids(db, "source_segments", "segment_id")
+    add("embeddings whose source segment does not exist", await _ids(db, "source_embeddings", "embedding_id", {"segment_id": {"$nin": list(segments)}}))
     add("revisions whose requirement does not exist", await _ids(db, "requirement_revisions", "requirement_id", {"requirement_id": {"$nin": list(requirements)}}))
     add("LLM usage records whose analysis does not exist", await _ids(db, "llm_requests", "session_id", {"session_id": {"$nin": [*sessions, None]}}))
     accounts = await _ids(db, "accounts", "_id")

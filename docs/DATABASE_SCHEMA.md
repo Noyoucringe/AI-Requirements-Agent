@@ -2,7 +2,7 @@
 
 Phase 3 adds optional prompt provenance to `llm_requests`: `prompt_id`, `prompt_version`, `prompt_hash`, `output_schema`, `output_mode`, `temperature`, `max_output_tokens` and `validation_failures`. Completed sessions have a `prompt_versions` map for the original analysis. Historical documents remain readable without these fields. This additive change uses schema v6 and requires no backfill.
 
-Schema version 6. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
+Schema version 7. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
 
 The database is a single native MongoDB instance on loopback. No replica set or multi-document transactions are used, so every state change that must be atomic is a single-document update.
 
@@ -130,6 +130,16 @@ ownership; those stay administrator-only until an operator assigns one).
 
 ### source_segments
 `segment_id`\*, `source_id`\*, `session_id`\*, `text`\*, `reference`\*. The reference keeps the location: `paragraph` and `heading`, or `table` and `row` (Word); `sheet`, `row` and `cells` (Excel); `start_seconds`, `end_seconds` and `language` (audio and video); plus `offset` within the extracted text.
+
+### source_embeddings (schema v7)
+
+One row per retrieval chunk: `embedding_id` (unique), `organization_id`, `project_id`, `feature_id`, `release_id`, `session_id`, `source_id`, `segment_id`, `start`, `end`, `content_hash`, `model`, `model_version`, `dimensions`, `vector` (float32 binary), `created_at`. Indexes: `embedding_id` unique; `(organization_id, project_id, session_id, model, model_version)`; `session_id`. Source text stays in `source_segments`. Deleted with its analysis. See `RAG_ARCHITECTURE.md`.
+
+### spend_ledger (schema v7)
+
+A single document: `allowance_usd`, `spent_usd`, `reserved_usd`, `lifetime_usd`, `updated_at`. Preserved by a workspace reset. See `TOKEN_OPTIMIZATION.md`.
+
+Schema v7 is additive: both collections are created empty and no existing record is changed. `llm_requests` gains optional `reasoning_tokens`, `cached_input_tokens`, `cost_usd`, `price_as_of` and `thinking`; completed sessions may carry `processing_incomplete`.
 
 ### requirements
 | Field | Type | Notes |

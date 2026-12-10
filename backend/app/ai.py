@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import ssl
 from datetime import UTC, datetime
 from functools import cache
@@ -12,8 +13,10 @@ import truststore
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from pydantic import ValidationError
 
+from . import budget as spending
 from .models import Extraction, Groups, Problem, SessionSummary
 from .prompt_registry import REGISTRY, content_hash, prompt
+from .providers import thinking_mode
 from .requirement_template import add_note, harmonize, keep_sources, merge
 
 log = logging.getLogger("requirements_studio.provider")
@@ -171,6 +174,10 @@ class Usage:
         self.provider = provider
         self.session_id = session_id
         self.records = []
+        # Set by the caller: limits for this operation, retrieval metrics and skipped work.
+        self.budget = None
+        self.retrieval = None
+        self.incomplete = []
 
     def record(self, **row):
         row.setdefault("attempts", 1)
@@ -209,7 +216,15 @@ class Usage:
             if not counted
             else ("complete" if all(field(k) == "complete" for k in keys) else "partial")
         )
+        priced = [r["cost_usd"] for r in records if r.get("cost_usd") is not None]
         return {
+            # Reasoning tokens are part of output_tokens and cached tokens part of input_tokens.
+            "reasoning_tokens": total("reasoning_tokens"),
+            "cached_input_tokens": total("cached_input_tokens"),
+            "estimated_cost_usd": round(sum(priced), 6) if priced else None,
+            "price_as_of": next((r["price_as_of"] for r in reversed(records) if r.get("price_as_of")), None),
+            "retrieval": self.retrieval,
+            "budget_exhausted": self.budget.exhausted if self.budget else None,
             "provider": records[-1].get("provider") if records else self.provider,
             "model": records[-1]["model"] if records else None,
             "input_tokens": total("input_tokens"),
@@ -237,6 +252,8 @@ class Provider:
         self.cfg = cfg
         self.slots = asyncio.Semaphore(2)
         self._http = None
+        # The cumulative spending ledger, attached once the database is open.
+        self.ledger = None
 
     def http(self):
         if self._http is None or self._http.is_closed:
@@ -294,12 +311,14 @@ class Provider:
     async def reachable(self, target):
         """Plain connectivity only. Structured-output compatibility is checked separately."""
         client = self.client(target, self.cfg.discovery_timeout_seconds)
+        mode = thinking_mode(target, "connection_test")
         try:
             await client.chat.completions.create(
                 model=target.model,
                 messages=[{"role": "user", "content": "Reply with the word ready."}],
                 max_tokens=16,
                 temperature=0,
+                **({"extra_body": {"thinking": {"type": mode}}} if mode else {}),
             )
         except APITimeoutError:
             raise Problem("The provider did not respond in time.", 504, "connection_timeout") from None
@@ -338,7 +357,13 @@ class Provider:
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
         ]
         started = perf_counter()
-        tokens = {"input_tokens": None, "output_tokens": None, "total_tokens": None}
+        tokens = {"input_tokens": None, "output_tokens": None, "total_tokens": None,
+                  "reasoning_tokens": None, "cached_input_tokens": None}
+        mode = thinking_mode(target, stage)
+        reasoning = {"extra_body": {"thinking": {"type": mode}}} if mode else {}
+        rate = spending.rates(self.cfg, target)
+        limits = getattr(usage, "budget", None)
+        spent = {"cost": None}
         state = {
             "attempts": 0,
             "schema": 0,
@@ -366,6 +391,41 @@ class Provider:
             # Only an attempt reporting every field counts as fully reported.
             state["reported"] += 1 if seen == 3 else 0
 
+            def count(value):
+                return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+            thought = count(getattr(getattr(reported, "completion_tokens_details", None), "reasoning_tokens", None))
+            cached = count(getattr(reported, "prompt_cache_hit_tokens", None))
+            if cached is None:
+                cached = count(getattr(getattr(reported, "prompt_tokens_details", None), "cached_tokens", None))
+            for key, value in (("reasoning_tokens", thought), ("cached_input_tokens", cached)):
+                if value is not None:
+                    tokens[key] = (tokens[key] or 0) + value
+            used_in = count(getattr(reported, "prompt_tokens", None))
+            used_out = count(getattr(reported, "completion_tokens", None))
+            if used_in is None or used_out is None:
+                return None, None
+            hit = min(cached or 0, used_in)
+            return used_in + used_out, spending.cost(rate, hit, used_in - hit, used_out) if rate else None
+
+        async def reserve():
+            """Count the attempt against both limits before it is sent, at its worst-case price."""
+            size = estimate_tokens(sum(len(m["content"]) for m in messages))
+            estimate = spending.cost(rate, 0, size, target.token_budget) if rate else None
+            held = limits.reserve(size + target.token_budget, estimate) if limits else None
+            ledger = await self.ledger.reserve(estimate) if self.ledger else None
+            return held, ledger, estimate
+
+        async def settle(reserved, used, actual):
+            held, ledger, estimate = reserved
+            if limits:
+                limits.settle(held, used, actual)
+            if self.ledger:
+                await self.ledger.settle(ledger, actual)
+            charged = estimate if actual is None else actual
+            if charged is not None:
+                spent["cost"] = (spent["cost"] or 0.0) + charged
+
         def finish(outcome):
             if usage is None:
                 return
@@ -377,6 +437,8 @@ class Provider:
                     output_mode=target.output_mode, temperature=target.temperature,
                     max_output_tokens=target.token_budget, validation_failures=state["schema"],
                 )
+            if mode:
+                trace["thinking"] = mode
             usage.record(
                 provider=target.provider,
                 model=target.model,
@@ -388,6 +450,8 @@ class Provider:
                 retries=max(state["attempts"] - 1, 0),
                 duration_seconds=round(perf_counter() - started, 3),
                 at=datetime.now(UTC),
+                cost_usd=spent["cost"],
+                price_as_of=rate["as_of"] if rate else None,
                 **trace,
                 **tokens,
             )
@@ -415,7 +479,16 @@ class Provider:
             return True
 
         while True:
+            try:
+                reserved = await reserve()
+            except Problem as exc:
+                # A request refused before it was sent is not an operation.
+                if state["attempts"]:
+                    finish(exc.category or "rejected")
+                raise
             state["attempts"] += 1
+            # Unknown until the provider answers: a lost request is charged at its reservation.
+            used, actual = None, None
             try:
                 answer = await client.chat.completions.create(
                     model=target.model,
@@ -423,8 +496,11 @@ class Provider:
                     temperature=target.temperature,
                     max_tokens=target.token_budget,
                     **fmt,
+                    **reasoning,
                 )
-                tally(answer)
+                used, actual = tally(answer)
+                await settle(reserved, used, actual)
+                reserved = None
                 choice = answer.choices[0]
                 if getattr(choice, "finish_reason", None) == "length":
                     issue = Issue(
@@ -439,9 +515,13 @@ class Provider:
                 finish("succeeded")
                 return result
             except asyncio.CancelledError:
+                if reserved:
+                    await settle(reserved, None, None)
                 finish("cancelled")
                 raise
             except (ValidationError, IndexError, TypeError) as exc:
+                if reserved:
+                    await settle(reserved, None, None)
                 state["schema"] += 1
                 if state["schema"] > target.retries:
                     issue = Issue(
@@ -466,14 +546,19 @@ class Provider:
                     504,
                     True,
                 )
+                await settle(reserved, None, None)
                 if await give_up(issue):
                     raise issue.problem() from None
             except APIConnectionError as exc:
+                used, actual = 0, 0.0
                 issue = classify_connection(exc, target.local)
+                await settle(reserved, used, actual)
                 if await give_up(issue):
                     raise issue.problem() from None
             except APIStatusError as exc:
+                used, actual = 0, 0.0
                 issue = classify_status(exc)
+                await settle(reserved, used, actual)
                 if await give_up(issue):
                     raise issue.problem() from None
 
@@ -541,13 +626,14 @@ def halves(chunk):
     return [[dict(segment, text=text[:middle])], [dict(segment, text=text[middle:])]]
 
 
-async def extract_parts(provider, target, chunk, usage, depth=0):
+async def extract_parts(provider, target, chunk, usage, depth=0, context=()):
     """Extract one chunk, splitting only when the provider reports overflow or truncation.
 
     Quotations are still verified against the full original segments, so splitting never changes
     a segment identifier or an evidence reference.
     """
     data = [{k: s[k] for k in ("segment_id", "text")} for s in chunk]
+    data = [{k: s[k] for k in ("segment_id", "text")} | {"context_only": True} for s in context] + data
     try:
         return [await provider.template(target, "extract", data, Extraction, usage, "extraction")]
     except Problem as exc:
@@ -557,7 +643,7 @@ async def extract_parts(provider, target, chunk, usage, depth=0):
             raise
         results = []
         for part in parts:
-            results.extend(await extract_parts(provider, target, part, usage, depth + 1))
+            results.extend(await extract_parts(provider, target, part, usage, depth + 1, context))
         return results
 
 
@@ -623,18 +709,167 @@ def obligation(content):
     }
 
 
-async def analyze(provider, target, segments, sources, budget, stage, usage=None):
+CONTEXT_CHARACTERS = 600
+#: Partial summaries merged by one request.
+SUMMARIES = 8
+#: Candidate duplicates for a model decision. Similarity only shortlists; it never merges.
+SIMILAR = 0.5
+OVERLAP = 0.5
+NEGATION = re.compile(r"\b(?:not|never|no|cannot|without)\b|n't")
+
+
+def extraction_room(target, budget):
+    """Characters of source per request, sized so the reply fits as well as the input."""
+    room = headroom("extract", Extraction, budget)
+    output = getattr(target, "token_budget", 0)
+    return min(room, max(2000, (output - 2000) // 3)) if output else room
+
+
+def distinct(segments):
+    """Send repeated text once, remembering every place it occurred."""
+    kept, twins, first = [], {}, {}
+    for segment in segments:
+        key = " ".join(segment["text"].split()).casefold()
+        if len(key) >= 40 and key in first:
+            twins.setdefault(first[key], []).append(segment)
+        else:
+            first.setdefault(key, segment["segment_id"])
+            kept.append(segment)
+    return kept, twins
+
+
+def openings(segments):
+    """The first lines of each source, which carry a story's actor, benefit and preconditions."""
+    found, sizes = {}, {}
+    for segment in segments:
+        source = segment.get("source_id")
+        size = sizes.get(source, 0) + len(segment["text"])
+        if size <= CONTEXT_CHARACTERS:
+            found.setdefault(source, []).append(segment)
+        sizes[source] = size
+    return found
+
+
+def with_twins(refs, twins, sources):
+    extra = [
+        dict(ref, segment_id=twin["segment_id"], source_id=twin["source_id"],
+             source_type=sources[twin["source_id"]]["source_type"],
+             filename=sources[twin["source_id"]]["filename"], reference=twin["reference"])
+        for ref in refs
+        for twin in twins.get(ref["segment_id"], [])
+        if ref["original_text"] in twin["text"]
+    ]
+    return refs + [ref for ref in extra if ref not in refs]
+
+
+def compatible(one, other):
+    """Whether two obligations may be merged at all, whatever similarity or a model suggests."""
+    a, b = (c["actor"].casefold().strip() for c in (one, other))
+    if a and b and a not in b and b not in a:
+        return False
+    texts = [" ".join([*c["behaviours"], *c["criteria"]]).casefold() for c in (one, other)]
+    numbers = [set(re.findall(r"\d+(?:\.\d+)?", t)) for t in texts]
+    if all(numbers) and numbers[0] != numbers[1]:
+        return False
+    return bool(NEGATION.search(texts[0])) == bool(NEGATION.search(texts[1]))
+
+
+def words(value):
+    return set(re.findall(r"[a-z0-9]{3,}", value.casefold()))
+
+
+def clusters(matrix, texts):
+    """Connected groups of candidate duplicates among the requirements."""
+    parent = list(range(len(texts)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    tokens = [words(t) for t in texts]
+    for i in range(len(texts)):
+        for j in range(i + 1, len(texts)):
+            union = tokens[i] | tokens[j]
+            overlap = len(tokens[i] & tokens[j]) / len(union) if union else 0.0
+            if matrix[i][j] >= SIMILAR or overlap >= OVERLAP:
+                parent[root(j)] = root(i)
+    found = {}
+    for i in range(len(texts)):
+        found.setdefault(root(i), []).append(i)
+    return [group for group in found.values() if len(group) > 1]
+
+
+def exhaustive(indices, room, weight):
+    """Every pair of blocks, so equivalent requirements from distant chunks can meet."""
+    blocks = list(batches(indices, room // 2, weight))
+    for a, block in enumerate(blocks):
+        for b in range(a, len(blocks)):
+            ids = block if a == b else block + blocks[b]
+            if len(ids) > 1:
+                yield ids
+
+
+async def comparisons_to_make(comparisons, room, similarity):
+    def weight(i):
+        return serialized(comparisons[i]) + 50
+
+    everything = range(len(comparisons))
+    if similarity is None or len(comparisons) < 2:
+        return list(exhaustive(everything, room, weight))
+    texts = [" ".join([c["title"], c["description"], *c["behaviours"], *c["criteria"]]) for c in comparisons]
+    matrix = await similarity(texts)
+    if matrix is None:
+        return list(exhaustive(everything, room, weight))
+    calls, pending, size = [], [], 0
+    for group in clusters(matrix, texts):
+        need = sum(weight(i) for i in group)
+        if need > room:
+            calls.extend(exhaustive(group, room, weight))
+            continue
+        if pending and size + need > room:
+            calls.append(pending)
+            pending, size = [], 0
+        pending, size = pending + group, size + need
+    return calls + ([pending] if pending else [])
+
+
+async def analyze(provider, target, segments, sources, budget, stage, usage=None, similarity=None):
     rows = []
     summaries = []
     by_obligation = {}
-    room = headroom("extract", Extraction, budget)
-    for i, chunk in enumerate(batches(segments, room, lambda s: serialized(s["text"]) + 120), 1):
+    def skipped(message):
+        if usage is not None:
+            usage.incomplete.append(message)
+
+    unique, twins = distinct(segments)
+    room = extraction_room(target, budget)
+    leads = openings(unique)
+    done = 0
+    for i, chunk in enumerate(batches(unique, room, lambda s: serialized(s["text"]) + 120), 1):
         await stage(f"Analyzing source chunk {i}")
-        lookup = {s["segment_id"]: s for s in chunk}
-        for result in await extract_parts(provider, target, chunk, usage):
+        held = {s["segment_id"] for s in chunk}
+        context = [
+            s
+            for source in dict.fromkeys(c.get("source_id") for c in chunk)
+            for s in leads.get(source, [])
+            if i > 1 and s["segment_id"] not in held
+        ]
+        lookup = {s["segment_id"]: s for s in [*context, *chunk]}
+        try:
+            results = await extract_parts(provider, target, chunk, usage, context=context)
+        except Problem as exc:
+            if exc.category != spending.EXHAUSTED or not rows:
+                raise
+            skipped(f"{len(unique) - done} of {len(unique)} source segments were not analyzed. " + exc.message)
+            break
+        done += len(chunk)
+        for result in results:
             summaries.append({"session_title": result.session_title, "summary": result.summary})
             for item in result.requirements:
                 row = evidence(item, lookup, sources)
+                row = (row[0], with_twins(row[1], twins, sources))
                 signature = tight(obligation(row[0]))
                 duplicate = by_obligation.get(signature)
                 if duplicate:
@@ -643,8 +878,8 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
                     rows.append(row)
                     by_obligation[signature] = row
     await stage("Consolidating requirements")
-    # Compare every block pair so equivalent requirements across distant chunks can meet.
     parent = list(range(len(rows)))
+    members = {i: [i] for i in range(len(rows))}
 
     def root(i):
         while parent[i] != i:
@@ -653,18 +888,17 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
         return i
 
     comparisons = [dict(obligation(content), title=content["title"]) for content, _ in rows]
-    blocks = list(
-        batches(
-            range(len(rows)),
-            headroom("groups", Groups, budget) // 2,
-            lambda i: serialized(comparisons[i]) + 50,
-        )
-    )
-    for a, block in enumerate(blocks):
-        for b in range(a, len(blocks)):
-            ids = block if a == b else block + blocks[b]
-            if len(ids) < 2:
-                continue
+
+    def join(first, second):
+        a, b = root(first), root(second)
+        # Checked across both groups, so a chain of merges cannot join incompatible records.
+        if a != b and all(compatible(comparisons[x], comparisons[y]) for x in members[a] for y in members[b]):
+            parent[b] = a
+            members[a] += members.pop(b)
+
+    try:
+        calls = await comparisons_to_make(comparisons, headroom("groups", Groups, budget), similarity)
+        for ids in calls:
             result = await provider.template(
                 target,
                 "groups",
@@ -682,24 +916,33 @@ async def analyze(provider, target, segments, sources, budget, stage, usage=None
                     raise Problem("Provider returned invalid consolidation indices.", 502)
                 assigned.update(group)
                 for j in group[1:]:
-                    parent[root(ids[j])] = root(ids[group[0]])
+                    join(ids[group[0]], ids[j])
             for index, note in result.clarification_notes.items():
                 if not index.isdecimal() or int(index) >= len(ids):
                     raise Problem("Provider returned an unknown clarification reference.", 502)
                 add_note(rows[ids[int(index)]][0], note)
+    except Problem as exc:
+        if exc.category != spending.EXHAUSTED:
+            raise
+        skipped("Duplicate consolidation was not completed. " + exc.message)
     for i, row in enumerate(rows):
         if root(i) != i:
             combine(rows[root(i)], row)
-    while len(summaries) > 1:
-        # Pairwise reduction guarantees progress even for long partial summaries.
-        summaries = [
-            (
-                await provider.template(
-                    target, "summary", summaries[i : i + 2], SessionSummary, usage, "summary"
-                )
-            ).model_dump()
-            if i + 1 < len(summaries)
-            else summaries[i]
-            for i in range(0, len(summaries), 2)
-        ]
+    try:
+        while len(summaries) > 1:
+            # Merging several at once guarantees progress with far fewer requests than pairs.
+            summaries = [
+                (
+                    await provider.template(
+                        target, "summary", summaries[i : i + SUMMARIES], SessionSummary, usage, "summary"
+                    )
+                ).model_dump()
+                if len(summaries[i : i + SUMMARIES]) > 1
+                else summaries[i]
+                for i in range(0, len(summaries), SUMMARIES)
+            ]
+    except Problem as exc:
+        if exc.category != spending.EXHAUSTED:
+            raise
+        skipped("The analysis summary covers only part of the sources. " + exc.message)
     return summaries[0], [row for i, row in enumerate(rows) if root(i) == i]

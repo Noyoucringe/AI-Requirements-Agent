@@ -98,6 +98,10 @@ class Target:
     retry_budget_seconds: float
     split_depth: int
     chunk_characters: int
+    thinking: str = "disabled"
+    thinking_stages: str = ""
+    evaluation_batch_size: int = 4
+    evaluation_batch_characters: int = 32000
 
     @property
     def label(self):
@@ -121,6 +125,32 @@ def restore(snapshot, fallback):
             values[key] = snapshot[key]
     values["local"] = loopback(values["base_url"])
     return Target(**values)
+
+
+DEEPSEEK_HOSTS = {"api.deepseek.com"}
+
+
+def deepseek(target):
+    return urlparse(getattr(target, "base_url", "")).hostname in DEEPSEEK_HOSTS
+
+
+def thinking_mode(target, stage):
+    """The thinking setting to send for this stage, or None to send no DeepSeek parameter."""
+    if not deepseek(target):
+        return None
+    if stage in {item.strip() for item in target.thinking_stages.split(",") if item.strip()}:
+        return "enabled"
+    return None if target.thinking == "default" else target.thinking
+
+
+def sized(target, tokens):
+    """The same target with a smaller output allowance, never a larger one.
+
+    Reasoning shares the allowance with the answer, so a thinking request keeps the full budget.
+    """
+    if not hasattr(target, "using") or (deepseek(target) and target.thinking != "disabled"):
+        return target
+    return target.using(token_budget=max(256, min(target.token_budget, int(tokens))))
 
 
 def model_name(target):

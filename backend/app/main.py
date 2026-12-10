@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 import shutil
 from contextlib import asynccontextmanager
@@ -19,10 +20,11 @@ from . import quality
 from .access import project_filter, require_administrator
 from .ai import Provider, Usage
 from .auth import RequireSession, make_router
+from .budget import Budget, Ledger
 from .catalog import CONTEXT, migrate, router, validate
 from .config import STATE, settings
 from .db import Store, now, uid
-from .evaluation import assess
+from .evaluation import assess, related_for, retrieved
 from .federated import Verifier
 from .jobs import Jobs
 from .models import (
@@ -40,6 +42,8 @@ from .models import (
 from .processors import FORMATS
 from .providers import PROFILES, validate_model
 from .requirement_template import Template, add_note, cited, harmonize, keep_sources, restore
+
+log = logging.getLogger("requirements_studio")
 
 
 class LocalRequests:
@@ -108,6 +112,8 @@ def make_app(cfg=None, provider=None, verifier=None):
         app.state.jobs = jobs
         try:
             app.state.migration = await store.setup(migrate)
+            provider.ledger = Ledger(store.db, cfg.llm_spend_allowance_usd)
+            await provider.ledger.open()
             await store.recover_deletions()
             await store.reconcile()
             await jobs.start()
@@ -668,6 +674,8 @@ def make_app(cfg=None, provider=None, verifier=None):
         name, model, _prefs = await selection()
         target = cfg.resolve(name, validate_model(model))
         usage = Usage(target.provider, item["session_id"])
+        usage.budget = Budget.configured(cfg)
+        passages = await supplements(item, usage)
         try:
             proposed = await provider.template(
                 target,
@@ -678,6 +686,10 @@ def make_app(cfg=None, provider=None, verifier=None):
                     "original": {k: item.get(k) for k in Content.model_fields},
                     "sources": item["sources"],
                     "instructions": body.instructions,
+                    # Read-only background from the same analysis; it cannot be cited.
+                    "context": [
+                        {"segment_id": p["segment_id"], "segment_text": p["segment_text"]} for p in passages
+                    ],
                 },
                 Rewrite,
                 usage,
@@ -707,6 +719,25 @@ def make_app(cfg=None, provider=None, verifier=None):
         """The references a requirement may cite: its evidence and what it already holds."""
         return {s.get("segment_id") for s in item["sources"]} | cited(item.get("template"))
 
+    async def supplements(item, usage):
+        """Retrieved passages of this requirement's own, already authorized analysis."""
+        if not cfg.rag_enabled or not cfg.rag_top_k:
+            return []
+        session = await app.state.store.db.analysis_sessions.find_one(
+            {"session_id": item["session_id"], "project_id": item["project_id"],
+             "organization_id": item["organization_id"]}
+        )
+        if not session:
+            return []
+        try:
+            corpus = await app.state.jobs.retriever.corpus(session)
+            passages = await asyncio.to_thread(related_for, corpus, item, item["sources"], cfg)
+        except Exception as exc:
+            log.warning("retrieval failed: %s", type(exc).__name__)
+            return []
+        usage.retrieval = corpus.metrics
+        return passages
+
     async def metrics(usage, rid, kind):
         if usage.records:
             await app.state.store.db.llm_requests.insert_many(
@@ -728,6 +759,7 @@ def make_app(cfg=None, provider=None, verifier=None):
         name, model, _prefs = await selection()
         target = cfg.resolve(name, validate_model(model))
         usage = Usage(target.provider, item["session_id"])
+        usage.budget = Budget.configured(cfg)
         content = {k: item.get(k) for k in Content.model_fields}
         content["version"] = item["version"]
         ids = {s["segment_id"] for s in item["sources"] if s.get("segment_id")}
@@ -739,6 +771,7 @@ def make_app(cfg=None, provider=None, verifier=None):
                 {"segment_id": {"$in": list(ids)}, "session_id": item["session_id"]}, {"_id": 0}
             )
         }
+        passages = await supplements(item, usage)
         try:
             qualities = [None]
             evaluation = (
@@ -747,13 +780,19 @@ def make_app(cfg=None, provider=None, verifier=None):
                     target,
                     [(content, item["sources"])],
                     segments,
-                    target.chunk_characters,
+                    target.evaluation_batch_characters,
                     usage=usage,
                     quality_results=qualities,
+                    related=[passages],
                 )
             )[0]
         finally:
             await metrics(usage, rid, "reevaluation")
+        if passages and evaluation["evaluation_status"] == "evaluated":
+            names = {s["source_id"]: s for s in item["sources"]}
+            async for source in store.db.sources.find({"session_id": item["session_id"]}):
+                names[source["source_id"]] = source
+            evaluation["retrieved_references"] = retrieved(passages, names)
         # Guards are rechecked here so a concurrent review change cannot store a stale score.
         return await store.apply_evaluation(
             rid, body, evaluation, actor=actor(request),

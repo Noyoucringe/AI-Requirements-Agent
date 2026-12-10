@@ -19,7 +19,7 @@ from pymongo.errors import OperationFailure
 
 from .quality import blank as pending_quality
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
@@ -42,12 +42,14 @@ WORKSPACE_DATA = (
     "analysis_sessions",
     "sources",
     "source_segments",
+    "source_embeddings",
     "requirements",
     "requirement_revisions",
     "llm_requests",
     "deletions",
 )
-PRESERVED = ("organizations", "accounts", "preferences", "counters", "schema_metadata")
+# Money already spent stays spent, so the ledger survives a workspace reset.
+PRESERVED = ("organizations", "accounts", "preferences", "counters", "schema_metadata", "spend_ledger")
 COLLECTIONS = (*PRESERVED[:2], "auth_sessions", *WORKSPACE_DATA, *PRESERVED[2:])
 
 
@@ -191,6 +193,25 @@ VALIDATORS = {
         text=TEXT,
         reference={"bsonType": "object"},
     ),
+    "source_embeddings": doc(
+        ["embedding_id", "organization_id", *CONTEXT, "session_id", "source_id", "segment_id", "start", "end",
+         "content_hash", "model", "model_version", "dimensions", "vector", "created_at"],
+        embedding_id=S,
+        organization_id=S,
+        **CONTEXT,
+        session_id=S,
+        source_id=S,
+        segment_id=S,
+        start=COUNT,
+        end=COUNT,
+        content_hash=S,
+        model=S,
+        model_version=S,
+        dimensions={"bsonType": ["int", "long"], "minimum": 1},
+        vector={"bsonType": "binData"},
+        created_at=DATE,
+    ),
+    "spend_ledger": doc(["_id", "spent_usd", "reserved_usd"], _id=S),
     "requirements": doc(
         [
             "requirement_id",
@@ -308,6 +329,15 @@ INDEXES = {
     "source_segments": [
         ("segment_id_unique", [("segment_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"segment_id": {"$type": "string"}}}),
         ("session_source", [("session_id", ASCENDING), ("source_id", ASCENDING)], {}),
+    ],
+    "source_embeddings": [
+        ("embedding_id_unique", [("embedding_id", ASCENDING)], {"unique": True}),
+        (
+            "scope_model",
+            [("organization_id", 1), ("project_id", 1), ("session_id", 1), ("model", 1), ("model_version", 1)],
+            {},
+        ),
+        ("session_id", [("session_id", ASCENDING)], {}),
     ],
     "requirements": [
         ("requirement_id_unique", [("requirement_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"requirement_id": {"$type": "string"}}}),
@@ -578,7 +608,7 @@ async def initialize(db, cfg, migrate_context=None):
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment", "source-embeddings", "spend-ledger"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

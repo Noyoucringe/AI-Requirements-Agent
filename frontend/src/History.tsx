@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { History as HistoryIcon, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
+  costAndContext,
   api,
   date,
   duration,
@@ -154,6 +155,8 @@ function Detail({
                   {u.requests} request{u.requests === 1 ? "" : "s"}
                   {u.retries ? ` · ${u.retries} retries` : ""}
                 </dd>
+                <dt>Cost and context</dt>
+                <dd>{costAndContext(u)}</dd>
                 <dt>Duration</dt>
                 <dd>
                   {duration(u.analysis_seconds ?? null)} processing ·{" "}

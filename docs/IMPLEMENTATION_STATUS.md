@@ -1,5 +1,19 @@
 # Implementation status
 
+## DPT-49: local retrieval and token control (10 December 2026)
+
+Added DeepSeek thinking control, per-operation and cumulative spending limits, local all-MiniLM-L6-v2 embeddings in MongoDB, hybrid retrieval for evaluation and rewriting, a similarity shortlist for consolidation, compact evaluation batches and usage reporting. Schema version 7. See `RAG_ARCHITECTURE.md`, `TOKEN_OPTIMIZATION.md` and `RAG_BENCHMARK.md`.
+
+| Check | Actual result |
+| --- | --- |
+| Pytest, excluding `live` and `media` | 250 passed, 6 deselected |
+| Vitest | 51 passed |
+| TypeScript, ESLint and Ruff | Passed |
+| Media tests, browser smoke test, production build | Not run for this change |
+| Live provider | Not run. Token savings and answer quality are unmeasured |
+
+Commit `fd66402` had broken 11 backend tests (the test provider matched the old evaluation prompt wording); this change fixes the match.
+
 Verified on 4 December 2026 on Windows 11 with Python 3.13.9, Node 22.18.0, native MongoDB, FFmpeg, FFprobe and the existing cached Whisper Small model.
 
 ## Delivered

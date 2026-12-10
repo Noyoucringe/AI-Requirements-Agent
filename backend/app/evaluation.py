@@ -11,8 +11,9 @@ from pydantic import BeforeValidator, Field, OnErrorOmit, model_validator
 
 from . import quality
 from .ai import OVERSIZED, batches, headroom, serialized
+from .budget import EXHAUSTED
 from .models import Assessment, Assessments, Body, Problem, Strict
-from .providers import model_name, provider_name
+from .providers import model_name, provider_name, sized
 from .quality import Semantic
 from .requirement_template import cited, spelled
 
@@ -211,25 +212,95 @@ def context_for(refs, segments, limit=4000):
     return list(seen.values())
 
 
-def request_for(index, content, refs, segments):
+def compact(node):
+    """The template without what carries no information: unknown entries and empty values."""
+    if isinstance(node, dict):
+        if node.get("state") == "tbd" and not node.get("value"):
+            return None
+        kept = {key: compact(value) for key, value in node.items()}
+        return {key: value for key, value in kept.items() if value not in (None, "", [], {})} or None
+    if isinstance(node, list):
+        return [value for value in map(compact, node) if value not in (None, "", [], {})]
+    return node
+
+
+def shared(requests):
+    """Give each segment's text once per request; later references name the segment only."""
+    seen = set()
+    found = []
+    for request in requests:
+        request = dict(request)
+        for name in ("cited_context", "verified_evidence", "related_context"):
+            rows = []
+            for row in request.get(name, []):
+                if row["segment_id"] in seen:
+                    row = {k: v for k, v in row.items() if k != "segment_text"}
+                    if name == "related_context":
+                        row = {"segment_id": row["segment_id"]}
+                else:
+                    seen.add(row["segment_id"])
+                rows.append(row)
+            if name in request:
+                request[name] = rows
+        found.append(request)
+    return found
+
+
+def related_for(corpus, content, refs, cfg):
+    """Passages from the same analysis worth checking this requirement against."""
+    template = content.get("template") or {}
+    actor = ((template.get("story") or {}).get("as_a") or {}).get("value", "")
+    query = " ".join(
+        [content["title"], content["description"], actor,
+         *(c.get("description", "") for c in content.get("acceptance_criteria", []))]
+    )
+    anchors = {r.get("segment_id") for r in refs}
+    return corpus.search(
+        query,
+        exclude=anchors | cited(template),
+        top_k=cfg.rag_top_k,
+        max_characters=cfg.rag_context_characters,
+        anchors=anchors,
+    )
+
+
+def retrieved(passages, sources):
+    """Where the supplemental passages came from, without copying their text."""
+    return [
+        {"segment_id": p["segment_id"], "reference": p["reference"],
+         "filename": (sources.get(p["source_id"]) or {}).get("filename", "")}
+        for p in passages
+    ]
+
+
+def request_for(index, content, refs, segments, related=()):
     template = content.get("template")
     linked = cited(template) if template else set()
-    return {
+    requirement = {
+        "title": content["title"],
+        "template": compact(template) if template else template,
+        "description": content["description"],
+        "clarification_notes": content["clarification_notes"],
+    }
+    if not template:
+        # A standardized record states its criteria in the template; only legacy ones need this.
+        requirement["acceptance_criteria"] = content["acceptance_criteria"]
+    request = {
         "cited_context": [
             {"segment_id": key, "segment_text": segments[key]["text"][:4000]}
             for key in sorted(linked - {r.get("segment_id") for r in refs})
             if key in segments
         ],
         "index": index,
-        "requirement": {
-            "title": content["title"],
-            "template": template,
-            "description": content["description"],
-            "acceptance_criteria": content["acceptance_criteria"],
-            "clarification_notes": content["clarification_notes"],
-        },
+        "requirement": requirement,
+        # Verified quotations are mandatory: batches are split to fit them, never trimmed.
         "verified_evidence": context_for(refs, segments),
     }
+    if related:
+        request["related_context"] = [
+            {"segment_id": r["segment_id"], "segment_text": r["segment_text"]} for r in related
+        ]
+    return request
 
 
 def weight(item):
@@ -249,6 +320,7 @@ async def assess(
     depth=0,
     group=None,
     quality_results=None,
+    related=None,
 ):
     """Evaluate consolidated requirements in bounded batches.
 
@@ -261,24 +333,38 @@ async def assess(
     requests = (
         group
         if group is not None
-        else [(i, request_for(i, content, refs, segments)) for i, (content, refs) in enumerate(rows)]
+        else [
+            (i, request_for(i, content, refs, segments, related[i] if related else ()))
+            for i, (content, refs) in enumerate(rows)
+        ]
     )
     schema = Combined if any(c.get("template") is not None for c, _ in rows) else Assessments
     room = headroom("evaluate", schema, budget)
-    groups = [requests] if group is not None else list(batches(requests, room, weight))
+    most = getattr(target, "evaluation_batch_size", 4)
+    groups = [requests] if group is not None else [
+        part[start : start + most]
+        for part in batches(requests, room, weight)
+        for start in range(0, len(part), most)
+    ]
     for number, batch in enumerate(groups, 1):
         if stage and depth == 0:
             await stage(f"Evaluating context alignment {number}")
         index = {i for i, _ in batch}
         try:
-            answer = await provider.template(
-                target,
-                "evaluate",
-                [request for _, request in batch],
-                schema,
-                usage=usage,
-                stage="evaluation",
-            )
+            payload = shared([request for _, request in batch])
+            # Room for each answer, not the whole allowance for a short one.
+            allowance = sized(target, 1500 + 2500 * len(batch))
+            try:
+                answer = await provider.template(
+                    allowance, "evaluate", payload, schema, usage=usage, stage="evaluation"
+                )
+            except Problem as exc:
+                # A lone requirement cannot be split, so a cut-off reply gets the full allowance once.
+                if exc.category != "output_truncated" or len(batch) > 1 or allowance == target:
+                    raise
+                answer = await provider.template(
+                    target, "evaluate", payload, schema, usage=usage, stage="evaluation"
+                )
             if quality_results is not None:
                 judgments = getattr(answer, "quality", [])
                 # A judgment counts only when its index names one requirement of this batch, and
@@ -321,6 +407,7 @@ async def assess(
                             depth + 1,
                             part,
                             quality_results,
+                            related,
                         )
                     continue
                 cut_off = exc.category == "output_truncated"
@@ -336,7 +423,7 @@ async def assess(
                 continue
             for i, _ in batch:
                 results[i] = unavailable(rows[i][0].get("version", 1), "failed", exc.message)
-            if exc.category == "quota_exhausted":
+            if exc.category in {"quota_exhausted", EXHAUSTED}:
                 for i, _ in requests:
                     if results[i] is None:
                         results[i] = unavailable(rows[i][0].get("version", 1), "unavailable", exc.message)

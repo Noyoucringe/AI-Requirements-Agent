@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from pymongo import MongoClient
 
 from backend.app.db import Store
-from backend.app.evaluation import Combined, assess, request_for
+from backend.app.evaluation import Combined, assess, compact, request_for
 from backend.app.main import make_app
 from backend.app.models import Guard, Problem
 from backend.app.quality import WEIGHTS, Semantic, assess_quality, classify
@@ -309,7 +309,7 @@ def test_upgrade_from_schema_four_adds_null_templates_and_legacy_blocks(cfg, pro
         assert after == before
         assert list(db.requirement_revisions.find({}).sort("_id")) == revisions
         meta = db.schema_metadata.find_one({"_id": "schema"})
-        assert meta["version"] == 6
+        assert meta["version"] == 7
         assert set(V4_MIGRATIONS) | {"requirement-template", "quality-assessment"} <= set(meta["migrations"])
         with TestClient(make_app(cfg), base_url="http://localhost"):
             pass
@@ -348,7 +348,9 @@ def test_the_evaluator_receives_the_whole_template_and_every_cited_segment(cfg, 
     content["template"]["criteria"][0]["sources"] = ["s.2", "elsewhere.9"]
     refs = [{"segment_id": "s.1", "filename": "brief", "original_text": "renew"}]
     sent = request_for(0, content, refs, segments)
-    assert sent["requirement"]["template"] == content["template"]
+    # Everything the record states is sent; unknown entries and empty values are left out.
+    assert sent["requirement"]["template"] == compact(content["template"])
+    assert sent["requirement"]["template"]["criteria"][0]["then"] == content["template"]["criteria"][0]["then"]
     assert sent["cited_context"] == [{"segment_id": "s.2", "segment_text": "Only staff may waive fines."}]
     assert [e["segment_id"] for e in sent["verified_evidence"]] == ["s.1"]
 

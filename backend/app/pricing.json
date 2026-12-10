@@ -1,0 +1,25 @@
+{
+  "as_of": "2026-12-10",
+  "source": "https://api-docs.deepseek.com/quick_start/pricing",
+  "note": "USD per million tokens at peak rates. Off-peak is charged at off_peak_multiplier. Public holidays are not known here, so every weekday peak window is priced as peak.",
+  "prices": [
+    {
+      "host": "api.deepseek.com",
+      "models": ["deepseek-flash", "deepseek-v4-flash"],
+      "input_cache_hit": 0.006,
+      "input_cache_miss": 0.3,
+      "output": 1.2,
+      "off_peak_multiplier": 0.5,
+      "peak_utc_hours": [[1, 4], [6, 10]]
+    },
+    {
+      "host": "api.deepseek.com",
+      "models": ["deepseek-v4-pro"],
+      "input_cache_hit": 0.044,
+      "input_cache_miss": 1.32,
+      "output": 3.96,
+      "off_peak_multiplier": 0.5,
+      "peak_utc_hours": [[1, 4], [6, 10]]
+    }
+  ]
+}

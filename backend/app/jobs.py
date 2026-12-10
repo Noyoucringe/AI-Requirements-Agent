@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import multiprocessing as mp
 import re
 import shutil
@@ -6,11 +7,15 @@ from contextlib import suppress
 from time import perf_counter
 
 from .ai import Usage, analyze
+from .budget import Budget
 from .config import STATE
 from .db import now
-from .evaluation import assess, unavailable
+from .evaluation import assess, related_for, retrieved, unavailable
 from .models import Problem
 from .processors import extract
+from .rag import Retriever
+
+log = logging.getLogger("requirements_studio.jobs")
 
 # Below this, starting an evaluation request is pointless: it cannot finish before the
 # persistence reserve is reached.
@@ -88,6 +93,7 @@ class Jobs:
         self.store = store
         self.provider = provider
         self.processor = Processor()
+        self.retriever = Retriever(store.db, store.cfg)
         self.queue = asyncio.Queue(maxsize=4)
         self.uploads = 0
         self.base = STATE / "uploads" / store.cfg.mongodb_database
@@ -125,6 +131,7 @@ class Jobs:
         async for req in db.requirements.find({"session_id": sid}, {"requirement_id": 1}):
             await db.requirement_revisions.delete_many({"requirement_id": req["requirement_id"]})
         await db.requirements.delete_many({"session_id": sid})
+        await db.source_embeddings.delete_many({"session_id": sid})
         await db.sources.update_many(
             {"session_id": sid, "status": {"$in": ["queued", "processing"]}}, {"$set": {"status": "failed"}}
         )
@@ -171,6 +178,7 @@ class Jobs:
         # later settings change cannot switch a queued or running job to another model.
         target = cfg.restore(prefs)
         usage = Usage(target.provider, sid)
+        usage.budget = Budget.configured(cfg)
 
         async def stage(name):
             await db.analysis_sessions.update_one(
@@ -193,9 +201,20 @@ class Jobs:
             await db.sources.update_one(
                 {"source_id": key}, {"$set": {"status": "extracted", "segments": len(rows)}}
             )
+        corpus = None
+        if cfg.rag_enabled and segments:
+            await stage("Indexing sources for retrieval")
+            try:
+                corpus = await self.retriever.corpus(session)
+                usage.retrieval = corpus.metrics
+            except Exception as exc:
+                # Retrieval only adds context, so its failure never costs the analysis.
+                log.warning("retrieval indexing failed: %s", type(exc).__name__)
+        hybrid = corpus is not None and corpus.metrics["mode"] == "hybrid"
         try:
             summary, rows = await analyze(
-                self.provider, target, segments, sources, target.chunk_characters, stage, usage
+                self.provider, target, segments, sources, target.chunk_characters, stage, usage,
+                similarity=self.retriever.similarity if hybrid else None,
             )
         finally:
             generation_requests = len(usage.records)
@@ -206,6 +225,11 @@ class Jobs:
         # never cost the analysis its extracted and consolidated requirements.
         evaluations = [None] * len(rows)
         qualities = [None] * len(rows)
+        related = None
+        if corpus and cfg.rag_top_k and rows:
+            related = await asyncio.to_thread(
+                lambda: [related_for(corpus, content, refs, cfg) for content, refs in rows]
+            )
         allowance = evaluation_allowance(cfg, perf_counter() - clock)
         expired = None
         try:
@@ -217,11 +241,12 @@ class Jobs:
                     target,
                     rows,
                     {row["segment_id"]: row for row in segments},
-                    target.chunk_characters,
+                    target.evaluation_batch_characters,
                     stage,
                     usage,
                     evaluations,
                     quality_results=qualities,
+                    related=related,
                 )
         except TimeoutError:
             # Only the evaluation deadline is absorbed here. Shutdown cancellation and database
@@ -244,6 +269,13 @@ class Jobs:
                     "unavailable",
                     expired or "Evaluation did not run.",
                 )
+        for passages, result in zip(related or [], evaluations):
+            if passages and result["evaluation_status"] == "evaluated":
+                result["retrieved_references"] = retrieved(passages, sources)
+        if usage.budget.exhausted:
+            missed = sum(1 for row in evaluations if row["evaluation_status"] != "evaluated")
+            if missed:
+                usage.incomplete.append(f"{missed} requirements were not evaluated. " + usage.budget.exhausted)
         await stage("Saving requirements")
         for number, ((content, refs), evaluation) in enumerate(zip(rows, evaluations, strict=True), 1):
             await self.store.add(
@@ -270,7 +302,8 @@ class Jobs:
                     "prompt_versions": prompt_versions,
                     "evaluated_count": evaluated,
                     "unevaluated_count": len(rows) - evaluated,
-                    "evaluation_error": expired,
+                    "evaluation_error": expired or (" ".join(usage.incomplete) or None),
+                    "processing_incomplete": usage.incomplete or None,
                     "updated_at": now(),
                 }
             },

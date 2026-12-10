@@ -166,6 +166,7 @@ export type QualityEvaluation = {
   evaluated_at: string | null;
 };
 export type Evaluation = {
+  retrieved_references?: { segment_id: string; filename: string; reference: Record<string, unknown> }[];
   claim_findings?: {field: string; status: string; finding: string}[];
   /** Set when a later re-check failed and this earlier result for the same version was kept. */
   last_failure?: string | null;
@@ -201,7 +202,40 @@ export type UsageTotals = {
   token_coverage?: "complete" | "partial" | "unavailable";
   token_fields?: Record<string, "complete" | "partial" | "unavailable">;
   failures?: Record<string, number>;
+  /** Part of output_tokens and input_tokens respectively; absent when not reported. */
+  reasoning_tokens?: number | null;
+  cached_input_tokens?: number | null;
+  estimated_cost_usd?: number | null;
+  price_as_of?: string | null;
+  budget_exhausted?: string | null;
+  retrieval?: {
+    mode: "hybrid" | "keyword_only";
+    chunks: number;
+    embeddings: number;
+    passages: number;
+    context_characters: number;
+    latency_ms: number;
+    indexing_ms: number;
+  } | null;
 };
+/** What an analysis cost and what context it used, saying so where a figure was not reported. */
+export function costAndContext(u: UsageTotals) {
+  const r = u.retrieval;
+  const count = (n: number) => n.toLocaleString();
+  return [
+    u.estimated_cost_usd == null ? "cost unavailable" : "about $" + u.estimated_cost_usd.toFixed(4),
+    u.reasoning_tokens == null ? "reasoning tokens not reported" : count(u.reasoning_tokens) + " reasoning",
+    u.cached_input_tokens == null ? "cached input not reported" : count(u.cached_input_tokens) + " cached input",
+    (u.attempts ?? u.requests) + " HTTP attempts",
+    r
+      ? `${r.embeddings} embeddings · ${r.passages} passages (${count(r.context_characters)} characters) in ${r.latency_ms} ms` +
+        (r.mode === "keyword_only" ? " · keyword retrieval only" : "")
+      : "no retrieval",
+    u.budget_exhausted ?? "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 export type Session = {
   session_id: string;
   usage?: UsageTotals;

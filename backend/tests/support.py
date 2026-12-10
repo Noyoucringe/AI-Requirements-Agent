@@ -194,7 +194,7 @@ def endpoint():
                 result = state["rewrite"] or result
             elif prompt.startswith("Identify duplicate"):
                 result = {"groups": [], "clarification_notes": {}}
-            elif prompt.startswith("Evaluate how faithfully"):
+            elif prompt.startswith("Evaluate each supplied"):
                 state["evaluation_request"] = data
                 if state["eval_code"]:
                     self.send_error(state["eval_code"])

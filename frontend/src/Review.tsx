@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  costAndContext,
   alignmentLabel,
   alignmentOf,
   api,
@@ -1056,23 +1057,38 @@ export function ScoreBox({ item }: { item: RecordItem }) {
   );
 }
 
+const location = (reference: Record<string, unknown>) =>
+  Object.entries(reference)
+    .filter(([k]) => k !== "offset")
+    .map(([k, v]) => k.replaceAll("_", " ") + " " + v)
+    .join(" · ");
+
 function Evidence({ item }: { item: RecordItem }) {
-  if (!item.sources.length) return <p className="meta">No verified quotations.</p>;
+  const related = item.evaluation?.retrieved_references ?? [];
+  const considered = related.length > 0 && (
+    <p className="meta">
+      Also retrieved for the evaluator:{" "}
+      {related.map((r) => r.filename + " · " + location(r.reference) + " · " + r.segment_id).join("; ")}
+    </p>
+  );
+  if (!item.sources.length)
+    return (
+      <>
+        <p className="meta">No verified quotations.</p>
+        {considered}
+      </>
+    );
   return (
     <div className="ev-list">
       {item.sources.map((s, i) => (
         <figure className="ev" key={i}>
           <blockquote>{s.original_text}</blockquote>
           <figcaption className="meta">
-            <FileText aria-hidden className="ic" /> {s.filename} ·{" "}
-            {Object.entries(s.reference)
-              .filter(([k]) => k !== "offset")
-              .map(([k, v]) => k.replaceAll("_", " ") + " " + v)
-              .join(" · ")}{" "}
-            · {s.segment_id}
+            <FileText aria-hidden className="ic" /> {s.filename} · {location(s.reference)} · {s.segment_id}
           </figcaption>
         </figure>
       ))}
+      {considered}
     </div>
   );
 }
@@ -1765,6 +1781,10 @@ function Summary({ session, rows }: { session: Session; rows: RecordItem[] }) {
                 {u.requests} {u.requests === 1 ? "request" : "requests"}
                 {u.retries ? " · " + u.retries + " retries" : ""}
               </dd>
+            </div>
+            <div>
+              <dt>Cost and context</dt>
+              <dd>{costAndContext(u)}</dd>
             </div>
             <div>
               <dt>Time</dt>

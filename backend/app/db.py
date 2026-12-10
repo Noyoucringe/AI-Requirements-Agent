@@ -328,7 +328,7 @@ class Store:
         )
         async for req in self.db.requirements.find({"session_id": sid}, {"requirement_id": 1}):
             await self.delete_requirement(req["requirement_id"])
-        for name in ("sources", "source_segments", "llm_requests"):
+        for name in ("sources", "source_segments", "source_embeddings", "llm_requests"):
             await self.db[name].delete_many({"session_id": sid})
         await self.db.analysis_sessions.delete_one({"session_id": sid})
         await self.db.deletions.delete_one({"_id": "session:" + sid})

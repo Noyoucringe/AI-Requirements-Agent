@@ -28,12 +28,12 @@ class Specification:
 
 
 REGISTRY = MappingProxyType({
-    "extract": Specification("extraction_and_classification", ("Extraction",), version="3.1"),
+    "extract": Specification("extraction_and_classification", ("Extraction",), version="3.2"),
     "groups": Specification("consolidation", ("Groups",), version="3.0"),
     "summary": Specification("session_summary", ("SessionSummary",), template_version=None),
-    "rewrite": Specification("rewrite", ("Rewrite",), version="3.0"),
+    "rewrite": Specification("rewrite", ("Rewrite",), version="3.1"),
     "evaluate": Specification("assessment", ("Assessments", "Combined"),
-                              version="3.1", quality_rubric_version=QUALITY_VERSION, alignment_rubric_version=2),
+                              version="3.2", quality_rubric_version=QUALITY_VERSION, alignment_rubric_version=2),
 })
 
 
