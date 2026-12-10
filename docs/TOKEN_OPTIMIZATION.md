@@ -24,6 +24,8 @@ Reasoning tokens were not recorded then, so how much of the output was reasoning
 - **Output-aware extraction chunks**, so a reply is less likely to be cut off and paid for twice.
 - **Consolidation** sends only shortlisted candidates; summaries merge eight at a time.
 
+Both requests of the settings connection test are reserved in the ledger, limited like any other operation and recorded in `llm_requests` with kind `connection_test`.
+
 Stored requirements keep every template field; unknown ones are filled by the server.
 
 ## Accounting

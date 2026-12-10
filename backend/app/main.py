@@ -20,7 +20,7 @@ from . import quality
 from .access import project_filter, require_administrator
 from .ai import Provider, Usage
 from .auth import RequireSession, make_router
-from .budget import Budget, Ledger
+from .budget import EXHAUSTED, Budget, Ledger
 from .catalog import CONTEXT, migrate, router, validate
 from .config import STATE, settings
 from .db import Store, now, uid
@@ -277,19 +277,30 @@ def make_app(cfg=None, provider=None, verifier=None):
         require_administrator()
         name, model, _prefs = await selection(body)
         target = cfg.resolve(name, validate_model(model))
-        await provider.reachable(target)
-        structured, detail = "ok", ""
+        usage = Usage(target.provider)
+        usage.budget = Budget.configured(cfg)
         try:
-            await provider.ask(
-                target,
-                "Return a one-sentence JSON summary.",
-                {"text": "Synthetic connection check."},
-                Summary,
-                None,
-                "connection_test",
-            )
-        except Problem as exc:
-            structured, detail = "unsupported", exc.message
+            await provider.reachable(target, usage)
+            structured, detail = "ok", ""
+            try:
+                await provider.ask(
+                    target,
+                    "Return a one-sentence JSON summary.",
+                    {"text": "Synthetic connection check."},
+                    Summary,
+                    usage,
+                    "connection_test",
+                )
+            except Problem as exc:
+                # A refused request says nothing about what the model supports.
+                if exc.category == EXHAUSTED:
+                    raise
+                structured, detail = "unsupported", exc.message
+        finally:
+            if usage.records:
+                await app.state.store.db.llm_requests.insert_many(
+                    [dict(row, kind="connection_test") for row in usage.records]
+                )
         return {
             "status": "connected",
             "provider": name,

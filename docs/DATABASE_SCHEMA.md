@@ -171,7 +171,7 @@ Approved is a filter (`status = approved`) on this collection; there are no sepa
 `requirement_id`\*, `sequence`\*, `version`\*, `action`\* (`extracted` `revised` `approved` `rejected` `pending` `reevaluated`), `status` (review status after the event), `actor` (account or null), `at`\*, `content` (snapshot), `evaluation` and `quality_evaluation` (snapshots), `previous_evaluation` and `previous_quality_evaluation` (for rewrites and reevaluations). Immutable: written with `$setOnInsert` only.
 
 ### llm_requests
-One record per provider request: `provider`\*, `model`, `stage`, `outcome`, `attempts`, token fields and `tokens_missing`, `seconds`, `session_id`, and for rewrite and reevaluation requests `requirement_id` and `kind`.
+One record per provider request: `provider`\*, `model`, `stage`, `outcome`, `attempts`, token fields and `tokens_missing`, `seconds`, `session_id`, and for rewrite and reevaluation requests `requirement_id` and `kind`. The settings connection test records its requests with `kind: connection_test`, a null `session_id` and no `requirement_id`.
 
 ### preferences, counters, deletions, schema_metadata
 - `preferences` `{_id: "active"}`: selected provider, per-provider model, `beam_size`, `vad_filter`. No secrets.

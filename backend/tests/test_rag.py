@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pymongo import MongoClient
 
-from backend.app.ai import Provider, Usage, compatible
-from backend.app.budget import Budget
+from backend.app.ai import Provider, Usage, compatible, kind
+from backend.app.budget import Budget, exhausted
 from backend.app.config import Settings
 from backend.app.main import make_app
 from backend.app.models import Problem, Summary
@@ -81,3 +81,56 @@ def test_embeddings_are_scoped_to_their_analysis_and_deleted_with_it(cfg, provid
             assert all(row["project_id"] == context["project_id"] for row in stored.find())
             client.delete("/api/analyses/" + ids[0], params={"project_id": context["project_id"]})
             assert {row["session_id"] for row in stored.find()} == {ids[1]}
+
+
+class RecordingLedger:
+    def __init__(self, refuse=False):
+        self.refuse, self.held, self.settled = refuse, 0, 0
+
+    async def reserve(self, estimate):
+        if self.refuse:
+            raise exhausted("No allowance left.")
+        self.held += 1
+        return estimate
+
+    async def settle(self, held, actual):
+        self.settled += 1
+
+
+def test_the_connectivity_request_is_held_against_the_ledger(cfg, provider_server):
+    async def run(ledger, usage):
+        provider = Provider(cfg)
+        provider.ledger = ledger
+        try:
+            await provider.reachable(cfg.resolve(), usage)
+        finally:
+            await provider.close()
+
+    refused = RecordingLedger(refuse=True)
+    with pytest.raises(Problem):
+        asyncio.run(run(refused, Usage("lmstudio")))
+    assert provider_server[1]["requests"] == 0
+
+    ledger, usage = RecordingLedger(), Usage("lmstudio")
+    asyncio.run(run(ledger, usage))
+    assert (ledger.held, ledger.settled, provider_server[1]["requests"]) == (1, 1, 1)
+    [record] = usage.records
+    assert (record["stage"], record["outcome"], record["attempts"]) == ("connection_test", "succeeded", 1)
+    assert record["cost_usd"] == 0.0
+
+
+def test_the_connection_test_is_recorded_as_usage(cfg, provider_server):
+    with TestClient(make_app(cfg), base_url="http://localhost") as client:
+        client.post("/api/settings/test").raise_for_status()
+        with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
+            rows = list(mongo[cfg.mongodb_database].llm_requests.find({"kind": "connection_test"}))
+    assert len(rows) == provider_server[1]["requests"] == 2
+
+
+def test_different_requirement_types_never_merge():
+    def stated(value):
+        return {"type": kind(value), "actor": "", "behaviours": ["Respond to a search"], "criteria": []}
+
+    assert not compatible(stated("Functional"), stated("Non-functional"))
+    assert compatible(stated("Non-functional"), stated("non functional requirement"))
+    assert compatible(stated("Functional"), stated(""))

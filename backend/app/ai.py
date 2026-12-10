@@ -308,25 +308,16 @@ class Provider:
             raise classify_status(exc).problem() from None
         return sorted({item.id for item in getattr(page, "data", None) or [] if getattr(item, "id", "")})
 
-    async def reachable(self, target):
-        """Plain connectivity only. Structured-output compatibility is checked separately."""
-        client = self.client(target, self.cfg.discovery_timeout_seconds)
-        mode = thinking_mode(target, "connection_test")
-        try:
-            await client.chat.completions.create(
-                model=target.model,
-                messages=[{"role": "user", "content": "Reply with the word ready."}],
-                max_tokens=16,
-                temperature=0,
-                **({"extra_body": {"thinking": {"type": mode}}} if mode else {}),
-            )
-        except APITimeoutError:
-            raise Problem("The provider did not respond in time.", 504, "connection_timeout") from None
-        except APIConnectionError as exc:
-            raise classify_connection(exc, target.local).problem() from None
-        except APIStatusError as exc:
-            raise classify_status(exc).problem() from None
-        return True
+    async def reachable(self, target, usage=None):
+        """Plain connectivity only. Structured-output compatibility is checked separately.
+
+        The request is billable, so it is reserved, settled and recorded like any other.
+        """
+        probe = target.using(token_budget=16, temperature=0, transient_retries=0)
+        return await self._request(
+            probe, None, "Reply with the word ready.", None, usage, "connection_test",
+            timeout=self.cfg.discovery_timeout_seconds,
+        )
 
     async def ask(self, target, system, payload, schema, usage=None, stage="inference", prompt_id=None):
         if self.slots.locked():
@@ -334,28 +325,34 @@ class Provider:
         async with self.slots:
             return await self._request(target, system, payload, schema, usage, stage, prompt_id)
 
-    async def _request(self, target, system, payload, schema, usage=None, stage="inference", prompt_id=None):
-        client = self.client(target)
-        shape = provider_schema(schema)
+    async def _request(
+        self, target, system, payload, schema, usage=None, stage="inference", prompt_id=None, timeout=None
+    ):
+        """One logical operation. Without a schema it is a plain message whose reply is not read."""
+        client = self.client(target, timeout)
+        shape = provider_schema(schema) if schema else None
         fmt = {}
-        if target.output_mode == "json_object":
+        if schema and target.output_mode == "json_object":
             fmt = {"response_format": {"type": "json_object"}}
-        elif target.output_mode == "json_schema":
+        elif schema and target.output_mode == "json_schema":
             fmt = {
                 "response_format": {
                     "type": "json_schema",
                     "json_schema": {"name": schema.__name__, "schema": shape},
                 }
             }
-        instruction = (
-            " Return JSON matching the supplied response schema."
-            if target.output_mode == "json_schema"
-            else " Return JSON matching this schema: " + tight(shape)
-        )
-        messages = [
-            {"role": "system", "content": system + instruction},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
-        ]
+        if schema is None:
+            messages = [{"role": "user", "content": payload}]
+        else:
+            instruction = (
+                " Return JSON matching the supplied response schema."
+                if target.output_mode == "json_schema"
+                else " Return JSON matching this schema: " + tight(shape)
+            )
+            messages = [
+                {"role": "system", "content": system + instruction},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
+            ]
         started = perf_counter()
         tokens = {"input_tokens": None, "output_tokens": None, "total_tokens": None,
                   "reasoning_tokens": None, "cached_input_tokens": None}
@@ -501,6 +498,9 @@ class Provider:
                 used, actual = tally(answer)
                 await settle(reserved, used, actual)
                 reserved = None
+                if schema is None:
+                    finish("succeeded")
+                    return True
                 choice = answer.choices[0]
                 if getattr(choice, "finish_reason", None) == "length":
                     issue = Issue(
@@ -542,7 +542,10 @@ class Provider:
             except APITimeoutError:
                 issue = Issue(
                     "connection_timeout",
-                    "Provider timed out. Retry or increase LLM_TIMEOUT_SECONDS.",
+                    "Provider timed out. Retry or increase LLM_TIMEOUT_SECONDS."
+                    if schema
+                    # The connectivity probe waits only DISCOVERY_TIMEOUT_SECONDS.
+                    else "The provider did not respond in time.",
                     504,
                     True,
                 )
@@ -691,9 +694,15 @@ def combine(target, other):
             target[1].append(ref)
 
 
+def kind(value):
+    """A stated requirement type, comparable across spellings such as 'Non-functional requirement'."""
+    return re.sub(r"requirements?$", "", re.sub(r"[^a-z]", "", value.casefold()))
+
+
 def obligation(content):
     template = content["template"]
     return {
+        "type": kind(template["metadata"]["requirement_type"]["value"]),
         "description": content["description"],
         "actor": template["story"]["as_a"]["value"],
         "trigger": template["story"]["trigger"]["value"],
@@ -764,6 +773,10 @@ def with_twins(refs, twins, sources):
 
 def compatible(one, other):
     """Whether two obligations may be merged at all, whatever similarity or a model suggests."""
+    # Different stated types never merge. An unstated type is unknown, not a type of its own.
+    first, second = one.get("type"), other.get("type")
+    if first and second and first != second:
+        return False
     a, b = (c["actor"].casefold().strip() for c in (one, other))
     if a and b and a not in b and b not in a:
         return False

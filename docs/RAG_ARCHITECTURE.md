@@ -49,7 +49,9 @@ This is **not** MongoDB Vector Search; the local server has none. One analysis h
 | Evaluation | Verified quotations are always sent; batches split rather than drop them. Retrieved passages go in `related_context` and their locations are stored as `retrieved_references` |
 | Rewrite | Retrieved passages are read-only `context`; they cannot be cited |
 
-Whatever the model answers, the server refuses to merge obligations with different actors, different numbers or opposite negation, also across a chain of merges.
+Whatever the model answers, the server refuses to merge obligations with different stated requirement types, different actors, different numbers or opposite negation, also across a chain of merges.
+
+The type comes from the template's `requirement_type`, which the extractor may leave unknown; an unknown type does not block a merge.
 
 ## Security boundaries
 

@@ -14,6 +14,21 @@ Added DeepSeek thinking control, per-operation and cumulative spending limits, l
 
 Commit `fd66402` had broken 11 backend tests (the test provider matched the old evaluation prompt wording); this change fixes the match.
 
+### Follow-up fixes (10 December 2026)
+
+Both requests of the settings connection test are now reserved in the spending ledger and recorded in `llm_requests`. Obligations of different requirement types no longer merge. The type comes from the template's `requirement_type`; the earlier guard used the category field removed in `fd66402`.
+
+| Check | Actual result |
+| --- | --- |
+| Pytest, excluding `live` and `media` | 253 passed, 6 deselected |
+| After a last timeout message edit | `test_rag.py` and `test_providers.py`: 51 passed |
+| Ruff | Passed |
+| Static benchmark | Rerun: same request counts and percentage reductions |
+| Frontend | Unchanged, not rerun |
+| Live provider | Not run |
+
+The MongoDB service stopped unexpectedly during a first run (cause not found), so these results come from a temporary local MongoDB 8.3 instance.
+
 Verified on 4 December 2026 on Windows 11 with Python 3.13.9, Node 22.18.0, native MongoDB, FFmpeg, FFprobe and the existing cached Whisper Small model.
 
 ## Delivered
