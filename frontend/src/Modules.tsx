@@ -1,6 +1,6 @@
 import { Lock, Network, Plug, ShieldCheck, Users } from "lucide-react";
 import type { Page } from "./api";
-import { ModulePreview, PageHeader, Panel } from "./ui";
+import { ModulePreview, PageHeader } from "./ui";
 
 const previews: Partial<Record<Page, Parameters<typeof ModulePreview>[0]>> = {
   org: {
@@ -72,58 +72,6 @@ export function Previews({ page }: { page: Page }) {
     <>
       <PageHeader title={p.title} description="Planned capability. Not available in this release." />
       <ModulePreview {...p} />
-    </>
-  );
-}
-
-export function Help() {
-  return (
-    <>
-      <PageHeader
-        title="Help & documentation"
-        description="How Requirements Studio turns project material into reviewable requirements."
-      />
-      <div className="stack-v">
-        <Panel title="Workflow">
-          <ol className="ac-list">
-            <li>Create a project, then add at least one feature and one release in Projects.</li>
-            <li>
-              In Generate Requirements, select the project, feature and release, then add sources:
-              Word, Excel, audio or video files, a voice recording or written context.
-            </li>
-            <li>
-              Generate requirements. Processing runs on the server and continues if you leave the
-              page.
-            </li>
-            <li>
-              In Review, check each requirement against its quoted source evidence, then approve,
-              reject or rewrite it. Approved requirements are frozen.
-            </li>
-          </ol>
-        </Panel>
-        <Panel title="Context Alignment Score">
-          <p className="t2">
-            The score is a heuristic review aid computed from four rubric components: source
-            grounding (40), semantic faithfulness (30), specificity (20) and assumption
-            independence (10). It is not a calibrated probability of correctness and never approves
-            a requirement. A rewrite clears the score until the requirement is reevaluated.
-          </p>
-        </Panel>
-        <Panel title="Limits and privacy">
-          <p className="t2">
-            Upload limits are set on the server and shown in AI-Assisted Setup. Recordings, audio
-            and video are transcribed locally. With a cloud provider, extracted text is sent to
-            that provider; use synthetic or authorized data only. Provider credentials stay on the
-            server and are never shown in the browser.
-          </p>
-        </Panel>
-        <Panel title="Support">
-          <p className="t2">
-            Contact your administrator for account access. Self-service password reset is not
-            available.
-          </p>
-        </Panel>
-      </div>
     </>
   );
 }

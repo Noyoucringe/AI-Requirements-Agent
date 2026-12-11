@@ -734,3 +734,26 @@ html.dark body {
   width: 16px;
   height: 16px;
 }
+
+/* Help & documentation */
+.help { max-width: 920px; }
+.help h2 { scroll-margin-top: 84px; }
+.help-toc { columns: 2 260px; margin: 0; padding-left: 20px; line-height: 2; }
+.help-body { display: flex; flex-direction: column; gap: 10px; line-height: 1.6; }
+.help-body p, .help-body ul, .help-body ol, .help-body dl { margin: 0; }
+.help-body ul, .help-body ol { padding-left: 20px; }
+.help-body h3 { margin: 8px 0 0; font-size: 14px; }
+.help-body .tbl td { white-space: normal; vertical-align: top; }
+.help-terms { display: flex; flex-direction: column; gap: 6px; }
+.help-terms > div { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 12px; }
+.help-terms dt { font-weight: 600; }
+.help-terms dd { margin: 0; }
+.help-top { align-self: flex-end; }
+@media (max-width: 600px) { .help-terms > div { grid-template-columns: 1fr; gap: 0; } }
+
+/* Slim, theme-coloured scrollbars. The page's own bar sits on the root, outside .app. */
+* { scrollbar-width: thin; }
+:root { scrollbar-color: #b3c0cc transparent; }
+.app { scrollbar-color: var(--border-strong) transparent; }
+:root:has(.app.dark) { scrollbar-color: #3a4b5a #111820; color-scheme: dark; }
+.side, .side * { scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }

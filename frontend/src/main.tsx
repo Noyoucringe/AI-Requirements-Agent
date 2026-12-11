@@ -34,9 +34,10 @@ import {
 import { Logo, LogoMark } from "./Brand";
 import { ControlCenter } from "./ControlCenter";
 import { Generate } from "./Generate";
+import { Help } from "./Help";
 import { History } from "./History";
 import { Login } from "./Login";
-import { Help, Previews } from "./Modules";
+import { Previews } from "./Modules";
 import { emptyContext, Projects, useCatalog, type Context } from "./Projects";
 import { Review } from "./Review";
 import { Settings } from "./Settings";

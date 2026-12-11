@@ -1810,7 +1810,11 @@ const inputLabels: Record<string, string> = {
 };
 
 /** Everything the model was given for an analysis: each source, its type and its extracted text. */
-function ModelInput({ session, project }: { session: Session; project: string }) {
+/** Rebuild a source's text from its stored pieces; a non-zero offset continues the same line. */
+const inputText = (segments: SourceInput["segments"]) =>
+  segments.map((g, i) => (i && !g.reference.offset ? "\n" : "") + g.text).join("");
+
+function HumanInput({ session, project }: { session: Session; project: string }) {
   const [open, setOpen] = useState(false);
   const [inputs, setInputs] = useState<SourceInput[] | null>(null);
   const [error, setError] = useState("");
@@ -1833,7 +1837,7 @@ function ModelInput({ session, project }: { session: Session; project: string })
   return (
     <details className="panel mb input-panel" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        Model input · {count} {count === 1 ? "source" : "sources"}
+        Your input · {count} {count === 1 ? "source" : "sources"}
       </summary>
       <div className="input-body">
         {error && (
@@ -1847,27 +1851,18 @@ function ModelInput({ session, project }: { session: Session; project: string })
             <div className="row wrap">
               <b>{s.filename}</b>
               <span className="chip">{inputLabels[s.source_type] ?? s.source_type}</span>
-              <span className="meta">
-                {s.size.toLocaleString()} bytes · {s.segments.length}{" "}
-                {s.segments.length === 1 ? "segment" : "segments"} · {s.status}
-              </span>
             </div>
+            {s.source_type !== "text" && (
+              <span className="meta">
+                {["voice", "audio", "video"].includes(s.source_type)
+                  ? "Transcript of what was said"
+                  : "Text read from your file"}
+              </span>
+            )}
             {s.segments.length ? (
-              s.segments.map((g) => (
-                <figure className="ev" key={g.segment_id}>
-                  <blockquote className="input-text">{g.text}</blockquote>
-                  <figcaption className="meta">
-                    {Object.entries(g.reference)
-                      .filter(([k]) => k !== "offset")
-                      .map(([k, v]) => k.replaceAll("_", " ") + " " + String(v))
-                      .join(" · ")}
-                    {Object.keys(g.reference).some((k) => k !== "offset") ? " · " : ""}
-                    {g.segment_id}
-                  </figcaption>
-                </figure>
-              ))
+              <blockquote className="input-text">{inputText(s.segments)}</blockquote>
             ) : (
-              <p className="meta">No extracted text is stored for this source.</p>
+              <p className="meta">No text is stored for this source.</p>
             )}
           </section>
         ))}
@@ -2179,7 +2174,7 @@ export function Review({
         )}
       </section>
       {!archive && session && !busy && <Summary session={session} rows={rows} />}
-      {!archive && session && !busy && <ModelInput session={session} project={project} />}
+      {!archive && session && !busy && <HumanInput session={session} project={project} />}
       {session?.evaluation_error && !busy && (
         <div className="mb">
           <Note tone="warn">{session.evaluation_error}</Note>
