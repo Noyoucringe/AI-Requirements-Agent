@@ -14,8 +14,10 @@ from backend.app.models import Problem, Summary
 from backend.app.prompt_registry import prompt
 from backend.app.providers import thinking_mode
 from backend.app.rag.chunking import spans
+from backend.app.rag.retriever import Corpus, Retriever
 
 from .support import context_for
+from .test_workflow import wait
 
 
 def test_long_segments_are_fully_covered():
@@ -82,6 +84,56 @@ def test_embeddings_are_scoped_to_their_analysis_and_deleted_with_it(cfg, provid
             assert all(row["project_id"] == context["project_id"] for row in stored.find())
             client.delete("/api/analyses/" + ids[0], params={"project_id": context["project_id"]})
             assert {row["session_id"] for row in stored.find()} == {ids[1]}
+
+
+@pytest.mark.parametrize("failure", ["retrieval", "similarity"])
+def test_analysis_completes_when_rag_step_fails(cfg, monkeypatch, failure):
+    calls = []
+
+    async def corpus(self, session):
+        return Corpus([], None, self.embedder, 0.0, {
+            "mode": "hybrid", "queries": 0, "passages": 0, "context_characters": 0, "latency_ms": 0.0,
+        })
+
+    def search(self, *args, **kwargs):
+        if failure == "retrieval":
+            calls.append("retrieval")
+            raise RuntimeError("Search failed")
+        return []
+
+    async def similarity(self, texts):
+        calls.append("similarity")
+        raise RuntimeError("Embedding inference failed")
+
+    original = Provider.template
+
+    async def template(self, target, name, data, schema, *args, **kwargs):
+        result = await original(self, target, name, data, schema, *args, **kwargs)
+        if name == "extract" and failure == "similarity":
+            first = result.requirements[0]
+            second = first.model_copy(update={"title": "Return books", "description": "Members return books."})
+            return result.model_copy(update={"requirements": [first, second]})
+        return result
+
+    monkeypatch.setattr(Retriever, "corpus", corpus)
+    monkeypatch.setattr(Corpus, "search", search)
+    monkeypatch.setattr(Retriever, "similarity", similarity)
+    monkeypatch.setattr(Provider, "template", template)
+    with TestClient(make_app(cfg), base_url="http://localhost") as client:
+        context = context_for(client)
+        response = client.post("/api/analyses", data=dict(context, context="Members renew borrowed books online."))
+        response.raise_for_status()
+        sid = response.json()["session_id"]
+        state = wait(client, sid)
+        assert calls == [failure]
+        assert state["status"] == "completed", state
+        records = client.get("/api/requirements", params={**context, "session_id": sid})
+        records.raise_for_status()
+        rows = records.json()
+        assert len(rows) == (2 if failure == "similarity" else 1)
+        assert all(row["evaluation"]["evaluation_status"] == "evaluated" for row in rows)
+        if failure == "similarity":
+            assert state["usage"]["stages"]["consolidation"] == 1
 
 
 class RecordingLedger:

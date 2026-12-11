@@ -832,7 +832,11 @@ async def comparisons_to_make(comparisons, room, similarity):
     if similarity is None or len(comparisons) < 2:
         return list(exhaustive(everything, room, weight))
     texts = [" ".join([c["title"], c["description"], *c["behaviours"], *c["criteria"]]) for c in comparisons]
-    matrix = await similarity(texts)
+    try:
+        matrix = await similarity(texts)
+    except Exception as exc:
+        log.warning("embedding similarity failed during consolidation: %s", type(exc).__name__)
+        matrix = None
     if matrix is None:
         return list(exhaustive(everything, room, weight))
     calls, pending, size = [], [], 0

@@ -227,9 +227,12 @@ class Jobs:
         qualities = [None] * len(rows)
         related = None
         if corpus and cfg.rag_top_k and rows:
-            related = await asyncio.to_thread(
-                lambda: [related_for(corpus, content, refs, cfg) for content, refs in rows]
-            )
+            try:
+                related = await asyncio.to_thread(
+                    lambda: [related_for(corpus, content, refs, cfg) for content, refs in rows]
+                )
+            except Exception as exc:
+                log.warning("supplemental retrieval failed: %s", type(exc).__name__)
         allowance = evaluation_allowance(cfg, perf_counter() - clock)
         expired = None
         try:
