@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   FileText,
   History,
+  ListChecks,
   Info,
   LockKeyhole,
   Pencil,
@@ -54,6 +55,7 @@ import {
 } from "./api";
 import { ContextPicker, contextNames, useCatalog, type Context } from "./Projects";
 import { inProject } from "./scope";
+import { AuthoringChecklist, SectionsEditor, SectionsView } from "./TemplateTwo";
 import {
   Confirm,
   Drawer,
@@ -82,6 +84,8 @@ function content(r: RecordItem): Content {
     clarification_notes: r.clarification_notes,
     // A legacy record has no template; it keeps null rather than gaining an invented one.
     template: r.template ?? null,
+    // Only an upgraded requirement carries sections; a 1.0 requirement sends none.
+    ...(r.sections ? { sections: r.sections } : {}),
   };
 }
 
@@ -1324,6 +1328,13 @@ function RewriteDrawer({
                 The acceptance criteria and clarification notes stored with this requirement are
                 derived from the template above.
               </p>
+              {draft.sections && (
+                <SectionsEditor
+                  value={draft.sections}
+                  onChange={(sections) => setDraft({ ...draft, sections })}
+                  criterionRefs={draft.template.criteria.map((c) => c.ref)}
+                />
+              )}
             </>
           ) : (
             <LegacyFields draft={draft} setDraft={setDraft} setCriterion={setCriterion} />
@@ -1438,6 +1449,7 @@ export function RequirementDetail({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [drawer, setDrawer] = useState<"" | "rewrite" | "history" | "delete">("");
+  const [upgrading, setUpgrading] = useState(false);
   // Every request names the project that owns the requirement.
   const at = (suffix = "") =>
     inProject("/requirements/" + item.requirement_id + suffix, item.project_id);
@@ -1529,6 +1541,12 @@ export function RequirementDetail({
                     <Pencil aria-hidden />
                     Rewrite
                   </button>
+                  {item.template && !item.sections && (
+                    <button type="button" className="btn" disabled={!!busy} onClick={() => setUpgrading(true)}>
+                      <ListChecks aria-hidden />
+                      Upgrade to template 2.0
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn"
@@ -1596,11 +1614,26 @@ export function RequirementDetail({
             <p className="dt-desc">{item.description}</p>
           </section>
           {item.template ? (
-            <Standard
-              item={item}
-              template={item.template}
-              onHistory={() => setDrawer("history")}
-            />
+            <>
+              <Standard
+                item={item}
+                template={item.template}
+                onHistory={() => setDrawer("history")}
+              />
+              {item.sections ? (
+                <SectionsView sections={item.sections} />
+              ) : (
+                <p className="meta">
+                  Sections 6 to 12 of the standard template (rules, exception scenarios, NFRs, data and
+                  permissions, risks, QA notes, sign-off record) exist only on a requirement upgraded to
+                  template 2.0. This one is version 1.0 and is unchanged.
+                </p>
+              )}
+              <section className="dsec">
+                <h3 className="dsec-h">Authoring and quality checklist</h3>
+                <AuthoringChecklist path={at("/checklist")} key={item.version} />
+              </section>
+            </>
           ) : (
             <>
               <section className="dsec">
@@ -1641,6 +1674,25 @@ export function RequirementDetail({
           <QualityBox item={item} />
         </aside>
       </div>
+      {upgrading && (
+        <Confirm
+          title="Upgrade to template 2.0"
+          confirm="Upgrade"
+          busy={busy === "upgrade"}
+          onClose={() => setUpgrading(false)}
+          onConfirm={() =>
+            void run("upgrade", async () => {
+              await api(at("/upgrade"), json(guard));
+              setUpgrading(false);
+              onChanged?.();
+            })
+          }
+        >
+          This adds the sections 6 to 12 of the standard template, all blank, as v{item.version + 1}. The
+          existing content is carried over unchanged, nothing is filled in for you, and the requirement
+          returns to pending review with its alignment score cleared until it is reevaluated.
+        </Confirm>
+      )}
       {drawer === "rewrite" && (
         <RewriteDrawer
           item={item}

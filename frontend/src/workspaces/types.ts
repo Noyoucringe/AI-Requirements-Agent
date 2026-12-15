@@ -16,7 +16,8 @@ export type ActionDef = {
 export type AdminView =
   | { kind: "people"; family: "organization_users" | "portfolio_users" | "project_users" }
   | { kind: "audit" }
-  | { kind: "structure" };
+  | { kind: "structure" }
+  | { kind: "testdesign"; panel: "scenarios" | "cases" | "coverage" | "trace" | "ac" | "submit" | "review" | "tests" };
 
 export type PageDef = {
   key: string;

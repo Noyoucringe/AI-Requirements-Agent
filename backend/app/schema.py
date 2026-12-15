@@ -19,7 +19,7 @@ from pymongo.errors import OperationFailure
 
 from .quality import blank as pending_quality
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
@@ -40,6 +40,7 @@ INVITATION_STATUS = ["pending", "redeemed", "cancelled", "invalid"]
 STRUCTURE_STATUS = ["active", "inactive"]
 PORTFOLIO_STATUS = ["setup", "active", "archived"]
 PROJECT_LIFECYCLE = ["setup", "active", "archived"]
+TEST_STATUS = ["draft", "in_review", "approved", "rejected"]
 ACTION_STATUS = ["open", "approved", "rejected", "changes_requested", "cancelled", "superseded"]
 AUDIT_OUTCOME = ["success", "denied", "failure"]
 
@@ -58,6 +59,8 @@ WORKSPACE_DATA = (
     "llm_requests",
     "deletions",
     "workflow_actions",
+    "test_scenarios",
+    "test_cases",
 )
 # Money already spent stays spent, so the ledger survives a workspace reset.
 PRESERVED = (
@@ -284,6 +287,12 @@ VALIDATORS = {
             "required": ["template_version"],
             "properties": {"template_version": S},
         },
+        # Template 2.0 sections. Absent on a version 1.0 requirement; added only by the upgrade.
+        sections={
+            "bsonType": ["object", "null"],
+            "required": ["sections_version"],
+            "properties": {"sections_version": S},
+        },
         sources={"bsonType": "array"},
         rejection_reason={"bsonType": ["string", "null"], "maxLength": 4000},
         status={"enum": REVIEW},
@@ -461,6 +470,68 @@ VALIDATORS = {
         created_at=DATE,
         updated_at=DATE,
     ),
+    # Test design (schema version 9): scenarios and cases written against approved requirements.
+    "test_scenarios": doc(
+        [
+            "scenario_id", "organization_id", "project_id", "requirement_id", "requirement_version",
+            "criterion_refs", "title", "kind", "priority", "status", "version", "sequence",
+            "created_by", "created_at", "updated_at",
+        ],
+        scenario_id={"bsonType": "string", "pattern": "^TS-[0-9]{6,}$"},
+        organization_id=S,
+        project_id=S,
+        feature_id=S,
+        release_id=S,
+        requirement_id={"bsonType": "string", "pattern": "^REQ-[0-9]{6,}$"},
+        requirement_version={"bsonType": ["int", "long"], "minimum": 1},
+        criterion_refs={"bsonType": "array", "maxItems": 30},
+        title=S,
+        objective=TEXT,
+        kind={"enum": ["functional", "negative", "boundary", "security", "performance", "accessibility", "regression"]},
+        priority={"enum": ["high", "medium", "low"]},
+        status={"enum": TEST_STATUS},
+        version={"bsonType": ["int", "long"], "minimum": 1},
+        sequence={"bsonType": ["int", "long"], "minimum": 1},
+        review_note=TEXT,
+        decided_by=OPT_S,
+        decided_at=OPT_DATE,
+        created_by=S,
+        created_at=DATE,
+        updated_at=DATE,
+        history={"bsonType": "array"},
+    ),
+    "test_cases": doc(
+        [
+            "case_id", "scenario_id", "organization_id", "project_id", "requirement_id",
+            "requirement_version", "criterion_refs", "title", "steps", "expected_result", "status",
+            "version", "sequence", "created_by", "created_at", "updated_at",
+        ],
+        case_id={"bsonType": "string", "pattern": "^TC-[0-9]{6,}$"},
+        scenario_id={"bsonType": "string", "pattern": "^TS-[0-9]{6,}$"},
+        organization_id=S,
+        project_id=S,
+        feature_id=S,
+        release_id=S,
+        requirement_id={"bsonType": "string", "pattern": "^REQ-[0-9]{6,}$"},
+        requirement_version={"bsonType": ["int", "long"], "minimum": 1},
+        criterion_refs={"bsonType": "array", "maxItems": 30},
+        title=S,
+        preconditions={"bsonType": "array", "maxItems": 20},
+        steps={"bsonType": "array", "minItems": 1, "maxItems": 40},
+        test_data=TEXT,
+        expected_result=S,
+        automation={"enum": ["manual", "candidate", "automated"]},
+        status={"enum": TEST_STATUS},
+        version={"bsonType": ["int", "long"], "minimum": 1},
+        sequence={"bsonType": ["int", "long"], "minimum": 1},
+        review_note=TEXT,
+        decided_by=OPT_S,
+        decided_at=OPT_DATE,
+        created_by=S,
+        created_at=DATE,
+        updated_at=DATE,
+        history={"bsonType": "array"},
+    ),
     "audit_logs": doc(
         ["audit_id", "organization_id", "actor_account_id", "action", "outcome", "at"],
         audit_id=S,
@@ -564,6 +635,15 @@ INDEXES = {
         ("project_status", [("organization_id", ASCENDING), ("project_id", ASCENDING), ("status", ASCENDING)], {}),
         ("assignee_status", [("assigned_account_id", ASCENDING), ("status", ASCENDING)], {}),
         ("resource", [("resource_type", ASCENDING), ("resource_id", ASCENDING), ("resource_version", ASCENDING)], {}),
+    ],
+    "test_scenarios": [
+        ("scenario_id_unique", [("scenario_id", ASCENDING)], {"unique": True}),
+        ("project_requirement", [("organization_id", ASCENDING), ("project_id", ASCENDING), ("requirement_id", ASCENDING)], {}),
+    ],
+    "test_cases": [
+        ("case_id_unique", [("case_id", ASCENDING)], {"unique": True}),
+        ("project_requirement", [("organization_id", ASCENDING), ("project_id", ASCENDING), ("requirement_id", ASCENDING)], {}),
+        ("scenario", [("scenario_id", ASCENDING)], {}),
     ],
     "audit_logs": [
         ("audit_id_unique", [("audit_id", ASCENDING)], {"unique": True}),
@@ -880,7 +960,7 @@ async def initialize(db, cfg, migrate_context=None):
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment", "source-embeddings", "spend-ledger", "rbac-structure"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment", "source-embeddings", "spend-ledger", "rbac-structure", "test-design"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

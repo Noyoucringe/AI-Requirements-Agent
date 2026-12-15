@@ -296,3 +296,44 @@ it("renders field labels and the story sentence from the template alone", () => 
   );
   expect(storySentence({ ...t.story, as_a: entry("", "tbd"), i_want_to: entry("", "tbd"), so_that: entry("", "tbd") })).toBe("");
 });
+
+it("offers the upgrade only to a 1.0 requirement, sends the version guard, and shows the checklist", async () => {
+  const fetcher = serve([record()]);
+  const base = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path.includes("/checklist"))
+      return Response.json({
+        available: true,
+        reason: "",
+        items: [{ key: "story", text: "Story is complete", state: "unknown", basis: "A person has to judge this." }],
+      });
+    if (path.includes("/upgrade")) return Response.json({ ok: true });
+    return base(path, options);
+  });
+  render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
+  expect(await screen.findByText("Story is complete")).toBeTruthy();
+  expect(screen.getByText(/This one is version 1.0 and is unchanged/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Upgrade to template 2.0" }));
+  const dialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Upgrade" }));
+  await waitFor(() => expect(fetcher.mock.calls.some((c) => String(c[0]).includes("/upgrade"))).toBe(true));
+  const call = fetcher.mock.calls.find((c) => String(c[0]).includes("/upgrade"))!;
+  expect(JSON.parse(String((call[1] as RequestInit).body))).toMatchObject({ sequence: 1, version: 1, expected_status: "pending" });
+});
+
+it("hides the upgrade action for an upgraded or approved requirement", async () => {
+  const blank = { value: "", state: "tbd" as const, note: "" };
+  const sections = {
+    sections_version: "2.0", rules: [], exceptions: [], nfrs: [],
+    data: { data_fields: blank, data_source: blank, integration: blank, roles_permissions: blank, sensitive_data: blank, audit_trail: blank },
+    open_items: [], qa: { test_data: blank, test_environment: blank, automation: blank, definition_of_done: blank, test_types: [] }, sign_offs: [],
+  };
+  const fetcher = serve([record({ sections })]);
+  const base = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (path: string, options?: RequestInit) =>
+    path.includes("/checklist") ? Response.json({ available: true, reason: "", items: [] }) : base(path, options),
+  );
+  render(<Review approved={false} sid="s" setSid={() => {}} context={project} onContext={() => {}} />);
+  expect(await screen.findByTestId("template-two")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Upgrade to template 2.0" })).toBeNull();
+});

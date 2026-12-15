@@ -208,13 +208,13 @@ describe("dashboards", () => {
   });
 
   it("reports a failed load as unavailable and a page that is not built as planned", () => {
-    const def = workspaceFor("quality_engineer")!;
-    const m = me([member("quality_engineer", def.permissions)]);
+    const def = workspaceFor("qcoe_leader")!;
+    const m = me([member("qcoe_leader", def.permissions)]);
     const { rerender } = render(
       <WorkspacePage
         def={def}
         page={def.pages[0]}
-        held={permissionsOf(m, "quality_engineer")}
+        held={permissionsOf(m, "qcoe_leader")}
         dashboard={{ me: m, catalog: empty as never, catalogError: "network down", catalogLoading: false, go: () => {} }}
       />,
     );
@@ -222,14 +222,14 @@ describe("dashboards", () => {
     rerender(
       <WorkspacePage
         def={def}
-        page={def.pages.find((p) => p.key === "scenarios")!}
-        held={permissionsOf(m, "quality_engineer")}
+        page={def.pages.find((p) => p.key === "ask")!}
+        held={permissionsOf(m, "qcoe_leader")}
         dashboard={{ me: m, catalog: empty as never, catalogError: "", catalogLoading: false, go: () => {} }}
       />,
     );
     expect(screen.getByText("Not available yet")).toBeTruthy();
     for (const b of screen.getAllByRole("button", { name: "Soon" })) expect((b as HTMLButtonElement).disabled).toBe(true);
-    expect(pageAllowed(def.pages.find((p) => p.key === "scenarios")!, new Set())).toBe(false);
+    expect(pageAllowed(def.pages.find((p) => p.key === "ask")!, new Set())).toBe(false);
   });
 });
 

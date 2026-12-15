@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .requirement_template import Proposed, Template
+from .template_sections import Sections
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -26,12 +27,17 @@ class Content(Strict):
     # Canonical template sections. Absent on requirements created before the standardized
     # template existed; those stay readable and are shown as unrecorded rather than invented.
     template: Template | None = None
+    # Template 2.0 sections, authored by people. Absent means a version 1.0 requirement. They are
+    # added only by the explicit upgrade, never by editing and never by a model.
+    sections: Sections | None = None
 
 
 class Rewrite(Content):
     """A rewrite proposal. A template, when given, must carry every section."""
 
     template: Proposed | None = None
+    # A provider never writes the people-authored sections; the stored ones are carried over.
+    sections: None = None
 
 
 class Citation(Strict):

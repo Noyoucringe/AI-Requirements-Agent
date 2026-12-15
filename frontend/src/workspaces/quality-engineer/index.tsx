@@ -31,12 +31,12 @@ export const qualityEngineer: WorkspaceDef = {
   pages: [
     { key: "dash", label: "Test design overview", group: "Test design", icon: LayoutDashboard, purpose: "Overview of your test-design work.", actions: [] },
     { key: "reqs", label: "Approved requirements", group: "Test design", icon: CheckCircle2, native: "approved", anyOf: ["requirements.read"], purpose: "Approved requirements you design tests from.", actions: [] },
-    { key: "scenarios", label: "Test scenarios", group: "Test design", icon: TestTube2, anyOf: ["test_scenarios.read"], purpose: "Generate, edit and review test scenarios.", actions: [{ label: "Generate scenarios", requires: "test_scenarios.generate" }, { label: "Edit a scenario", requires: "test_scenarios.edit" }] },
-    { key: "cases", label: "Test cases", group: "Test design", icon: ListChecks, anyOf: ["test_cases.read"], purpose: "Generate and maintain test cases.", actions: [{ label: "Generate test cases", requires: "test_cases.generate" }, { label: "Edit a test case", requires: "test_cases.edit" }] },
-    { key: "ac", label: "Acceptance criteria", group: "Test design", icon: FileCheck2, anyOf: ["requirements.read"], purpose: "Map acceptance criteria to scenarios.", actions: [] },
-    { key: "coverage", label: "Coverage and gaps", group: "Coverage", icon: ShieldCheck, anyOf: ["coverage.read"], purpose: "Coverage against expected behaviour.", actions: [{ label: "Evaluate coverage", requires: "coverage.evaluate" }] },
-    { key: "trace", label: "Traceability", group: "Coverage", icon: GitBranch, anyOf: ["traceability.read"], purpose: "Requirement to test traceability.", actions: [] },
-    { key: "submit", label: "Submit for review", group: "Review", icon: Send, anyOf: ["test_scenarios.read"], purpose: "Submit test design for review.", actions: [] },
+    { key: "scenarios", label: "Test scenarios", group: "Test design", icon: TestTube2, view: { kind: "testdesign", panel: "scenarios" }, anyOf: ["test_scenarios.read"], purpose: "Generate, edit and review test scenarios.", actions: [{ label: "Generate scenarios", requires: "test_scenarios.generate" }, { label: "Edit a scenario", requires: "test_scenarios.edit" }] },
+    { key: "cases", label: "Test cases", group: "Test design", icon: ListChecks, view: { kind: "testdesign", panel: "cases" }, anyOf: ["test_cases.read"], purpose: "Generate and maintain test cases.", actions: [{ label: "Generate test cases", requires: "test_cases.generate" }, { label: "Edit a test case", requires: "test_cases.edit" }] },
+    { key: "ac", label: "Acceptance criteria", group: "Test design", icon: FileCheck2, view: { kind: "testdesign", panel: "ac" }, anyOf: ["requirements.read"], purpose: "Map acceptance criteria to scenarios.", actions: [] },
+    { key: "coverage", label: "Coverage and gaps", group: "Coverage", icon: ShieldCheck, view: { kind: "testdesign", panel: "coverage" }, anyOf: ["coverage.read"], purpose: "Coverage against expected behaviour.", actions: [{ label: "Evaluate coverage", requires: "coverage.evaluate" }] },
+    { key: "trace", label: "Traceability", group: "Coverage", icon: GitBranch, view: { kind: "testdesign", panel: "trace" }, anyOf: ["traceability.read"], purpose: "Requirement to test traceability.", actions: [] },
+    { key: "submit", label: "Submit for review", group: "Review", icon: Send, view: { kind: "testdesign", panel: "submit" }, anyOf: ["test_scenarios.read"], purpose: "Submit test design for review.", actions: [] },
     { key: "profile", label: "My profile", group: "Account", icon: User, native: "account", purpose: "Your account and sign-in.", actions: [] },
   ],
 };

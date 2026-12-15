@@ -347,12 +347,65 @@ export type Template = {
   criteria: AcceptanceCriterion[];
   clarifications: TemplateClarifications;
 };
+/** Template 2.0 sections (6 to 12 of the standard template). Authored by people, never by a model. */
+export type Rule = { ref: string; rule: string; behaviour: string; owner: string };
+export type ExceptionScenario = { scenario: string; condition: string; response: string; criterion_ref: string };
+export type NonFunctional = {
+  category: string;
+  target: string;
+  measurement: string;
+  applicable: "yes" | "no" | "tbd";
+  rationale: string;
+};
+export type DataIntegration = {
+  data_fields: Entry;
+  data_source: Entry;
+  integration: Entry;
+  roles_permissions: Entry;
+  sensitive_data: Entry;
+  audit_trail: Entry;
+};
+export type OpenItem = {
+  type: "dependency" | "risk" | "open_question";
+  description: string;
+  owner: string;
+  status: string;
+  due: string;
+};
+export type QATestability = {
+  test_data: Entry;
+  test_environment: Entry;
+  automation: Entry;
+  definition_of_done: Entry;
+  test_types: string[];
+};
+export type SignOff = {
+  role: string;
+  name: string;
+  decision: "pending" | "approved" | "changes_requested" | "rejected";
+  comments: string;
+  date: string;
+};
+export type Sections = {
+  sections_version: string;
+  rules: Rule[];
+  exceptions: ExceptionScenario[];
+  nfrs: NonFunctional[];
+  data: DataIntegration;
+  open_items: OpenItem[];
+  qa: QATestability;
+  sign_offs: SignOff[];
+};
+export type ChecklistItem = { key: string; text: string; state: "met" | "not_met" | "unknown"; basis: string };
+export type Checklist = { available: boolean; reason: string; items: ChecklistItem[] };
 export type Content = {
   title: string;
   description: string;
   acceptance_criteria: Criterion[];
   clarification_notes: string[];
   template?: Template | null;
+  /** Present only on a requirement upgraded to template 2.0; absent means version 1.0. */
+  sections?: Sections | null;
 };
 /** The standard rendering of a structured user story, or "" when nothing is known. */
 export const storySentence = (story: UserStory) => {

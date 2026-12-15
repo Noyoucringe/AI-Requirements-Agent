@@ -33,7 +33,7 @@ export const projectMember: WorkspaceDef = {
     { key: "work", label: "Assigned work", group: "Workspace", icon: CheckSquare, anyOf: ["actions.read"], purpose: "Activities assigned to you.", actions: [] },
     { key: "activity", label: "Project activity", group: "Workspace", icon: Activity, anyOf: ["projects.read"], purpose: "Recent changes in your projects.", actions: [] },
     { key: "reqs", label: "Requirements", group: "Project content", icon: FileText, native: "approved", anyOf: ["requirements.read"], purpose: "Requirements you may read. Only Business Analysts edit them.", actions: [] },
-    { key: "tests", label: "Test artifacts", group: "Project content", icon: TestTube2, anyOf: ["test_scenarios.read", "test_cases.read"], purpose: "Test scenarios and cases you may read.", actions: [] },
+    { key: "tests", label: "Test artifacts", group: "Project content", icon: TestTube2, view: { kind: "testdesign", panel: "tests" }, anyOf: ["test_scenarios.read", "test_cases.read"], purpose: "Test scenarios and cases you may read.", actions: [] },
     { key: "profile", label: "Profile & access", group: "Account", icon: User, native: "account", purpose: "Your account, role and access.", actions: [] },
     { key: "pusers", label: "Project users", group: "Account", icon: Lock, locked: "Seeing and managing project users is not part of the Project Member role.", purpose: "", actions: [] },
   ],

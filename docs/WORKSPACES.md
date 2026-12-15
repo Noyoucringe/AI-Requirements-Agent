@@ -25,8 +25,12 @@ A page either opens an existing, working screen (`native`) or is shown as planne
 
 A page may carry `view` instead of `native`. `people` lists one family of access (`organization_users`, `portfolio_users`, `project_users`) from `GET /api/access/users`; revoke, restore and remove show only where the server's `can` flags allow, each after a confirmation. "Add access" offers only the roles `GET /api/access/roles` marks assignable and the scopes the caller holds. `audit` shows `GET /api/access/audit`, read-only. `structure` shows customers, business units and portfolios and offers creation only where `can` allows.
 
+## Test design views
+
+A page may carry `view: { kind: "testdesign", panel }` with panel `scenarios`, `cases`, `ac`, `coverage`, `trace`, `submit`, `review` or `tests`. Each lists only the projects whose permissions include the one that panel needs, always sends `project_id`, shows server errors rather than empty lists, and offers authoring, submit, return, approve, reject and delete only where the server's permission for that project allows. Writing scenarios and cases with a model is planned and the pages say so.
+
 ## Current status
 
-The Business Analyst workspace reuses the existing generation, review, approved, rejected and history screens. Administration pages open the existing "coming soon" previews until their APIs are wired. Test design, coverage, traceability, reports, Ask Your Project, access requests and project-member activity are planned and marked as such.
+The Business Analyst workspace reuses the existing generation, review, approved, rejected and history screens. Administration pages are wired (Phase D). Test design (scenarios, cases, criteria mapping, submit and review), coverage and traceability are wired (Phase E) as `testdesign` views, limited per project by the permissions the server reports. Reports, Ask Your Project, access requests, version comparison and project-member activity are planned and marked as such.
 
 `backend/tests/test_workspace_permissions.py` fails when a workspace names a permission the server does not define.

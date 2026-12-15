@@ -13,6 +13,7 @@ CONTENT = (
     "acceptance_criteria",
     "clarification_notes",
     "template",
+    "sections",
 )
 HISTORY = {"$each": [], "$slice": -schema.EMBEDDED_HISTORY_LIMIT}
 
@@ -315,6 +316,9 @@ class Store:
             upsert=True,
         )
         await self.db.requirement_revisions.delete_many({"requirement_id": rid})
+        # Test design written against a deleted requirement goes with it; nothing is orphaned.
+        await self.db.test_cases.delete_many({"requirement_id": rid})
+        await self.db.test_scenarios.delete_many({"requirement_id": rid})
         await self.db.requirements.delete_one({"requirement_id": rid})
         # The analysis keeps its generated count; current counts are computed from requirements.
         await self.db.deletions.delete_one({"_id": "requirement:" + rid})

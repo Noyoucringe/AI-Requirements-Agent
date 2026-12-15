@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import quality
+from . import quality, testdesign
 from .access import FORBIDDEN, Authorize, ProjectAccess, ProjectContext, principal_of
 from .ai import Provider, Usage
 from .auth import RequireSession, make_router
@@ -44,6 +44,7 @@ from .providers import PROFILES, validate_model
 from .requirement_template import Template, add_note, cited, harmonize, keep_sources, restore
 from .routers import access as access_routes
 from .routers import organization as organization_routes
+from .template_sections import authoring_checklist, empty_sections
 
 log = logging.getLogger("requirements_studio")
 
@@ -133,6 +134,7 @@ def make_app(cfg=None, provider=None, verifier=None):
     app.include_router(make_router(cfg))
     app.include_router(access_routes.router)
     app.include_router(organization_routes.router)
+    app.include_router(testdesign.router)
     # Authorization runs inside the origin and size checks.
     app.add_middleware(RequireSession, cfg=cfg)
     app.add_middleware(LocalRequests, cfg=cfg)
@@ -711,7 +713,8 @@ def make_app(cfg=None, provider=None, verifier=None):
                 {
                     # Legacy records have no template; the rewrite then stays flat rather
                     # than inventing one, and the reviewer sees it as unrecorded.
-                    "original": {k: item.get(k) for k in Content.model_fields},
+                    # The people-authored sections are not part of what a model rewrites.
+                    "original": {k: item.get(k) for k in Content.model_fields if k != "sections"},
                     "sources": item["sources"],
                     "instructions": body.instructions,
                     # Read-only background from the same analysis; it cannot be cited.
@@ -729,6 +732,8 @@ def make_app(cfg=None, provider=None, verifier=None):
 
     def proposal_content(item, proposed):
         content = proposed.model_dump()
+        # A rewrite never touches the people-authored sections; confirming it keeps them.
+        content["sections"] = item.get("sections")
         if item.get("template") is None:
             # A rewrite never creates a template for a record that was written without one.
             content["template"] = None
@@ -849,9 +854,57 @@ def make_app(cfg=None, provider=None, verifier=None):
         # The template is authoritative: the stored flat criteria and notes are derived from
         # it, so an edited template and the fields read elsewhere cannot drift apart.
         content = harmonize(body.content.model_dump())
+        held = item.get("sections") is not None
+        if content.get("sections") is not None and not held:
+            raise Problem("Upgrade this requirement to template 2.0 before adding its sections.", 422)
+        if held and content.get("sections") is None and item["status"] != "approved":
+            raise Problem("An upgraded requirement keeps its template 2.0 sections.", 422)
+        if not held:
+            # A version 1.0 requirement stays exactly as it was: no empty sections key is added.
+            content.pop("sections", None)
+        elif content.get("sections") is not None:
+            refs = {c["ref"] for c in (content["template"] or {}).get("criteria", [])}
+            stray = [e["criterion_ref"] for e in content["sections"]["exceptions"] if e["criterion_ref"] and e["criterion_ref"] not in refs]
+            if stray:
+                raise Problem("An exception scenario names an unknown acceptance criterion: " + ", ".join(sorted(set(stray))) + ".", 422)
         if item["status"] != "approved" and keep_sources(content, evidence_ids(item)):
             raise Problem("The template may only cite this requirement's source evidence.", 422)
         return await app.state.store.change(rid, body, "pending", content, actor=actor(request))
+
+    @app.post("/api/requirements/{rid}/upgrade")
+    async def upgrade(
+        rid: str,
+        access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.edit"))],
+        body: Guard,
+        request: Request,
+    ):
+        """Add the template 2.0 sections, blank, as a new version-guarded revision.
+
+        Controlled on purpose: an approved requirement is frozen, a requirement with no template
+        has nothing to build on, and one already upgraded is refused. Nothing is filled in: every
+        new field starts unknown, and the existing content is carried over unchanged.
+        """
+        item = await ready(rid, access)
+        if item["status"] == "approved":
+            raise Problem("Approved requirements are frozen.", 409)
+        if item.get("template") is None:
+            raise Problem(
+                "This requirement was written before the standardized template. It cannot be upgraded without inventing content.",
+                409,
+            )
+        if item.get("sections") is not None:
+            raise Problem("This requirement already uses template 2.0.", 409)
+        content = {k: item[k] for k in ("title", "description", "acceptance_criteria", "clarification_notes", "template")}
+        content["sections"] = empty_sections()
+        return await app.state.store.change(rid, body, "pending", content, actor=actor(request))
+
+    @app.get("/api/requirements/{rid}/checklist")
+    async def checklist(rid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.read"))]):
+        item = await ready(rid, access)
+        covered = None
+        if access.principal.allows("test_cases.read", access.scope):
+            covered = await testdesign.covered_share(app.state.store.db, access, item)
+        return authoring_checklist(item, covered)
 
     return app
 
