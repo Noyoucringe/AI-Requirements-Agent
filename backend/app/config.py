@@ -1,3 +1,4 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -145,6 +146,14 @@ class Settings(BaseSettings):
     backend_host: Literal["127.0.0.1", "localhost"] = "127.0.0.1"
     backend_port: int = Field(8000, ge=1, le=65535)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # Remote demonstration through a forwarded HTTPS address. Off by default. The backend itself
+    # stays on loopback; only the web entry on this machine is ever forwarded. The origin and the
+    # host must name the same single HTTPS host: no wildcard, no path, no loopback address.
+    demo_mode_enabled: bool = False
+    demo_public_origin: str = Field("", max_length=300)
+    demo_allowed_host: str = Field("", max_length=253)
+    # The port of the local web entry (the built client and the /api proxy). Loopback only.
+    gateway_port: int = Field(5173, ge=1, le=65535)
 
     @property
     def legacy_provider(self):
@@ -220,6 +229,15 @@ class Settings(BaseSettings):
     @property
     def origins(self):
         return [s.strip() for s in self.cors_origins.split(",")]
+
+    @property
+    def demo_origin(self):
+        """The one extra browser origin accepted in demonstration mode, or empty."""
+        return self.demo_public_origin.strip().rstrip("/").lower() if self.demo_mode_enabled else ""
+
+    @property
+    def demo_host(self):
+        return self.demo_allowed_host.strip().lower() if self.demo_mode_enabled else ""
 
     def resolve(self, name=None, model=None):
         name = name or self.legacy_provider
@@ -299,7 +317,30 @@ class Settings(BaseSettings):
             validate_endpoint(self.llm_base_url)
         if any(urlparse(s).hostname not in LOOPBACK for s in self.origins):
             raise ValueError("CORS origins must use loopback addresses.")
+        if self.demo_mode_enabled:
+            self._check_demo()
         return self
+
+    def _check_demo(self):
+        origin, host = self.demo_public_origin.strip(), self.demo_allowed_host.strip().lower()
+        if not origin or not host:
+            raise ValueError("Demonstration mode needs DEMO_PUBLIC_ORIGIN and DEMO_ALLOWED_HOST.")
+        parsed = urlparse(origin)
+        if parsed.scheme != "https":
+            raise ValueError("DEMO_PUBLIC_ORIGIN must be an https address.")
+        if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment or parsed.username or parsed.password:
+            raise ValueError("DEMO_PUBLIC_ORIGIN must be only a scheme and host, with no path or credentials.")
+        name = (parsed.hostname or "").lower()
+        # Exactly one DNS name. A wildcard, a list, a port or a loopback or numeric address would
+        # widen who may be served and which sessions could be fixed from another site.
+        if not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", name):
+            raise ValueError("DEMO_PUBLIC_ORIGIN must name one host, such as a forwarded tunnel address.")
+        if parsed.port not in (None, 443):
+            raise ValueError("DEMO_PUBLIC_ORIGIN must not carry a port.")
+        if host != name:
+            raise ValueError("DEMO_ALLOWED_HOST must be exactly the host of DEMO_PUBLIC_ORIGIN.")
+        if name in LOOPBACK or name.endswith(".localhost"):
+            raise ValueError("Demonstration mode is for a forwarded address, not a loopback one.")
 
 
 @lru_cache
