@@ -10,6 +10,8 @@ from pymongo import AsyncMongoClient
 from backend.app.integrity import check
 from backend.app.main import make_app
 
+from .support import activate
+
 pytestmark = pytest.mark.explicit_scope
 
 GUARD = {"version": 1, "sequence": 1, "expected_status": "pending"}
@@ -17,6 +19,7 @@ GUARD = {"version": 1, "sequence": 1, "expected_status": "pending"}
 
 def project(c, name):
     p = c.post("/api/catalog/projects", json={"name": name}).json()["project_id"]
+    activate(c, p)
     # Same-named feature and release in every project: they must stay independent.
     f = c.post("/api/catalog/features", json={"name": "Loans", "project_id": p}).json()["feature_id"]
     r = c.post("/api/catalog/releases", json={"name": "R1", "project_id": p}).json()["release_id"]

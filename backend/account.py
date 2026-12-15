@@ -1,9 +1,12 @@
 """Create or reset the local sign-in account.
 
-    python -m backend.account --email admin@example.com [--name "Display Name"]
+    python -m backend.account --email admin@example.com [--name "Display Name"] [--super-user]
 
 The password is read interactively (never from arguments or the environment) and stored in
 MongoDB only as a scrypt hash. Existing sessions for that account are signed out.
+
+--super-user makes this account an Organization Super User. That role is never assignable through
+the web interface; this server-side command (and backend.migrate_rbac) is the only way to grant it.
 """
 
 import argparse
@@ -23,6 +26,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--email", required=True)
     parser.add_argument("--name", default="")
+    parser.add_argument("--super-user", action="store_true", help="grant the Organization Super User role")
     args = parser.parse_args(argv)
     email = args.email.strip().lower()
     if "@" not in email or len(email) > 254:
@@ -54,6 +58,28 @@ def main(argv=None):
             upsert=True,
         )
         db.auth_sessions.delete_many({"email": email})
+        if args.super_user:
+            if not org:
+                print("Start the application once so the organization exists, then rerun with --super-user.", file=sys.stderr)
+                return 2
+            import asyncio
+
+            from pymongo import AsyncMongoClient
+
+            from .app.rbac import migration
+
+            async def grant():
+                async with AsyncMongoClient(cfg.mongodb_uri.get_secret_value(), tz_aware=True) as mongo:
+                    adb = mongo[cfg.mongodb_database]
+                    await migration.seed_roles(adb)
+                    await adb.accounts.update_one(
+                        {"_id": email, "account_id": {"$exists": False}},
+                        {"$set": {"account_id": "ACC-" + __import__("uuid").uuid4().hex}},
+                    )
+                    return await migration.bootstrap_super_user(adb, org["organization_id"], email)
+
+            asyncio.run(grant())
+            print(f"{email} is now an Organization Super User.")
     print(f"Account {email} saved. Existing sessions for it were signed out.")
     return 0
 

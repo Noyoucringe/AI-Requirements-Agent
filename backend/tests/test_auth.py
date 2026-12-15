@@ -11,6 +11,7 @@ from pymongo import MongoClient
 from backend.app.auth import COOKIE, Throttle, digest, hash_password, verify_password
 from backend.app.config import Settings
 from backend.app.main import make_app
+from backend.tests.support import map_legacy_access
 
 PASSWORD = "correct horse battery"
 EMAIL = "reviewer@example.com"
@@ -95,25 +96,26 @@ def test_protected_routes_require_a_session(secured):
 
 def test_sign_in_session_csrf_and_logout(secured):
     with TestClient(make_app(secured), base_url="http://localhost") as c:
+        map_legacy_access(secured, EMAIL)
         bad = sign_in(c, "wrong password")
         assert bad.status_code == 401 and "Incorrect" in bad.json()["detail"]
         assert COOKIE not in bad.cookies
         ok = sign_in(c)
         assert ok.status_code == 200
         body = ok.json()
+        assert body["account"].pop("account_id").startswith("ACC-")
         assert body["account"] == {
             "email": EMAIL,
             "name": "Reviewer",
             "providers": [],
             "last_login_provider": "password",
-            "role": "administrator",
             "has_password": True,
         }
         assert PASSWORD not in str(body) and "hash" not in str(body) and "scrypt" not in str(body)
         cookie = ok.headers["set-cookie"].lower()
         assert "httponly" in cookie and "samesite=strict" in cookie
         csrf = body["csrf"]
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
         assert c.get("/api/auth/session").json()["csrf"] == csrf
         # State-changing requests need the session's CSRF token.
         create = {"name": "Secured project"}
@@ -197,7 +199,7 @@ def test_malformed_cookie_and_csrf_are_controlled(secured):
         assert c.get("/api/settings", headers={b"cookie": b"qcoe_session=\xff"}).status_code == 401
         sign_in(c)
         assert c.post("/api/auth/logout", headers={b"x-csrf-token": b"\xff"}).status_code == 403
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
 
 
 def test_account_rejects_password_above_login_limit(monkeypatch):

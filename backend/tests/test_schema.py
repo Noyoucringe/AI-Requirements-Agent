@@ -14,7 +14,7 @@ from backend.app.auth import hash_password
 from backend.app.integrity import check
 from backend.app.main import make_app
 
-from .support import context_for
+from .support import context_for, map_legacy_access
 from .test_workflow import wait
 
 TEXT = {"context": "Members must be able to renew library loans online."}
@@ -175,6 +175,7 @@ def test_history_actor_freezing_and_bounded_embedding(cfg):
             {"_id": email, "name": "Reviewer", "password_hash": hash_password(password)}
         )
     with TestClient(make_app(cfg), base_url="http://localhost") as c:
+        map_legacy_access(cfg, email)
         csrf = c.post("/api/auth/login", json={"email": email, "password": password}).json()["csrf"]
         c.headers["X-CSRF-Token"] = csrf
         _, rows = analyze(c)

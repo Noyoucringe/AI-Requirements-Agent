@@ -16,6 +16,7 @@ from backend.app.auth import COOKIE, hash_password
 from backend.app.config import Settings
 from backend.app.federated import GOOGLE
 from backend.app.main import make_app
+from backend.tests.support import map_legacy_access
 from backend.tests.test_federated import Stub, claims
 
 ADMIN = "administrator@example.com"
@@ -80,7 +81,9 @@ def google(c, verifier, email, uid=None, subject=None):
     return c.post("/api/auth/federated", json={"id_token": TOKEN})
 
 
-def sign_in_admin(c):
+def sign_in_admin(c, cfg):
+    """Sign in the legacy administrator after the explicit data mapping makes it the Super User."""
+    map_legacy_access(cfg, ADMIN)
     answer = c.post("/api/auth/login", json={"email": ADMIN, "password": ADMIN_PASSWORD})
     assert answer.status_code == 200, answer.text
     return answer.json()["csrf"]
@@ -106,10 +109,10 @@ def test_first_registration_then_direct_sign_in_creates_exactly_one_account(work
         assert first.status_code == 200, first.text
         body = first.json()
         assert body["account"]["email"] == A
-        assert body["account"]["role"] == "member"
+        assert "role" not in body["account"]
         assert body["account"]["has_password"] is False
         assert body["account"]["providers"] == [GOOGLE]
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
         logout(c, body["csrf"])
         # The same identity again authenticates the account that already exists.
         again = google(c, verifier, A)
@@ -120,7 +123,7 @@ def test_first_registration_then_direct_sign_in_creates_exactly_one_account(work
     created = next(row for row in accounts if row["_id"] == A)
     # A Google-only account carries no password hash, fabricated or otherwise.
     assert "password_hash" not in created or created["password_hash"] is None
-    assert created["registration_method"] == GOOGLE and created["role"] == "member"
+    assert created["registration_method"] == GOOGLE and "role" not in created
     assert created["status"] == "active" and created["email_verified"] is True
     assert created["account_id"].startswith("ACC-")
 
@@ -167,7 +170,7 @@ def test_registration_never_takes_over_an_existing_password_account(workspace):
         assert "link" in collision.json()["detail"].lower()
         assert COOKIE not in collision.cookies
         # The administrator's password still works and nothing was linked to the account.
-        sign_in_admin(c)
+        sign_in_admin(c, cfg)
         assert c.get("/api/auth/identities").json()["providers"][0]["linked"] is False
     assert len(documents(cfg, "accounts")) == 2 or len(documents(cfg, "accounts")) == 1
     assert documents(cfg, "accounts", {"_id": ADMIN})[0]["password_hash"].startswith("scrypt$")
@@ -223,7 +226,7 @@ def test_a_google_only_account_keeps_its_only_sign_in_method(workspace):
             headers={"X-CSRF-Token": csrf},
         )
         assert refused.status_code == 409 and "only way to sign in" in refused.json()["detail"]
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
     assert documents(cfg, "accounts", {"_id": A})[0]["identities"] != []
 
 
@@ -244,7 +247,7 @@ def test_a_suspended_account_cannot_keep_using_its_session(workspace):
     cfg, verifier = workspace
     with client(cfg, verifier) as c:
         assert google(c, verifier, A).status_code == 200
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
         with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
             mongo[cfg.mongodb_database].accounts.update_one(
                 {"_id": A}, {"$set": {"status": "suspended"}}
@@ -257,26 +260,48 @@ def test_a_suspended_account_cannot_keep_using_its_session(workspace):
 # --- User-level authorization ---------------------------------------------------------------
 
 
-def test_a_new_user_starts_with_an_empty_workspace(workspace):
+def grant(c, csrf, project, email, role="business_analyst"):
+    """The administrator gives an existing account a project role through the real API."""
+    answer = c.post(
+        "/api/access/users",
+        json={"name": email, "email": email, "role_id": role, "scope_type": "project", "scope_id": project},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert answer.status_code == 201, answer.text
+    return answer.json()
+
+
+def test_a_new_user_has_no_access_until_one_is_assigned(workspace):
     cfg, verifier = workspace
     with client(cfg, verifier) as c:
-        csrf = sign_in_admin(c)
+        csrf = sign_in_admin(c, cfg)
         make_project(c, csrf, "Administrator project")
         logout(c, csrf)
         assert google(c, verifier, A).status_code == 200
+        me = c.get("/api/access/me").json()
+        assert me["pending_access"] is True and me["memberships"] == []
         assert c.get("/api/catalog/projects").json() == []
-        assert c.get("/api/catalog/features").json() == []
-        assert c.get("/api/catalog/releases").json() == []
+        assert c.get("/api/settings").status_code == 403
 
 
 def test_members_cannot_reach_each_other_s_projects_by_identifier(workspace):
     cfg, verifier = workspace
     with client(cfg, verifier) as c:
-        a_csrf = google(c, verifier, A).json()["csrf"]
-        a_project = make_project(c, a_csrf, "Project A")
-        logout(c, a_csrf)
+        google(c, verifier, A)
+        logout(c, c.get("/api/auth/session").json()["csrf"])
+        google(c, verifier, B)
+        logout(c, c.get("/api/auth/session").json()["csrf"])
+        admin = sign_in_admin(c, cfg)
+        a_project = make_project(c, admin, "Project A")
+        b_project = make_project(c, admin, "Project B")
+        for project in (a_project, b_project):
+            assert c.post(
+                f"/api/catalog/projects/{project}/lifecycle", json={"status": "active"}, headers={"X-CSRF-Token": admin}
+            ).status_code == 200
+        grant(c, admin, a_project, A)
+        grant(c, admin, b_project, B)
+        logout(c, admin)
         b_csrf = google(c, verifier, B).json()["csrf"]
-        b_project = make_project(c, b_csrf, "Project B")
         # B sees only its own project, whatever identifier it sends.
         assert [row["project_id"] for row in c.get("/api/catalog/projects").json()] == [b_project]
         assert c.get(f"/api/catalog/projects/{a_project}").status_code == 404
@@ -288,49 +313,50 @@ def test_members_cannot_reach_each_other_s_projects_by_identifier(workspace):
             assert c.get(path).status_code == 404, path
         assert c.get(f"/api/requirements/REQ-1?project_id={a_project}").status_code == 404
         assert c.get(f"/api/analyses/SES-1?project_id={a_project}").status_code == 404
-        assert (
-            c.post(
-                "/api/catalog/features",
-                json={"name": "Stolen feature", "project_id": a_project},
-                headers={"X-CSRF-Token": b_csrf},
-            ).status_code
-            == 422
-        )
-        assert (
-            c.put(
-                f"/api/catalog/projects/{a_project}",
-                json={"name": "Renamed", "description": ""},
-                headers={"X-CSRF-Token": b_csrf},
-            ).status_code
-            == 404
-        )
-        assert (
-            c.delete(
-                f"/api/analyses/SES-1?project_id={a_project}", headers={"X-CSRF-Token": b_csrf}
-            ).status_code
-            == 404
-        )
+        assert c.post(
+            "/api/catalog/features",
+            json={"name": "Stolen feature", "project_id": a_project},
+            headers={"X-CSRF-Token": b_csrf},
+        ).status_code == 422
+        assert c.put(
+            f"/api/catalog/projects/{a_project}",
+            json={"name": "Renamed", "description": ""},
+            headers={"X-CSRF-Token": b_csrf},
+        ).status_code == 404
+        assert c.delete(
+            f"/api/analyses/SES-1?project_id={a_project}", headers={"X-CSRF-Token": b_csrf}
+        ).status_code == 404
         logout(c, b_csrf)
-        # A still has its own project untouched.
         a_csrf = google(c, verifier, A).json()["csrf"]
         assert [row["project_id"] for row in c.get("/api/catalog/projects").json()] == [a_project]
-    owners = {row["name"]: row.get("owner_account_id") for row in documents(cfg, "projects")}
-    assert owners["Project A"] and owners["Project A"] != owners["Project B"]
+        logout(c, a_csrf)
 
 
 def test_members_cannot_read_or_reassess_each_other_s_requirements(workspace):
     cfg, verifier = workspace
     with client(cfg, verifier) as c:
-        csrf = google(c, verifier, A).json()["csrf"]
-        project = make_project(c, csrf, "Project A")
+        google(c, verifier, A)
+        logout(c, c.get("/api/auth/session").json()["csrf"])
+        google(c, verifier, B)
+        logout(c, c.get("/api/auth/session").json()["csrf"])
+        admin = sign_in_admin(c, cfg)
+        project = make_project(c, admin, "Project A")
+        own = make_project(c, admin, "Project B")
+        for pid in (project, own):
+            c.post(
+                f"/api/catalog/projects/{pid}/lifecycle", json={"status": "active"}, headers={"X-CSRF-Token": admin}
+            ).raise_for_status()
+        grant(c, admin, project, A)
+        grant(c, admin, own, B)
         context = {"project_id": project}
         for kind, key in (("features", "feature_id"), ("releases", "release_id")):
             made = c.post(
-                "/api/catalog/" + kind,
-                json={"name": kind, "project_id": project},
-                headers={"X-CSRF-Token": csrf},
+                "/api/catalog/" + kind, json={"name": kind, "project_id": project}, headers={"X-CSRF-Token": admin}
             )
+            assert made.status_code == 201, made.text
             context[key] = made.json()[key]
+        logout(c, admin)
+        csrf = google(c, verifier, A).json()["csrf"]
         sid = c.post(
             "/api/analyses",
             data={**context, "context": "Members must renew library books."},
@@ -347,7 +373,6 @@ def test_members_cannot_read_or_reassess_each_other_s_requirements(workspace):
         logout(c, csrf)
 
         other = google(c, verifier, B).json()["csrf"]
-        own = make_project(c, other, "Project B")
         guard = {"expected_status": "pending", "version": 1, "sequence": 1}
         keys = ("title", "description", "acceptance_criteria", "clarification_notes", "template")
         content = {k: row[k] for k in keys}
@@ -364,7 +389,9 @@ def test_members_cannot_read_or_reassess_each_other_s_requirements(workspace):
             ):
                 answer = c.post(base + suffix + query, json=body, headers={"X-CSRF-Token": other})
                 assert answer.status_code == 404, (suffix, answer.text)
-            assert c.delete(base + query, headers={"X-CSRF-Token": other}).status_code == 404
+            removed = c.delete(base + query, headers={"X-CSRF-Token": other}).status_code
+            # A project the caller cannot see is not found; their own project refuses a delete they lack.
+            assert removed == (404 if project_id == project else 403)
         # No inference was spent, and nothing about the record changed.
         assert len(documents(cfg, "llm_requests")) == calls
         logout(c, other)
@@ -382,42 +409,50 @@ def test_members_cannot_reach_administrator_settings(workspace):
         )
 
 
-def test_the_administrator_keeps_the_whole_workspace(workspace):
+def test_the_designated_super_user_keeps_the_whole_workspace(workspace):
     cfg, verifier = workspace
     with client(cfg, verifier) as c:
-        a_csrf = google(c, verifier, A).json()["csrf"]
-        make_project(c, a_csrf, "Project A")
-        logout(c, a_csrf)
-        csrf = sign_in_admin(c)
+        google(c, verifier, A)
+        logout(c, c.get("/api/auth/session").json()["csrf"])
+        csrf = sign_in_admin(c, cfg)
         own = make_project(c, csrf, "Administrator project")
-        names = {row["name"] for row in c.get("/api/catalog/projects").json()}
-        assert names == {"Project A", "Administrator project"}
+        assert {row["name"] for row in c.get("/api/catalog/projects").json()} == {"Administrator project"}
         assert c.get(f"/api/catalog/projects/{own}").status_code == 200
         assert c.put("/api/settings", json={}, headers={"X-CSRF-Token": csrf}).status_code != 403
 
 
-def test_existing_projects_migrate_to_the_single_administrator(workspace):
+def test_existing_projects_are_not_assigned_without_the_explicit_mapping(workspace):
+    """Startup alone never grants anyone access to legacy data. The mapping is a deliberate step."""
     cfg, verifier = workspace
-    with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
-        mongo[cfg.mongodb_database].projects.insert_one(
-            {
-                "project_id": "PROJECT-legacy",
-                "organization_id": "ORG-legacy",
-                "name": "Legacy project",
-                "normalized_name": "legacy project",
-                "description": "",
-                "created_at": __import__("datetime").datetime.now(__import__("datetime").UTC),
-                "updated_at": __import__("datetime").datetime.now(__import__("datetime").UTC),
-            }
-        )
+    import datetime
+
+    now = datetime.datetime.now(datetime.UTC)
     with client(cfg, verifier) as c:
-        sign_in_admin(c)
-        # Administrators keep seeing workspace projects whether or not they have an owner.
-        assert c.get("/api/catalog/projects").status_code == 200
-    admin = documents(cfg, "accounts", {"_id": ADMIN})[0]
+        with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
+            mongo[cfg.mongodb_database].projects.insert_one(
+                {
+                    "project_id": "PROJECT-legacy",
+                    "organization_id": c.app.state.store.org_id,
+                    "name": "Legacy project",
+                    "normalized_name": "legacy project",
+                    "description": "",
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+        csrf = c.post("/api/auth/login", json={"email": ADMIN, "password": ADMIN_PASSWORD}).json()["csrf"]
+        me = c.get("/api/access/me").json()
+        assert me["pending_access"] is True and me["migration_required"] is True
+        assert c.get("/api/catalog/projects").json() == []
+        logout(c, csrf)
+        report = map_legacy_access(cfg, ADMIN)
+        assert report["super_users"] == [ADMIN]
+        csrf = sign_in_admin(c, cfg)
+        names = [row["name"] for row in c.get("/api/catalog/projects").json()]
+        assert names == ["Legacy project"]
     legacy = documents(cfg, "projects", {"project_id": "PROJECT-legacy"})[0]
-    # Assigned to the existing administrator, never to a newly registered Google user.
-    assert legacy["owner_account_id"] == admin["account_id"]
+    # Kept in an identifiable, unassigned legacy scope rather than silently attached to a portfolio.
+    assert legacy["portfolio_id"] is None and legacy["legacy_unassigned"] is True
 
 
 def test_logout_ends_a_google_session(workspace):

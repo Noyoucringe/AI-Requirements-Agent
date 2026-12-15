@@ -198,7 +198,7 @@ def test_linking_requires_the_account_password_then_grants_sign_in(federated):
         body = issued.json()
         assert body["account"]["last_login_provider"] == GOOGLE
         assert body["account"]["providers"] == [GOOGLE]
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
         assert c.get("/api/auth/session").json()["provider"] == GOOGLE
     stored = documents(cfg, "accounts", {"_id": EMAIL})[0]
     identity = stored["identities"][0]
@@ -242,7 +242,7 @@ def test_unlinking_needs_the_password_and_ends_that_provider_s_sessions(federate
         assert federated_sign_in(c).status_code == 403
         # Password sign-in is untouched.
         sign_in(c)
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
     assert documents(cfg, "accounts", {"_id": EMAIL})[0]["identities"] == []
 
 
@@ -257,7 +257,7 @@ def test_password_sessions_survive_unlinking(federated):
             headers={"X-CSRF-Token": csrf},
         )
         assert unlinked.status_code == 200
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
 
 
 def test_connected_accounts_describes_every_method(federated):
@@ -382,7 +382,7 @@ def test_password_sign_in_works_when_firebase_is_not_configured(provider_server)
         with client(cfg, Verifier(cfg)) as c:
             assert c.get("/api/auth/session").json()["federated"]["enabled"] is False
             csrf = sign_in(c)
-            assert c.get("/api/settings").status_code == 200
+            assert c.get("/api/access/me").status_code == 200
             # Federated routes answer that the server cannot verify anything, not with a session.
             assert federated_sign_in(c).status_code == 503
             assert link(c, csrf).status_code == 503
@@ -504,7 +504,7 @@ def test_a_google_session_dies_the_moment_its_identity_is_unlinked(federated):
         assert link(c, csrf).status_code == 200
         assert c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
         assert federated_sign_in(c).status_code == 200
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
         # Remove only the identity, leaving the session row behind exactly as a concurrent
         # sign-in would have done by inserting it just after the unlink deleted sessions.
         with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
@@ -559,7 +559,7 @@ def test_password_sessions_are_never_revalidated_against_identities(federated):
             mongo[cfg.mongodb_database].accounts.update_one(
                 {"_id": EMAIL}, {"$set": {"identities": []}}
             )
-        assert c.get("/api/settings").status_code == 200
+        assert c.get("/api/access/me").status_code == 200
 
 
 def test_rejected_tokens_and_identities_consume_the_throttle(federated):

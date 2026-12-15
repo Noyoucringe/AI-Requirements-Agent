@@ -19,7 +19,7 @@ from pymongo.errors import OperationFailure
 
 from .quality import blank as pending_quality
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
@@ -32,6 +32,16 @@ REVIEW = ["pending", "approved", "rejected"]
 ANALYSIS = ["queued", "processing", "failing", "failed", "completed"]
 SOURCE = ["queued", "processing", "extracted", "failed"]
 ACTIONS = ["extracted", "revised", "approved", "rejected", "pending", "reevaluated"]
+# Role-based access control (schema version 8). Role and scope identifiers are stable; the
+# permission presets live in code (backend.app.rbac.permissions) and are mirrored in `roles`.
+SCOPE_TYPES = ["organization", "portfolio", "project"]
+MEMBERSHIP_STATUS = ["active", "revoked", "removed"]
+INVITATION_STATUS = ["pending", "redeemed", "cancelled"]
+STRUCTURE_STATUS = ["active", "inactive"]
+PORTFOLIO_STATUS = ["setup", "active", "archived"]
+PROJECT_LIFECYCLE = ["setup", "active", "archived"]
+ACTION_STATUS = ["open", "approved", "rejected", "changes_requested", "cancelled", "superseded"]
+AUDIT_OUTCOME = ["success", "denied", "failure"]
 
 # Collections an operator reset may clear. Accounts, organizations, preferences, counters and
 # schema_metadata are deliberately absent.
@@ -47,9 +57,27 @@ WORKSPACE_DATA = (
     "requirement_revisions",
     "llm_requests",
     "deletions",
+    "workflow_actions",
 )
 # Money already spent stays spent, so the ledger survives a workspace reset.
-PRESERVED = ("organizations", "accounts", "preferences", "counters", "schema_metadata", "spend_ledger")
+PRESERVED = (
+    "organizations",
+    "accounts",
+    "preferences",
+    "counters",
+    "schema_metadata",
+    "spend_ledger",
+    # Organization structure, access and the audit trail survive a workspace reset. Memberships
+    # that point at a deleted project are removed by the reset itself.
+    "clients",
+    "business_units",
+    "portfolios",
+    "roles",
+    "memberships",
+    "invitations",
+    "audit_logs",
+    "user_preferences",
+)
 COLLECTIONS = (*PRESERVED[:2], "auth_sessions", *WORKSPACE_DATA, *PRESERVED[2:])
 
 
@@ -110,6 +138,9 @@ VALIDATORS = {
         registration_method={"enum": [*PROVIDERS, "password"]},
         # Raised when an identity is unlinked, so sessions bound to the old linking state die.
         identity_generation=COUNT,
+        # Raised whenever the account's memberships change. Authorization never trusts it (every
+        # request resolves memberships afresh); it lets an operator see that access moved.
+        authorization_version=COUNT,
         # Federated identities an operator explicitly linked to this account. An identity that
         # exists in Firebase grants nothing until it appears here.
         identities={
@@ -149,8 +180,15 @@ VALIDATORS = {
             "properties": {
                 **named("project_id")["$jsonSchema"]["properties"],
                 # The account that owns this project. Absent on records created before
-                # ownership existed; those stay administrator-only until an operator assigns one.
+                # ownership existed.
                 "owner_account_id": OPT_S,
+                # The portfolio the project belongs to. Null means the clearly identified
+                # legacy/unassigned scope, never a guessed association.
+                "portfolio_id": OPT_S,
+                "context": {"bsonType": "string", "maxLength": 8000},
+                "lifecycle_status": {"enum": PROJECT_LIFECYCLE},
+                "legacy_unassigned": {"bsonType": "bool"},
+                "created_by": OPT_S,
             },
         }
     },
@@ -273,6 +311,179 @@ VALIDATORS = {
         actor=OPT_S,
         at=DATE,
     ),
+    "clients": doc(
+        ["client_id", "organization_id", "name", "normalized_name", "status", "created_at", "updated_at"],
+        client_id=S,
+        organization_id=S,
+        name={"bsonType": "string", "minLength": 1, "maxLength": 240},
+        normalized_name=S,
+        description={"bsonType": "string", "maxLength": 4000},
+        status={"enum": STRUCTURE_STATUS},
+        created_by=OPT_S,
+        created_at=DATE,
+        updated_at=DATE,
+    ),
+    "business_units": doc(
+        ["business_unit_id", "organization_id", "name", "normalized_name", "status", "created_at", "updated_at"],
+        business_unit_id=S,
+        organization_id=S,
+        client_id=OPT_S,
+        name={"bsonType": "string", "minLength": 1, "maxLength": 240},
+        normalized_name=S,
+        description={"bsonType": "string", "maxLength": 4000},
+        status={"enum": STRUCTURE_STATUS},
+        created_by=OPT_S,
+        created_at=DATE,
+        updated_at=DATE,
+    ),
+    "portfolios": doc(
+        ["portfolio_id", "organization_id", "name", "normalized_name", "status", "created_at", "updated_at"],
+        portfolio_id=S,
+        organization_id=S,
+        client_id=OPT_S,
+        business_unit_id=OPT_S,
+        name={"bsonType": "string", "minLength": 1, "maxLength": 240},
+        normalized_name=S,
+        description={"bsonType": "string", "maxLength": 4000},
+        owner_account_id=OPT_S,
+        status={"enum": PORTFOLIO_STATUS},
+        created_by=OPT_S,
+        created_at=DATE,
+        updated_at=DATE,
+    ),
+    "roles": doc(
+        ["role_id", "label", "scope_types", "protected"],
+        role_id=S,
+        label=S,
+        description=TEXT,
+        scope_types={"bsonType": "array", "items": {"enum": SCOPE_TYPES}},
+        presets={"bsonType": "object"},
+        family=S,
+        protected={"bsonType": "bool"},
+        updated_at=DATE,
+    ),
+    "memberships": doc(
+        [
+            "membership_id",
+            "account_id",
+            "organization_id",
+            "scope_type",
+            "scope_id",
+            "role_id",
+            "status",
+            "current",
+            "created_at",
+            "updated_at",
+        ],
+        membership_id=S,
+        account_id=S,
+        organization_id=S,
+        scope_type={"enum": SCOPE_TYPES},
+        scope_id=S,
+        role_id=S,
+        # Permissions granted beyond the role preset, and preset permissions taken away.
+        permissions={"bsonType": "array", "items": S},
+        restricted_permissions={"bsonType": "array", "items": S},
+        status={"enum": MEMBERSHIP_STATUS},
+        # True for the one membership per account and scope that is in force or revoked; a
+        # removed membership keeps its row for attribution and frees the slot for a new grant.
+        current={"bsonType": "bool"},
+        source={"enum": ["manual", "invitation", "migration", "bootstrap"]},
+        granted_by=OPT_S,
+        created_at=DATE,
+        updated_at=DATE,
+        revoked_at=OPT_DATE,
+        revoked_by=OPT_S,
+        restored_at=OPT_DATE,
+        removed_at=OPT_DATE,
+    ),
+    "invitations": doc(
+        [
+            "invitation_id",
+            "organization_id",
+            "email",
+            "role_id",
+            "scope_type",
+            "scope_id",
+            "status",
+            "issued_by",
+            "created_at",
+            "expires_at",
+        ],
+        invitation_id=S,
+        organization_id=S,
+        email=S,
+        name=TEXT,
+        role_id=S,
+        scope_type={"enum": SCOPE_TYPES},
+        scope_id=S,
+        permissions={"bsonType": "array", "items": S},
+        restricted_permissions={"bsonType": "array", "items": S},
+        status={"enum": INVITATION_STATUS},
+        issued_by=S,
+        created_at=DATE,
+        expires_at=DATE,
+        redeemed_at=OPT_DATE,
+        redeemed_by=OPT_S,
+    ),
+    "workflow_actions": doc(
+        [
+            "action_id",
+            "organization_id",
+            "project_id",
+            "resource_type",
+            "resource_id",
+            "resource_version",
+            "action_type",
+            "status",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ],
+        action_id=S,
+        organization_id=S,
+        project_id=S,
+        resource_type=S,
+        resource_id=S,
+        resource_version={"bsonType": ["int", "long"], "minimum": 1},
+        title=TEXT,
+        action_type=S,
+        assigned_account_id=OPT_S,
+        due_at=OPT_DATE,
+        status={"enum": ACTION_STATUS},
+        comments={"bsonType": "array"},
+        decision=OPT_S,
+        decision_by=OPT_S,
+        decision_at=OPT_DATE,
+        created_by=S,
+        created_at=DATE,
+        updated_at=DATE,
+    ),
+    "audit_logs": doc(
+        ["audit_id", "organization_id", "actor_account_id", "action", "outcome", "at"],
+        audit_id=S,
+        organization_id=S,
+        actor_account_id=S,
+        actor_role=TEXT,
+        action=S,
+        outcome={"enum": AUDIT_OUTCOME},
+        resource_type=OPT_S,
+        resource_id=OPT_S,
+        portfolio_id=OPT_S,
+        project_id=OPT_S,
+        before={"bsonType": ["object", "null"]},
+        after={"bsonType": ["object", "null"]},
+        request_id=OPT_S,
+        detail=TEXT,
+        at=DATE,
+    ),
+    "user_preferences": doc(
+        ["_id"],
+        _id=S,
+        theme={"enum": ["light", "dark", None]},
+        last_workspace=OPT_S,
+        updated_at=DATE,
+    ),
     "llm_requests": doc(["provider"], provider=S, session_id=OPT_S, requirement_id=S, kind=S),
     "schema_metadata": doc(["_id"], _id=S),
 }
@@ -298,11 +509,66 @@ INDEXES = {
     "projects": [
         ("project_id_unique", [("project_id", ASCENDING)], {"unique": True}),
         ("owner_account_id", [("owner_account_id", ASCENDING)], {}),
+        ("portfolio_id", [("organization_id", ASCENDING), ("portfolio_id", ASCENDING)], {}),
         (
             "organization_name_unique",
             [("organization_id", ASCENDING), ("normalized_name", ASCENDING)],
             {"unique": True},
         ),
+    ],
+    "clients": [
+        ("client_id_unique", [("client_id", ASCENDING)], {"unique": True}),
+        ("organization_name_unique", [("organization_id", ASCENDING), ("normalized_name", ASCENDING)], {"unique": True}),
+    ],
+    "business_units": [
+        ("business_unit_id_unique", [("business_unit_id", ASCENDING)], {"unique": True}),
+        ("client_id", [("client_id", ASCENDING)], {}),
+        ("organization_name", [("organization_id", ASCENDING), ("normalized_name", ASCENDING)], {}),
+    ],
+    "portfolios": [
+        ("portfolio_id_unique", [("portfolio_id", ASCENDING)], {"unique": True}),
+        ("organization_name_unique", [("organization_id", ASCENDING), ("normalized_name", ASCENDING)], {"unique": True}),
+        ("owner_account_id", [("owner_account_id", ASCENDING)], {"sparse": True}),
+    ],
+    "roles": [("role_id_unique", [("role_id", ASCENDING)], {"unique": True})],
+    "memberships": [
+        ("membership_id_unique", [("membership_id", ASCENDING)], {"unique": True}),
+        # One membership per account and scope that is in force or revoked.
+        (
+            "account_scope_unique",
+            [("account_id", ASCENDING), ("scope_type", ASCENDING), ("scope_id", ASCENDING)],
+            {"unique": True, "partialFilterExpression": {"current": True}},
+        ),
+        ("account_status", [("account_id", ASCENDING), ("status", ASCENDING), ("current", ASCENDING)], {}),
+        (
+            "scope_status",
+            [("organization_id", ASCENDING), ("scope_type", ASCENDING), ("scope_id", ASCENDING), ("status", ASCENDING)],
+            {},
+        ),
+        ("role_id", [("role_id", ASCENDING)], {}),
+    ],
+    "invitations": [
+        ("invitation_id_unique", [("invitation_id", ASCENDING)], {"unique": True}),
+        ("email_status", [("organization_id", ASCENDING), ("email", ASCENDING), ("status", ASCENDING)], {}),
+        (
+            "scope",
+            [("organization_id", ASCENDING), ("scope_type", ASCENDING), ("scope_id", ASCENDING), ("status", ASCENDING)],
+            {},
+        ),
+    ],
+    "workflow_actions": [
+        ("action_id_unique", [("action_id", ASCENDING)], {"unique": True}),
+        ("project_status", [("organization_id", ASCENDING), ("project_id", ASCENDING), ("status", ASCENDING)], {}),
+        ("assignee_status", [("assigned_account_id", ASCENDING), ("status", ASCENDING)], {}),
+        ("resource", [("resource_type", ASCENDING), ("resource_id", ASCENDING), ("resource_version", ASCENDING)], {}),
+    ],
+    "audit_logs": [
+        ("audit_id_unique", [("audit_id", ASCENDING)], {"unique": True}),
+        ("organization_at", [("organization_id", ASCENDING), ("at", DESCENDING)], {}),
+        ("actor_at", [("actor_account_id", ASCENDING), ("at", DESCENDING)], {}),
+        ("resource", [("resource_type", ASCENDING), ("resource_id", ASCENDING), ("at", DESCENDING)], {}),
+        ("project_at", [("project_id", ASCENDING), ("at", DESCENDING)], {"sparse": True}),
+        ("portfolio_at", [("portfolio_id", ASCENDING), ("at", DESCENDING)], {"sparse": True}),
     ],
     "features": [
         ("feature_id_unique", [("feature_id", ASCENDING)], {"unique": True}),
@@ -604,11 +870,14 @@ async def initialize(db, cfg, migrate_context=None):
     await _migrate_organization(db, org["organization_id"])
     await initialize_indexes(db)
     await initialize_validators(db)
+    from .rbac.migration import seed_roles
+
+    await seed_roles(db)
     await db.schema_metadata.update_one(
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment", "source-embeddings", "spend-ledger"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment", "source-embeddings", "spend-ledger", "rbac-structure"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

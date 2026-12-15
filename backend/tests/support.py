@@ -274,12 +274,20 @@ def endpoint():
         thread.join()
 
 
+def activate(client, project, **kwargs):
+    """New projects start in setup; analyses need an explicitly activated project."""
+    answer = client.post(f"/api/catalog/projects/{project}/lifecycle", json={"status": "active"}, **kwargs)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
 def context_for(client):
     projects = client.get("/api/catalog/projects").json()
     if projects:
         project = projects[0]["project_id"]
     else:
         project = client.post("/api/catalog/projects", json={"name": "Test Project"}).json()["project_id"]
+        activate(client, project)
     context = {"project_id": project}
     for kind, key in [("features", "feature_id"), ("releases", "release_id")]:
         rows = client.get("/api/catalog/" + kind, params={"project_id": project}).json()
@@ -289,3 +297,28 @@ def context_for(client):
             else client.post("/api/catalog/" + kind, json={"name": kind, "project_id": project}).json()
         )[key]
     return context
+
+
+def map_legacy_access(cfg, *super_users):
+    """Run the explicit RBAC data mapping on an isolated test database, as an operator would.
+
+    Legacy accounts get no access until this runs. Call it after the application has started once,
+    so every account has its stable identifier.
+    """
+    import asyncio
+
+    from pymongo import AsyncMongoClient
+
+    from backend.app.rbac import migration
+
+    async def run():
+        client = AsyncMongoClient(cfg.mongodb_uri.get_secret_value(), tz_aware=True)
+        try:
+            db = client[cfg.mongodb_database]
+            org = (await db.organizations.find_one({}))["organization_id"]
+            return await migration.apply(db, org, super_users=super_users)
+        finally:
+            await client.close()
+
+    assert cfg.mongodb_database.startswith("requirements_studio_test_")
+    return asyncio.run(run())

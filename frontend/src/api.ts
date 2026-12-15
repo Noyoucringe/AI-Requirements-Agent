@@ -20,10 +20,11 @@ export type ProviderKey = "google.com" | "microsoft.com";
 export type Account = {
   email: string;
   name: string;
+  /** Stable identifier. Roles are no longer part of the account: access comes from memberships. */
+  account_id?: string;
   /** Providers linked to this account, by identifier. Details live on the Account page. */
   providers?: string[];
   last_login_provider?: string | null;
-  role?: "administrator" | "member";
   /** False for a Google-only account, which is never asked to confirm a password. */
   has_password?: boolean;
 };

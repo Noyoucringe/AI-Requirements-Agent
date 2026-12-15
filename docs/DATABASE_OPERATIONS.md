@@ -152,3 +152,46 @@ This clears every project and everything under it in the configured database, ke
 - For analyses created before schema version 2, `generated_count` is copied from the stored count. Earlier versions overwrote that count when a requirement was deleted.
 - Sign-in sessions expire after `AUTH_SESSION_HOURS`. The login throttle is kept in memory only.
 - There is no automatic backup schedule.
+
+## Role-based access migration
+
+Schema v8 adds the access collections at startup but grants nobody anything. Existing accounts keep signing in and see an empty workspace with a "pending access" notice until an operator runs the explicit mapping. This keeps a normal restart from ever changing who can see data.
+
+What the mapping does:
+
+| Existing state | Result |
+| --- | --- |
+| An account named with `--super-user` | `organization_super_user` at the organization, plus every content permission as an explicit grant, so the account keeps what the legacy administrator could do |
+| Any other account recorded as an administrator | `organization_user` at the organization, view only, and listed in the report for review. It is never promoted silently |
+| A member who owns projects | `business_analyst` on each owned project, plus explicit `requirements.approve`, `requirements.reject`, `requirements.request_changes`, `requirements.delete`, `requirements.review`, `projects.update` and `projects.delete`, which preserves the owner's previous ability to decide and edit |
+| A project with no owner | No membership. It stays visible to the Super User |
+| Every project without `portfolio_id` | `portfolio_id: null`, `legacy_unassigned: true`, `lifecycle_status: active`. No portfolio or client is invented |
+
+It never changes requirements, revisions, analyses, sources, embeddings or catalog names, and refuses to run if the result would leave no Super User.
+
+```powershell
+# 1. Dry run. Reads only. Prints the memberships it would create.
+.\.venv\Scripts\python.exe -m backend.migrate_rbac --super-user you@company.com
+
+# 2. Apply. Takes a lock, writes and verifies a backup first, maps, then runs the integrity check.
+.\.venv\Scripts\python.exe -m backend.migrate_rbac --apply --confirm requirements_agent --backup-dir E:\QCOE-Backups --super-user you@company.com
+```
+
+Both forms are idempotent: running again creates no membership. `--apply` refuses without the typed database name, a backup directory and at least one `--super-user`. It refuses a database that is not on loopback. Take a backup and read the dry-run report before the first apply on a real workspace. Restoring is the procedure in [Backup and restore](#backup-and-restore).
+
+Grant the first Super User without migrating (for example on a new database), then add everyone else through the application:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.account --email you@company.com --name "Your Name" --super-user
+```
+
+The account must exist in the configured organization. The command is the only way to create a Super User; the API cannot.
+
+### Reset behaviour
+
+`python -m backend.reset_workspace` still clears workspace content. It now also marks project-scope memberships removed and clears `workflow_actions`; it keeps organization and portfolio access, the organization structure, roles, invitations and the audit log. After a reset the Super User signs in, creates projects and assigns people again.
+
+### Audit retention
+
+The audit log is append-only at the application layer and has no expiry. MongoDB does not enforce immutability, so access to the database must be limited to the operators who may already read it. Back it up with the rest of the workspace.
+

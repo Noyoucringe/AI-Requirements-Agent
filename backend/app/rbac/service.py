@@ -1,0 +1,565 @@
+"""Membership administration with delegation boundaries, built on the permission registry.
+
+Every operation here re-derives the caller's authority from the :class:`Principal` that the
+server resolved; nothing is taken from the request body except the *target* of the change. The
+rules, in the order they are enforced:
+
+1. the target scope exists in the caller's organization (the caller cannot probe other scopes);
+2. the caller may *see* that scope's users, otherwise the answer is "not found";
+3. the caller holds the administration permission for the target role's family at that scope,
+   for example ``project_users.create`` on the project (or its portfolio, or the organization);
+4. the target role is one the caller's own role may assign: nobody can create or alter a role
+   equal to or above their own, and the Organization Super User role is never assignable here;
+5. explicit permissions stay inside what the caller's role may delegate;
+6. nobody changes their own access, so a permission change can never elevate the actor.
+"""
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from ..models import Problem
+from . import audit
+from . import permissions as p
+from .principal import ACTIVE, ResourceScope
+
+INVITATION_DAYS = 14
+OPERATIONS = ("read", "create", "update_permissions", "revoke", "restore", "remove_access")
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def normalize_email(value):
+    email = (value or "").strip().lower()
+    if "@" not in email or len(email) > 254 or any(c.isspace() for c in email):
+        raise Problem("Enter a valid email address.", 422)
+    return email
+
+
+async def scope_of(db, organization_id, scope_type, scope_id):
+    """The :class:`ResourceScope` for a stored scope, or None when it is not in the organization."""
+    if scope_type == p.ORGANIZATION:
+        return ResourceScope(organization_id) if scope_id == organization_id else None
+    if scope_type == p.PORTFOLIO:
+        row = await db.portfolios.find_one({"portfolio_id": scope_id, "organization_id": organization_id}, {"_id": 1})
+        return ResourceScope(organization_id, portfolio_id=scope_id) if row else None
+    if scope_type == p.PROJECT:
+        row = await db.projects.find_one(
+            {"project_id": scope_id, "organization_id": organization_id}, {"portfolio_id": 1}
+        )
+        if row:
+            return ResourceScope(organization_id, row.get("portfolio_id"), scope_id)
+    return None
+
+
+async def scope_name(db, scope_type, scope_id, organization):
+    if scope_type == p.ORGANIZATION:
+        return organization.get("name", "Organization")
+    collection, key = ("portfolios", "portfolio_id") if scope_type == p.PORTFOLIO else ("projects", "project_id")
+    row = await db[collection].find_one({key: scope_id}, {"name": 1})
+    return (row or {}).get("name", scope_id)
+
+
+def assignable_roles(actor, scope):
+    """Role identifiers the actor may assign at this scope."""
+    roles = set()
+    for grant in actor.grants_at(scope):
+        definition = p.role(grant.role_id)
+        if definition:
+            roles |= definition.assignable
+    if actor.kind == "local_operator":
+        roles |= p.ROLES[p.SUPER_USER].assignable
+    return roles
+
+
+def delegable_permissions(actor, scope):
+    """Explicit content permissions the actor may include in a grant at this scope."""
+    found = set()
+    for grant in actor.grants_at(scope):
+        definition = p.role(grant.role_id)
+        if definition:
+            found |= definition.delegable
+    if actor.kind == "local_operator":
+        found |= p.CONTENT_PERMISSIONS
+    return found
+
+
+def validate_target(role_id, scope_type, permissions, restricted):
+    definition = p.role(role_id)
+    if definition is None:
+        raise Problem("That role does not exist.", 422)
+    if scope_type not in definition.scope_types:
+        raise Problem(f"{definition.label} cannot be held at {scope_type} scope.", 422)
+    permissions, restricted = list(dict.fromkeys(permissions or ())), list(dict.fromkeys(restricted or ()))
+    unknown = [x for x in (*permissions, *restricted) if x not in p.ALL_PERMISSIONS]
+    if unknown:
+        raise Problem("Unknown permission identifier.", 422)
+    if any(x not in p.CONTENT_PERMISSIONS for x in permissions):
+        raise Problem("Administrative permissions come from a role and cannot be granted one by one.", 422)
+    return definition, permissions, restricted
+
+
+def check_admin(actor, operation, role_id, scope, *, target_account_id=None, permissions=(), restricted=()):
+    """None when the actor may perform ``operation`` on a membership of ``role_id`` at ``scope``,
+    otherwise the reason it is refused. Pure: no database access."""
+    if not actor.active:
+        return "This account is not active."
+    definition = p.role(role_id)
+    if definition is None:
+        return "That role does not exist."
+    needed = p.family_permission(role_id, operation)
+    if not actor.allows(needed, scope):
+        return "You do not have permission to manage this access."
+    if target_account_id and target_account_id == actor.account_id:
+        return "You cannot change your own access."
+    if role_id == p.SUPER_USER:
+        return "The Organization Super User role is assigned only through the server bootstrap."
+    if role_id not in assignable_roles(actor, scope):
+        return "Your role cannot manage access of that role."
+    extra = set(permissions)
+    if extra and not extra <= delegable_permissions(actor, scope):
+        return "You cannot grant permissions beyond your own delegation boundary."
+    return None
+
+
+def row_view(row, account, role_label, name, organization_id):
+    effective = p.effective(
+        row["role_id"], row["scope_type"], row.get("permissions") or (), row.get("restricted_permissions") or ()
+    )
+    status = row["status"]
+    if account and (account.get("status") or ACTIVE) != ACTIVE and status == "active":
+        status = "deactivated"
+    return {
+        "kind": "membership",
+        "id": row["membership_id"],
+        "membership_id": row["membership_id"],
+        "account_id": row["account_id"],
+        "name": (account or {}).get("name") or "",
+        "email": (account or {}).get("_id") or "",
+        "role_id": row["role_id"],
+        "role_label": role_label,
+        "scope_type": row["scope_type"],
+        "scope_id": row["scope_id"],
+        "scope_name": name,
+        "status": status,
+        "permissions": sorted(effective),
+        "granted_permissions": sorted(row.get("permissions") or ()),
+        "restricted_permissions": sorted(row.get("restricted_permissions") or ()),
+        "source": row.get("source", "manual"),
+        "created_at": row["created_at"],
+        "granted_by": row.get("granted_by"),
+    }
+
+
+async def _bump(db, account_id):
+    await db.accounts.update_one({"account_id": account_id}, {"$inc": {"authorization_version": 1}})
+
+
+async def grant_access(db, actor, organization, *, email, name, role_id, scope_type, scope_id, permissions=(),
+                       restricted=(), request_id=None, source="manual"):
+    """Give a person a role at a scope. An existing account gets the membership immediately; an
+    unknown address gets a pending invitation that is redeemed when that verified email registers.
+    """
+    organization_id = organization["organization_id"]
+    definition, permissions, restricted = validate_target(role_id, scope_type, permissions, restricted)
+    email = normalize_email(email)
+    scope = await scope_of(db, organization_id, scope_type, scope_id)
+    if scope is None:
+        raise Problem("That scope was not found.", 404)
+    # The caller must at least be able to see the users of this scope to learn it exists.
+    if not actor.allows(p.family_permission(role_id, "read"), scope):
+        raise Problem("That scope was not found.", 404)
+    account = await db.accounts.find_one({"_id": email})
+    reason = check_admin(
+        actor, "create", role_id, scope,
+        target_account_id=(account or {}).get("account_id"),
+        permissions=permissions, restricted=restricted,
+    )
+    resource = {"role_id": role_id, "scope_type": scope_type, "scope_id": scope_id, "email": email}
+    if reason:
+        await audit.record(db, actor, "access.grant", resource_type="membership", outcome="denied",
+                           after=resource, detail=reason, request_id=request_id, scope=scope,
+                           **_scope_ids(scope))
+        raise Problem(reason, 403)
+    if account is None:
+        return await _invite(db, actor, organization_id, email, name, definition, scope_type, scope_id, scope,
+                             permissions, restricted, request_id)
+    t = now()
+    row = {
+        "membership_id": "MEM-" + uuid4().hex,
+        "account_id": account["account_id"],
+        "organization_id": organization_id,
+        "scope_type": scope_type,
+        "scope_id": scope_id,
+        "role_id": role_id,
+        "permissions": permissions,
+        "restricted_permissions": restricted,
+        "status": "active",
+        "current": True,
+        "source": source,
+        "granted_by": actor.account_id or actor.kind,
+        "created_at": t,
+        "updated_at": t,
+    }
+    try:
+        await db.memberships.insert_one(dict(row))
+    except DuplicateKeyError:
+        raise Problem("This person already has access at that scope. Change or restore it instead.", 409) from None
+    await _bump(db, account["account_id"])
+    await audit.record(
+        db, actor, "access.grant", resource_type="membership", resource_id=row["membership_id"],
+        after=dict(row, email=email), request_id=request_id, scope=scope, **_scope_ids(scope),
+    )
+    return {"kind": "membership", "id": row["membership_id"], "pending": False}
+
+
+def _scope_ids(scope):
+    return {"portfolio_id": scope.portfolio_id, "project_id": scope.project_id}
+
+
+async def _invite(db, actor, organization_id, email, name, definition, scope_type, scope_id, scope, permissions,
+                  restricted, request_id):
+    existing = await db.invitations.find_one(
+        {"organization_id": organization_id, "email": email, "scope_type": scope_type, "scope_id": scope_id,
+         "status": "pending", "expires_at": {"$gt": now()}}
+    )
+    if existing:
+        raise Problem("An invitation for this person and scope is already pending.", 409)
+    t = now()
+    row = {
+        "invitation_id": "INV-" + uuid4().hex,
+        "organization_id": organization_id,
+        "email": email,
+        "name": (name or "").strip()[:240],
+        "role_id": definition.role_id,
+        "scope_type": scope_type,
+        "scope_id": scope_id,
+        "permissions": permissions,
+        "restricted_permissions": restricted,
+        "status": "pending",
+        "issued_by": actor.account_id or actor.kind,
+        "created_at": t,
+        "expires_at": t + timedelta(days=INVITATION_DAYS),
+    }
+    await db.invitations.insert_one(dict(row))
+    await audit.record(
+        db, actor, "access.invite", resource_type="invitation", resource_id=row["invitation_id"],
+        after=dict(row, role_id=definition.role_id), request_id=request_id, scope=scope, **_scope_ids(scope),
+    )
+    # No email is sent: the address is pre-authorized and takes effect when it signs in.
+    return {"kind": "invitation", "id": row["invitation_id"], "pending": True}
+
+
+async def redeem_invitations(db, account, organization_id):
+    """Turn pending, unexpired invitations for this verified address into memberships."""
+    created = []
+    async for inv in db.invitations.find(
+        {"organization_id": organization_id, "email": account["_id"], "status": "pending", "expires_at": {"$gt": now()}}
+    ):
+        # Claim first so two concurrent registrations cannot both redeem one invitation.
+        claimed = await db.invitations.find_one_and_update(
+            {"invitation_id": inv["invitation_id"], "status": "pending"},
+            {"$set": {"status": "redeemed", "redeemed_at": now(), "redeemed_by": account["account_id"]}},
+        )
+        if not claimed:
+            continue
+        scope = await scope_of(db, organization_id, inv["scope_type"], inv["scope_id"])
+        if scope is None or p.role(inv["role_id"]) is None:
+            continue
+        t = now()
+        row = {
+            "membership_id": "MEM-" + uuid4().hex,
+            "account_id": account["account_id"],
+            "organization_id": organization_id,
+            "scope_type": inv["scope_type"],
+            "scope_id": inv["scope_id"],
+            "role_id": inv["role_id"],
+            "permissions": inv.get("permissions") or [],
+            "restricted_permissions": inv.get("restricted_permissions") or [],
+            "status": "active",
+            "current": True,
+            "source": "invitation",
+            "granted_by": inv["issued_by"],
+            "created_at": t,
+            "updated_at": t,
+        }
+        try:
+            await db.memberships.insert_one(dict(row))
+        except DuplicateKeyError:
+            continue
+        created.append(row)
+        await audit.record(
+            db, _SystemActor(organization_id), "access.redeem", resource_type="membership",
+            resource_id=row["membership_id"], after=dict(row, email=account["_id"]),
+            **_scope_ids(scope),
+        )
+    if created:
+        await _bump(db, account["account_id"])
+    return created
+
+
+class _SystemActor:
+    """Audit identity for server-side steps that no person performs (invitation redemption)."""
+
+    kind = "system"
+    account_id = None
+
+    def __init__(self, organization_id):
+        self.organization_id = organization_id
+
+    def grants_at(self, scope):
+        return ()
+
+    grants = ()
+
+
+async def _load(db, actor, organization_id, membership_id):
+    row = await db.memberships.find_one(
+        {"membership_id": membership_id, "organization_id": organization_id, "current": True}
+    )
+    if not row:
+        raise Problem("That access record was not found.", 404)
+    scope = await scope_of(db, organization_id, row["scope_type"], row["scope_id"])
+    if scope is None or not actor.allows(p.family_permission(row["role_id"], "read"), scope):
+        raise Problem("That access record was not found.", 404)
+    return row, scope
+
+
+async def change_access(db, actor, organization, membership_id, operation, *, permissions=None, restricted=None,
+                        role_id=None, request_id=None):
+    """Update permissions/role, revoke, restore or remove one membership."""
+    organization_id = organization["organization_id"]
+    row, scope = await _load(db, actor, organization_id, membership_id)
+    target_role = row["role_id"]
+    new_permissions = list(row.get("permissions") or ())
+    new_restricted = list(row.get("restricted_permissions") or ())
+    update = {}
+    if operation == "update_permissions":
+        if role_id and role_id != target_role:
+            _, _, _ = validate_target(role_id, row["scope_type"], (), ())
+            # The new role must also be one the actor may assign.
+            reason = check_admin(actor, operation, role_id, scope, target_account_id=row["account_id"])
+            if reason:
+                await _denied(db, actor, row, scope, operation, reason, request_id)
+            update["role_id"] = role_id
+        if permissions is not None:
+            new_permissions = permissions
+        if restricted is not None:
+            new_restricted = restricted
+        _, new_permissions, new_restricted = validate_target(
+            update.get("role_id", target_role), row["scope_type"], new_permissions, new_restricted
+        )
+        update.update(permissions=new_permissions, restricted_permissions=new_restricted)
+        needs = [x for x in new_permissions if x not in (row.get("permissions") or ())]
+        reason = check_admin(actor, operation, target_role, scope, target_account_id=row["account_id"], permissions=needs)
+    elif operation == "revoke":
+        if row["status"] != "active":
+            raise Problem("That access is not active.", 409)
+        update = {"status": "revoked", "revoked_at": now(), "revoked_by": actor.account_id or actor.kind}
+        reason = check_admin(actor, operation, target_role, scope, target_account_id=row["account_id"])
+    elif operation == "restore":
+        if row["status"] != "revoked":
+            raise Problem("That access is not revoked.", 409)
+        update = {"status": "active", "restored_at": now()}
+        reason = check_admin(actor, operation, target_role, scope, target_account_id=row["account_id"])
+    elif operation == "remove_access":
+        update = {"status": "removed", "current": False, "removed_at": now()}
+        reason = check_admin(actor, operation, target_role, scope, target_account_id=row["account_id"])
+    else:
+        raise Problem("Unknown operation.", 422)
+    if reason:
+        await _denied(db, actor, row, scope, operation, reason, request_id)
+    update["updated_at"] = now()
+    # Guard on the state that was authorized so a concurrent change cannot be overwritten.
+    result = await db.memberships.find_one_and_update(
+        {"membership_id": membership_id, "status": row["status"], "updated_at": row["updated_at"]},
+        {"$set": update},
+        return_document=ReturnDocument.AFTER,
+    )
+    if result is None:
+        raise Problem("This access record changed. Reload and try again.", 409)
+    await _bump(db, row["account_id"])
+    await audit.record(
+        db, actor, f"access.{operation}", resource_type="membership", resource_id=membership_id,
+        before=row, after=result, request_id=request_id, scope=scope, **_scope_ids(scope),
+    )
+    return {"id": membership_id, "status": result["status"]}
+
+
+async def _denied(db, actor, row, scope, operation, reason, request_id):
+    await audit.record(
+        db, actor, f"access.{operation}", resource_type="membership", resource_id=row["membership_id"],
+        before=row, outcome="denied", detail=reason, request_id=request_id, scope=scope, **_scope_ids(scope),
+    )
+    raise Problem(reason, 403)
+
+
+async def cancel_invitation(db, actor, organization, invitation_id, request_id=None):
+    organization_id = organization["organization_id"]
+    inv = await db.invitations.find_one({"invitation_id": invitation_id, "organization_id": organization_id})
+    scope = await scope_of(db, organization_id, inv["scope_type"], inv["scope_id"]) if inv else None
+    if not inv or scope is None or not actor.allows(p.family_permission(inv["role_id"], "read"), scope):
+        raise Problem("That invitation was not found.", 404)
+    reason = check_admin(actor, "remove_access", inv["role_id"], scope)
+    if reason:
+        raise Problem(reason, 403)
+    result = await db.invitations.update_one(
+        {"invitation_id": invitation_id, "status": "pending"}, {"$set": {"status": "cancelled"}}
+    )
+    if not result.modified_count:
+        raise Problem("That invitation is no longer pending.", 409)
+    await audit.record(db, actor, "access.invitation_cancel", resource_type="invitation", resource_id=invitation_id,
+                       before=inv, request_id=request_id, scope=scope, **_scope_ids(scope))
+    return {"id": invitation_id, "status": "cancelled"}
+
+
+async def active_super_users(db, organization_id, exclude_account=None):
+    """Active Organization Super Users whose accounts are themselves active."""
+    ids = await db.memberships.distinct(
+        "account_id",
+        {"organization_id": organization_id, "role_id": p.SUPER_USER, "status": "active", "current": True},
+    )
+    if exclude_account:
+        ids = [i for i in ids if i != exclude_account]
+    if not ids:
+        return []
+    rows = await db.accounts.find(
+        {"account_id": {"$in": ids}, "status": {"$in": [ACTIVE, None]}}, {"account_id": 1}
+    ).to_list()
+    return [r["account_id"] for r in rows]
+
+
+async def set_account_active(db, actor, organization, account_id, active, request_id=None):
+    """Deactivate or reactivate an account. Super Users only; never the last active one."""
+    organization_id = organization["organization_id"]
+    scope = ResourceScope(organization_id)
+    permission = "organization_users.restore" if active else "organization_users.revoke"
+    if not actor.allows(permission, scope):
+        raise Problem("You do not have permission to manage accounts.", 403)
+    account = await db.accounts.find_one({"account_id": account_id})
+    if not account:
+        raise Problem("That account was not found.", 404)
+    if account_id == actor.account_id:
+        raise Problem("You cannot change your own account status.", 403)
+    held = await db.memberships.find_one(
+        {"account_id": account_id, "organization_id": organization_id, "current": True}, {"_id": 1}
+    )
+    if not held and (account.get("organization_id") or organization_id) != organization_id:
+        raise Problem("That account was not found.", 404)
+    if not active and not await active_super_users(db, organization_id, exclude_account=account_id):
+        raise Problem("The last active Organization Super User cannot be deactivated.", 409)
+    status = ACTIVE if active else "suspended"
+    await db.accounts.update_one(
+        {"account_id": account_id}, {"$set": {"status": status, "updated_at": now()}, "$inc": {"authorization_version": 1}}
+    )
+    if not active:
+        await db.auth_sessions.delete_many({"email": account["_id"]})
+    await audit.record(
+        db, actor, "account.activate" if active else "account.deactivate", resource_type="account",
+        resource_id=account_id, before={"status": account.get("status") or ACTIVE}, after={"status": status},
+        request_id=request_id,
+    )
+    return {"account_id": account_id, "status": status}
+
+
+async def list_access(db, actor, organization, family, *, scope_type=None, scope_id=None, q="", status=""):
+    """Access records of one family the actor may see, with the actions they may take on each."""
+    organization_id = organization["organization_id"]
+    roles = [r.role_id for r in p.ROLES.values() if r.family == family]
+    if not roles:
+        raise Problem("Unknown user group.", 422)
+    query = {"organization_id": organization_id, "current": True, "role_id": {"$in": roles}}
+    if scope_type:
+        query["scope_type"] = scope_type
+    if scope_id:
+        query["scope_id"] = scope_id
+    rows = await db.memberships.find(query).sort("created_at", 1).to_list()
+    projects = {
+        r["project_id"]: r async for r in db.projects.find(
+            {"organization_id": organization_id, "project_id": {"$in": [x["scope_id"] for x in rows if x["scope_type"] == "project"]}},
+            {"project_id": 1, "portfolio_id": 1, "name": 1},
+        )
+    }
+    portfolios = {
+        r["portfolio_id"]: r async for r in db.portfolios.find(
+            {"organization_id": organization_id}, {"portfolio_id": 1, "name": 1}
+        )
+    }
+    accounts = {
+        r["account_id"]: r async for r in db.accounts.find({"account_id": {"$in": [x["account_id"] for x in rows]}})
+    }
+    out = []
+    for row in rows:
+        scope = _resolved(organization_id, row, projects)
+        if scope is None or not actor.allows(f"{family}.read", scope):
+            continue
+        name = _name(organization, row, projects, portfolios)
+        view = row_view(row, accounts.get(row["account_id"]), p.ROLES[row["role_id"]].label if p.role(row["role_id"]) else row["role_id"], name, organization_id)
+        view["can"] = {
+            op: check_admin(actor, op, row["role_id"], scope, target_account_id=row["account_id"]) is None
+            and _state_allows(op, row["status"])
+            for op in OPERATIONS[2:]
+        }
+        out.append(view)
+    # Pending invitations belong to the same list.
+    inv_query = {"organization_id": organization_id, "role_id": {"$in": roles}, "status": "pending", "expires_at": {"$gt": now()}}
+    async for inv in db.invitations.find(inv_query).sort("created_at", 1):
+        if scope_type and inv["scope_type"] != scope_type or scope_id and inv["scope_id"] != scope_id:
+            continue
+        scope = await scope_of(db, organization_id, inv["scope_type"], inv["scope_id"])
+        if scope is None or not actor.allows(f"{family}.read", scope):
+            continue
+        definition = p.role(inv["role_id"])
+        effective = p.effective(inv["role_id"], inv["scope_type"], inv.get("permissions") or (), inv.get("restricted_permissions") or ())
+        out.append(
+            {
+                "kind": "invitation", "id": inv["invitation_id"], "membership_id": None, "account_id": None,
+                "name": inv.get("name") or "", "email": inv["email"], "role_id": inv["role_id"],
+                "role_label": definition.label if definition else inv["role_id"],
+                "scope_type": inv["scope_type"], "scope_id": inv["scope_id"],
+                "scope_name": await scope_name(db, inv["scope_type"], inv["scope_id"], organization),
+                "status": "invited", "permissions": sorted(effective),
+                "granted_permissions": sorted(inv.get("permissions") or ()),
+                "restricted_permissions": sorted(inv.get("restricted_permissions") or ()),
+                "source": "invitation", "created_at": inv["created_at"], "granted_by": inv["issued_by"],
+                "expires_at": inv["expires_at"],
+                "can": {"update_permissions": False, "revoke": False, "restore": False,
+                        "remove_access": check_admin(actor, "remove_access", inv["role_id"], scope) is None},
+            }
+        )
+    needle = (q or "").strip().casefold()
+    if needle:
+        out = [r for r in out if needle in " ".join((r["name"], r["email"], r["role_label"], r["scope_name"])).casefold()]
+    if status:
+        out = [r for r in out if r["status"] == status]
+    return out
+
+
+def _state_allows(operation, status):
+    return {
+        "update_permissions": status in {"active", "revoked"},
+        "revoke": status == "active",
+        "restore": status == "revoked",
+        "remove_access": status in {"active", "revoked"},
+    }[operation]
+
+
+def _resolved(organization_id, row, projects):
+    if row["scope_type"] == p.ORGANIZATION:
+        return ResourceScope(organization_id) if row["scope_id"] == organization_id else None
+    if row["scope_type"] == p.PORTFOLIO:
+        return ResourceScope(organization_id, portfolio_id=row["scope_id"])
+    project = projects.get(row["scope_id"])
+    return ResourceScope(organization_id, project.get("portfolio_id"), row["scope_id"]) if project else None
+
+
+def _name(organization, row, projects, portfolios):
+    if row["scope_type"] == p.ORGANIZATION:
+        return organization.get("name", "Organization")
+    if row["scope_type"] == p.PORTFOLIO:
+        return (portfolios.get(row["scope_id"]) or {}).get("name", row["scope_id"])
+    return (projects.get(row["scope_id"]) or {}).get("name", row["scope_id"])

@@ -1,5 +1,36 @@
 # Implementation status
 
+## Role-based enterprise architecture, Milestone 1 (15 December 2026)
+
+Authorization foundation. Schema version 8 (additive). Nine roles, 73 registered permissions, memberships at organization, portfolio and project scope, centralized fail-closed guards on every API route, delegation rules, audit, an explicit idempotent migration and the first-Super-User bootstrap. See [RBAC_ARCHITECTURE.md](RBAC_ARCHITECTURE.md), [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md), [ROLE_WORKFLOW_SPECIFICATION.md](ROLE_WORKFLOW_SPECIFICATION.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) and [DATABASE_OPERATIONS.md](DATABASE_OPERATIONS.md#role-based-access-migration).
+
+| Check | Actual result |
+| --- | --- |
+| RBAC cases (`test_rbac.py`): spec cases 1-13, 16, 17 (listing scope) and 18, plus a route-guard audit | 19 passed |
+| Migration (`test_rbac_migration.py`) and generated-matrix check (`test_rbac_docs.py`), covering spec case 15 | 7 passed |
+| Existing suites adapted to memberships: accounts, auth, federated, schema, catalog, isolation, workflow | 118 passed together with the RBAC files above |
+| Remaining backend suites (evaluation, template, quality, rag, engine, providers, prompt registry, processors) | Passed in an earlier run, one file re-run after a schema-version assertion fix and the speech test re-run; not re-run in full after the last migration edit |
+| Ruff, TypeScript, ESLint | Passed |
+| Vitest | 51 passed |
+| Production frontend build | Passed |
+| Browser smoke test (Edge), `scripts/check.ps1` as a whole | Not run |
+
+Cases 9 (assigned review), 14 (cross-project RAG) and 17 (dashboard counts) need Milestone 2 or 3 features; Milestone 1 tests only the parts that exist now (a Reviewer has no direct decision right, and project listings and counts are scoped).
+
+### Defects found and fixed during verification
+
+* The migration's last-Super-User guard ran after memberships were written, so a refused run left rows behind. It now refuses before any write.
+* `POST /api/analyses` had no route-level guard; it relied on a check inside the handler. A guard was added, and a test fails if any `/api` route lacks one.
+* The Portfolio Owner's delegable set contained an administrative permission. It is now limited to content permissions.
+
+### Not done and known limits
+
+* The live `requirements_agent` database (schema 7) has **not** been migrated. Migrate only after a verified backup and the owner's agreement.
+* No role-specific interface yet. The frontend only drops the removed `role` field; a user with no access or limited access sees the existing screens with empty or refused data until Milestone 2.
+* Audit is append-only in application code, not database-immutable. Invitations are redeemed only through Google self-registration and send no email.
+* Business rules awaiting confirmation: presets for QE Lead, Reviewer and Project Member; Organization User reach; that a Portfolio Owner cannot create another Portfolio Owner. See section 9 of the workflow specification.
+* Tests ran on a temporary MongoDB on port 27018 (the volume holding the native instance was short of the 500 MB MongoDB requires).
+
 ## DPT-49: local retrieval and token control (10 December 2026)
 
 Added DeepSeek thinking control, per-operation and cumulative spending limits, local all-MiniLM-L6-v2 embeddings in MongoDB, hybrid retrieval for evaluation and rewriting, a similarity shortlist for consolidation, compact evaluation batches and usage reporting. Schema version 7. See `RAG_ARCHITECTURE.md`, `TOKEN_OPTIMIZATION.md` and `RAG_BENCHMARK.md`.

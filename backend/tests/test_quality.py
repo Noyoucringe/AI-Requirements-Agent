@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pymongo import MongoClient
 
+from backend.app import schema
 from backend.app.db import Store
 from backend.app.evaluation import Combined, assess, compact, request_for
 from backend.app.main import make_app
@@ -309,7 +310,7 @@ def test_upgrade_from_schema_four_adds_null_templates_and_legacy_blocks(cfg, pro
         assert after == before
         assert list(db.requirement_revisions.find({}).sort("_id")) == revisions
         meta = db.schema_metadata.find_one({"_id": "schema"})
-        assert meta["version"] == 7
+        assert meta["version"] == schema.SCHEMA_VERSION
         assert set(V4_MIGRATIONS) | {"requirement-template", "quality-assessment"} <= set(meta["migrations"])
         with TestClient(make_app(cfg), base_url="http://localhost"):
             pass

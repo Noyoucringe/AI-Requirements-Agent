@@ -139,6 +139,13 @@ async def initialize(uri, name, cfg):
 def clear(db):
     for name in (*schema.WORKSPACE_DATA, "auth_sessions"):
         db[name].delete_many({})
+    # Access to the projects just cleared must not linger. Organization and portfolio access, the
+    # audit trail and the organization structure are kept.
+    now = datetime.now(UTC)
+    db.memberships.update_many(
+        {"scope_type": "project", "current": True},
+        {"$set": {"status": "removed", "current": False, "removed_at": now, "updated_at": now}},
+    )
     # Legacy migration markers describe data that no longer exists.
     db.schema_metadata.update_one({"_id": "schema"}, {"$set": {"migrations": [], "reset_at": datetime.now(UTC)}})
 

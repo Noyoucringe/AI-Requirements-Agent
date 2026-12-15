@@ -4,6 +4,7 @@ Reports counts and identifiers only, never document content, password hashes or 
 MongoDB validators cannot enforce references between collections, so this check does.
 """
 
+from .rbac import permissions as rbac
 from .schema import INDEXES, PROVIDERS, VALIDATORS
 
 CONTEXT = ("project_id", "feature_id", "release_id")
@@ -111,6 +112,7 @@ async def check(db):
     add("accounts sharing one federated identity", shared)
     add("accounts with more than one identity for a provider", repeated)
     add("federated identities that are malformed or use an unsupported provider", unknown)
+    await _access(db, add, orgs, projects, accounts, findings)
     pending_deletions = await db.deletions.count_documents({})
     if pending_deletions:
         findings.append({"check": "interrupted deletions (completed on next startup)", "count": pending_deletions, "examples": []})
@@ -139,3 +141,79 @@ async def check(db):
         "missing_indexes": missing_indexes,
         "counts": {name: await db[name].estimated_document_count() for name in sorted(options)},
     }
+
+
+async def _access(db, add, orgs, projects, accounts, findings):
+    """Role-based access integrity: roles, memberships, portfolios and cross-organization links."""
+    org_ids = set(orgs)
+    portfolios = {
+        r["portfolio_id"]: r.get("organization_id") async for r in db.portfolios.find({}, {"portfolio_id": 1, "organization_id": 1})
+    }
+    project_rows = {
+        r["project_id"]: r async for r in db.projects.find({}, {"project_id": 1, "portfolio_id": 1, "organization_id": 1})
+    }
+    account_ids = {
+        r.get("account_id"): r["_id"] async for r in db.accounts.find({}, {"account_id": 1})
+    }
+    bad_role, orphan_account, orphan_scope, cross_org, duplicate = set(), set(), set(), set(), set()
+    seen = set()
+    async for row in db.memberships.find({}):
+        mid = row.get("membership_id")
+        role = rbac.role(row.get("role_id"))
+        if role is None or row.get("scope_type") not in role.scope_types:
+            bad_role.add(mid)
+        if row.get("status") == "removed":
+            continue
+        if row.get("account_id") not in account_ids:
+            orphan_account.add(mid)
+        scope_type, scope_id = row.get("scope_type"), row.get("scope_id")
+        if scope_type == "organization":
+            if scope_id not in org_ids:
+                orphan_scope.add(mid)
+        elif scope_type == "portfolio":
+            if scope_id not in portfolios:
+                orphan_scope.add(mid)
+            elif portfolios[scope_id] != row.get("organization_id"):
+                cross_org.add(mid)
+        elif scope_type == "project":
+            project = project_rows.get(scope_id)
+            if project is None:
+                orphan_scope.add(mid)
+            elif project.get("organization_id") != row.get("organization_id"):
+                cross_org.add(mid)
+        key = (row.get("account_id"), scope_type, scope_id)
+        if row.get("current"):
+            if key in seen:
+                duplicate.add(mid)
+            seen.add(key)
+    add("memberships with an unknown role or a role held at an unsupported scope", bad_role)
+    add("memberships whose account does not exist", orphan_account)
+    add("memberships whose organization, portfolio or project does not exist", orphan_scope)
+    add("memberships linking resources of different organizations", cross_org)
+    add("accounts holding more than one current membership at one scope", duplicate)
+    add(
+        "projects assigned to a portfolio that does not exist or belongs to another organization",
+        {
+            pid for pid, row in project_rows.items()
+            if row.get("portfolio_id") and portfolios.get(row["portfolio_id"]) != row.get("organization_id")
+        },
+    )
+    add(
+        "portfolios whose owner account does not exist",
+        {pid for pid in await _ids(db, "portfolios", "portfolio_id", {"owner_account_id": {"$nin": [None, *account_ids]}})},
+    )
+    add(
+        "workflow actions whose project does not exist",
+        await _ids(db, "workflow_actions", "action_id", {"project_id": {"$nin": list(project_rows)}}),
+    )
+    add(
+        "audit events outside the workspace organization",
+        await _ids(db, "audit_logs", "audit_id", {"organization_id": {"$nin": list(org_ids)}}),
+    )
+    meta = await db.schema_metadata.find_one({"_id": "schema"}) or {}
+    if "rbac-memberships" in (meta.get("migrations") or []) and accounts:
+        supers = await db.memberships.count_documents(
+            {"role_id": rbac.SUPER_USER, "status": "active", "current": True}
+        )
+        if not supers:
+            findings.append({"check": "no active Organization Super User", "count": 0, "examples": []})

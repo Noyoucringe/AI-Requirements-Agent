@@ -2,7 +2,7 @@
 
 Phase 3 adds optional prompt provenance to `llm_requests`: `prompt_id`, `prompt_version`, `prompt_hash`, `output_schema`, `output_mode`, `temperature`, `max_output_tokens` and `validation_failures`. Completed sessions have a `prompt_versions` map for the original analysis. Historical documents remain readable without these fields. This additive change uses schema v6 and requires no backfill.
 
-Schema version 7. Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
+Schema version 8 (role-based access, see the final section). Defined in `backend/app/schema.py`, initialized on every startup, checked by `python -m backend.check_database`.
 
 The database is a single native MongoDB instance on loopback. No replica set or multi-document transactions are used, so every state change that must be atomic is a single-document update.
 
@@ -259,3 +259,90 @@ Project, feature and release counts come from one aggregation each over `require
 ## Schema v6 — independent requirement quality
 
 Each current requirement carries a server-managed quality_evaluation alongside its alignment evaluation. The quality block records the rubric/template/content versions, state, component points and reasons, original total, caps, final score, classification, missing information, gaps, recommendations and evaluator metadata. Missing assessments have null scores. Startup adds only absent quality blocks: `required` for standardized content, `unavailable` for standardized records already approved (they are frozen), and `legacy` for records without a template. Approval closes a `required` assessment still waiting for that content, as `unavailable` with the reason "Approved before this content was assessed." Either assessment may carry `last_failure`, set when a later re-check failed and the earlier result for the same version was kept. It does not allocate IDs or contact a provider. Revision events retain both assessments where available; old snapshots remain as originally recorded. See [Quality assessment](QUALITY_ASSESSMENT.md).
+
+## Schema v8 — role-based access, organization structure and audit
+
+Version 8 is **structural and additive**. Startup creates nine collections with validators and indexes, seeds the `roles` catalogue, and adds optional fields to `projects` and `accounts`. It writes no membership, so it can never change who may do what. Granting access to existing accounts is a separate, explicit, idempotent step: `python -m backend.migrate_rbac` ([DATABASE_OPERATIONS.md](DATABASE_OPERATIONS.md#role-based-access-migration)). Until that step runs, an existing account signs in but holds no access, and `/api/access/me` reports `migration_required`.
+
+```mermaid
+erDiagram
+    organizations ||--o{ clients : "has"
+    clients ||--o{ business_units : "has"
+    organizations ||--o{ portfolios : "has"
+    portfolios ||--o{ projects : "contains"
+    accounts ||--o{ memberships : "holds"
+    roles ||--o{ memberships : "defines"
+    memberships }o--|| organizations : "scope organization"
+    memberships }o--|| portfolios : "scope portfolio"
+    memberships }o--|| projects : "scope project"
+    organizations ||--o{ invitations : "issues"
+    projects ||--o{ workflow_actions : "assigns"
+    accounts ||--o{ workflow_actions : "assigned to"
+    accounts ||--o{ audit_logs : "acts"
+    accounts ||--|| user_preferences : "has"
+```
+
+### clients, business_units, portfolios
+
+Organizational metadata. `client_id`, `business_unit_id` and `portfolio_id` are the immutable identifiers. Names are unique within the organization (`normalized_name`). `status` is `setup`, `active` or `archived`. A portfolio records `owner_account_id` (the primary owner, kept in step with the owner's membership), and optional `client_id` and `business_unit_id`. Clients and business units carry no permissions.
+
+### roles
+
+The catalogue, seeded from `backend/app/rbac/permissions.py` on every startup: `role_id`, `label`, `description`, `scope_types`, `presets` (the permissions granted at each scope type), `family` and `protected`. **The code is the authority**; this collection is a readable copy, and a membership naming a role the code does not define grants nothing.
+
+### memberships
+
+The one place access is stored. A row binds an account to a scope with a role.
+
+| Field | Meaning |
+| --- | --- |
+| `membership_id` | `MEM-` + 32 hex digits |
+| `account_id`, `organization_id` | The person and the organization |
+| `scope_type`, `scope_id` | `organization`, `portfolio` or `project`, and its identifier |
+| `role_id` | One of the roles in `roles` |
+| `permissions` | Content permissions added to the role preset for this one membership |
+| `restricted_permissions` | Preset permissions taken away for this one membership |
+| `status` | `active`, `revoked` or `removed` |
+| `current` | True for the row in force or revoked; false for a removed row. A partial unique index on (`account_id`, `scope_type`, `scope_id`) where `current` is true allows one live membership per person and scope, and lets a removed membership be granted again with its history intact |
+| `source` | `manual`, `invitation`, `migration` or `bootstrap` |
+| `granted_by`, `created_at`, `updated_at`, `revoked_at`, `revoked_by`, `restored_at`, `removed_at` | Attribution and timing |
+
+Effective permissions are computed on every request: the preset of the role at that scope, plus `permissions`, minus `restricted_permissions`, limited to registered permissions. Administrative permissions come only from the preset (the migration alone may store `projects.update` and `projects.delete` on a project membership).
+
+### invitations
+
+A pending access grant for an email that has no account yet: `invitation_id`, `email`, `role_id`, `scope_type`, `scope_id`, `permissions`, `status`, `issued_by`, `expires_at` (14 days). No secret and no email are involved. It is redeemed at Google self-registration when the verified email matches, producing a membership with `source: invitation`.
+
+### workflow_actions
+
+The review and approval queue (used by Milestone 3): `action_id`, `project_id`, `resource_type`, `resource_id`, `resource_version`, `action_type`, `assigned_account_id`, `status`, `due_at`, `comments`, and the decision record. An action is valid only for the `resource_version` it was created at.
+
+### audit_logs
+
+Append-only records of administrative and governance events: `audit_id`, `actor_account_id`, `actor_role`, `action`, `outcome` (`success`, `denied`), `resource_type`, `resource_id`, `at`, the scope identifiers (`project_id`, `portfolio_id`), a `before` and `after` snapshot restricted to an allowlist of safe keys (never credentials, tokens or hashes) and the request identifier. A viewer sees only entries inside the scope where they hold `audit.read`. The application only inserts; **the database does not itself prevent edits**, which is a known limitation.
+
+### user_preferences
+
+One row per account (`_id` is the `account_id`): `theme` and `last_workspace`. Provider settings and limits are not personal preferences and are never stored here.
+
+### Changes to existing collections
+
+| Collection | New fields |
+| --- | --- |
+| projects | `portfolio_id` (null for a legacy project), `legacy_unassigned`, `lifecycle_status` (`setup`, `active`, `archived`), `context`, `created_by` |
+| accounts | `authorization_version` (starts at 0; reserved for session invalidation on role change) |
+
+An existing project keeps every field it had. When the mapping runs it is marked `legacy_unassigned: true`, `portfolio_id: null` and `lifecycle_status: active` (it is in use). A project created from now on starts in `setup`.
+
+### Indexes added
+
+`clients` and `portfolios` and `business_units`: identifier and (`organization_id`, `normalized_name`). `memberships`: identifier, the partial unique account-scope index above, and lookups by scope and by account. `invitations`: identifier and email or scope with status. `workflow_actions`: identifier, project with status, assignee with status, and resource with version. `audit_logs`: identifier, organization with time, actor with time, resource with time, and sparse project and portfolio with time. `projects`: `portfolio_id`.
+
+### Preserved by a reset
+
+A development reset clears workspace content (including `workflow_actions`) and marks project-scope memberships removed. The organization hierarchy, portfolios, organization and portfolio memberships, roles, invitations, audit logs, accounts and preferences are kept.
+
+### Integrity checks added
+
+`python -m backend.check_database` now also reports unknown roles or scope types, memberships whose account or scope does not exist, cross-organization links, duplicate current memberships, projects naming a missing portfolio, portfolio owners that do not exist, workflow actions with no project, audit rows outside the organization, and (once the mapping has run) an organization with no active Super User.
+

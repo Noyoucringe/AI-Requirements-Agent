@@ -9,7 +9,12 @@ Google sign-in through Firebase issues exactly the same session, and only for an
 already exists and has had that Firebase identity linked to it with its password. See
 federated.py for verification.
 
-Not implemented on purpose: registration, password reset, roles and multi-tenancy.
+Authorization is separate: after a session is validated, the caller is resolved into a
+role-and-scope principal from stored memberships on every request (see access.py and
+backend/app/rbac). Self-registration creates an account with no access until an administrator
+grants a membership or a pre-authorized invitation for the verified address is redeemed.
+
+Not implemented on purpose: password reset and multi-tenancy.
 """
 
 import base64
@@ -25,7 +30,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError
 
-from .access import ACTIVE, ADMINISTRATOR, MEMBER, reset_caller, set_caller
 from .federated import (
     DENIED,
     GOOGLE,
@@ -37,13 +41,13 @@ from .federated import (
     linked,
 )
 from .models import Problem
+from .rbac import Principal, resolve
+from .rbac import service as rbac_service
 
+ACTIVE = "active"
 COOKIE = "qcoe_session"
 CSRF_HEADER = b"x-csrf-token"
 PUBLIC = {"/api/auth/login", "/api/auth/federated", "/api/auth/session", "/api/health"}
-# Shared provider configuration and credentials. Checked before the body is even parsed, so a
-# member gets the same refusal whatever they send.
-ADMIN_ONLY = {"/api/settings", "/api/settings/test"}
 SAFE = {"GET", "HEAD", "OPTIONS"}
 SCRYPT = {"n": 2**14, "r": 8, "p": 1}
 # A precomputed hash so an unknown email costs the same as a wrong password.
@@ -157,7 +161,7 @@ def public_account(doc):
         "name": doc.get("name") or doc["_id"].split("@")[0],
         "providers": [row["provider"] for row in identities_of(doc)],
         "last_login_provider": doc.get("last_login_provider"),
-        "role": doc.get("role") or "administrator",
+        "account_id": doc.get("account_id"),
         "has_password": bool(doc.get("password_hash")),
     }
 
@@ -218,7 +222,7 @@ class RequireSession:
         self.cfg = cfg
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not self.cfg.auth_required:
+        if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path = scope["path"]
         if not path.startswith("/api/") or path in PUBLIC:
@@ -230,6 +234,13 @@ class RequireSession:
         store = getattr(scope["app"].state, "store", None)
         if store is None:
             return await deny(503, "The service is starting. Try again shortly.")
+        if not self.cfg.auth_required:
+            # An explicit, server-created context for single-user local mode. It is never what a
+            # missing caller falls back to: a request without a principal is refused.
+            state = scope.setdefault("state", {})
+            state["principal"] = Principal.local_operator(store.org_id)
+            state["request_id"] = secrets.token_hex(8)
+            return await self.app(scope, receive, send)
         session = await current(store.db, cookie_token(scope))
         if session is None:
             return await deny(401, "Sign in to continue.")
@@ -237,15 +248,13 @@ class RequireSession:
             sent = dict(scope["headers"]).get(CSRF_HEADER, b"").decode("latin1")
             if not sent or not sent.isascii() or not hmac.compare_digest(sent, session["csrf"]):
                 return await deny(403, "The request could not be verified. Reload and try again.")
-        if path in ADMIN_ONLY and scope["method"] not in SAFE:
-            if (session["account"].get("role") or ADMINISTRATOR) != ADMINISTRATOR:
-                return await deny(403, "This operation is restricted to workspace administrators.")
-        scope.setdefault("state", {})["account"] = session["email"]
-        token = set_caller(session["account"])
-        try:
-            return await self.app(scope, receive, send)
-        finally:
-            reset_caller(token)
+        state = scope.setdefault("state", {})
+        state["account"] = session["email"]
+        state["request_id"] = secrets.token_hex(8)
+        # Resolved from stored memberships on every request, so a revocation applies at once,
+        # even to a session issued before it.
+        state["principal"] = await resolve(store.db, session["account"], store.org_id)
+        return await self.app(scope, receive, send)
 
 
 def make_router(cfg):
@@ -308,6 +317,14 @@ def make_router(cfg):
 
     def verifier(request):
         return request.app.state.verifier
+
+    async def invited(db, email, org_id):
+        return bool(
+            await db.invitations.find_one(
+                {"organization_id": org_id, "email": email, "status": "pending", "expires_at": {"$gt": datetime.now(UTC)}},
+                {"_id": 1},
+            )
+        )
 
     def allowed_to_register(email):
         """An optional allowlist for controlled internal testing. Empty means no allowlist."""
@@ -456,7 +473,7 @@ def make_router(cfg):
         if not cfg.auth_google_self_registration_enabled or identity.provider != GOOGLE:
             throttle.fail(key)
             raise Problem(unknown, 403)
-        if not allowed_to_register(identity.email):
+        if not allowed_to_register(identity.email) and not await invited(db, identity.email, org_id):
             throttle.fail(key)
             raise Problem(
                 "This workspace is not open for registration with that email address.", 403
@@ -478,12 +495,13 @@ def make_router(cfg):
             "account_id": "ACC-" + secrets.token_hex(16),
             "name": identity.name or identity.email.split("@")[0],
             "organization_id": org_id,
-            # A Google-only account has no password hash at all, fabricated or otherwise.
-            "role": MEMBER,
+            # A Google-only account has no password hash at all, fabricated or otherwise. It holds
+            # no access until a membership is granted or an invitation for this address is redeemed.
             "status": ACTIVE,
             "email_verified": True,
             "registration_method": identity.provider,
             "identity_generation": 0,
+            "authorization_version": 0,
             "identities": [identity.record()],
             "created_at": issued,
             "updated_at": issued,
@@ -499,7 +517,10 @@ def make_router(cfg):
                 throttle.fail(key)
                 raise Problem(unknown, 403) from None
             return account
-        return await db.accounts.find_one({"_id": identity.email})
+        created = await db.accounts.find_one({"_id": identity.email})
+        # A pre-authorized invitation for exactly this verified address becomes access now.
+        await rbac_service.redeem_invitations(db, created, org_id)
+        return created
 
     @router.get("/identities")
     async def identities(request: Request):

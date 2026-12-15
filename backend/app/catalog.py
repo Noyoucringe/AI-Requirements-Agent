@@ -3,12 +3,13 @@
 import unicodedata
 from typing import Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pymongo.errors import DuplicateKeyError
 
-from .access import account_id, project_filter, restrict_projects, visible_project_ids
+from .access import Authorize, authorize_project, restrict_projects, visible_project_ids
 from .db import now, uid
 from .models import Problem, Short, Strict
+from .rbac import ResourceScope, audit
 
 Kind = Literal["projects", "features", "releases"]
 KEYS = {"projects": "project_id", "features": "feature_id", "releases": "release_id"}
@@ -18,73 +19,119 @@ CONTEXT = tuple(KEYS.values())
 class Metadata(Strict):
     name: Short
     description: str = ""
+    # What the project is for (business objective, application, scope). Projects only.
+    context: str | None = None
 
 
 class Creation(Metadata):
     project_id: str | None = None
+    # Projects only: the portfolio the new project belongs to. Omitted means the organization's
+    # unassigned scope, which only organization-level administrators may create into.
+    portfolio_id: str | None = None
 
 
 def normalized(name):
     return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
 
 
-async def validate(db, context, org_id):
-    """Server-side ownership check: the project belongs to the workspace organization and the
-    feature and release both belong to that project. MongoDB validators cannot enforce this."""
+async def validate(db, context, org_id, who, permission="discovery.generate"):
+    """Server-side ownership check: the project belongs to the workspace organization, the caller
+    holds ``permission`` on it, and the feature and release both belong to that project. MongoDB
+    validators cannot enforce this."""
     if any(not isinstance(context.get(key), str) or not context[key] for key in CONTEXT):
         raise Problem("Select a project, feature and release.", 422)
-    if not await db.projects.find_one(
-        {"project_id": context["project_id"], "organization_id": org_id, **project_filter()}
-    ):
-        raise Problem("Project was not found.", 422)
+    try:
+        project, _ = await authorize_project(db, who, context["project_id"], permission)
+    except Problem as exc:
+        if exc.code == 404:
+            raise Problem("Project was not found.", 422) from None
+        raise
     for kind in ("features", "releases"):
         if not await db[kind].find_one(
             {KEYS[kind]: context[KEYS[kind]], "project_id": context["project_id"]}
         ):
             raise Problem("Feature and release must belong to the selected project.", 422)
+    if project.get("lifecycle_status", "active") != "active":
+        raise Problem("Activate the project before generating requirements.", 409)
     return context
 
 
-async def save(db, kind, body, org_id, identifier=None):
+async def save(db, kind, body, org_id, who, identifier=None, request_id=None):
     key = KEYS[kind]
-    reach = project_filter()
-    values = body.model_dump(exclude={"project_id"})
+    values = body.model_dump(exclude={"project_id", "portfolio_id"})
     values.update(normalized_name=normalized(body.name), updated_at=now())
     if not values["normalized_name"]:
         raise Problem("Enter a name.", 422)
     if len(body.description) > 4000:
         raise Problem("Description is limited to 4,000 characters.", 422)
+    if kind == "projects":
+        context = values.pop("context", None)
+        if context is not None:
+            if len(context) > 8000:
+                raise Problem("Project context is limited to 8,000 characters.", 422)
+            values["context"] = context
+    else:
+        values.pop("context", None)
+    scope = None
     try:
         if identifier:
-            owned = reach if kind == "projects" else {}
-            if kind != "projects" and reach:
-                parent = await db[kind].find_one({key: identifier}, {"project_id": 1})
-                if not parent or not await db.projects.find_one(
-                    {"project_id": parent.get("project_id"), **reach}, {"_id": 1}
-                ):
-                    raise Problem("Record was not found.", 404)
-            result = await db[kind].update_one(
-                {key: identifier, "organization_id": org_id, **owned}, {"$set": values}
-            )
+            parent = identifier if kind == "projects" else (
+                await db[kind].find_one({key: identifier, "organization_id": org_id}, {"project_id": 1}) or {}
+            ).get("project_id")
+            # Editing project, feature and release metadata is a project-level permission.
+            project, scope = await authorize_project(db, who, parent, "projects.update")
+            result = await db[kind].update_one({key: identifier, "organization_id": org_id}, {"$set": values})
             if not result.matched_count:
                 raise Problem("Record was not found.", 404)
         else:
             if kind != "projects":
-                if not isinstance(body.project_id, str) or not await db.projects.find_one(
-                    {"project_id": body.project_id, "organization_id": org_id, **reach}
-                ):
-                    raise Problem("Select a valid parent project.", 422)
+                try:
+                    project, scope = await authorize_project(db, who, body.project_id, "projects.update")
+                except Problem as exc:
+                    if exc.code == 404:
+                        raise Problem("Select a valid parent project.", 422) from None
+                    raise
                 values["project_id"] = body.project_id
+            else:
+                scope = await creation_scope(db, who, org_id, body.portfolio_id)
+                values.update(
+                    portfolio_id=body.portfolio_id,
+                    lifecycle_status="setup",
+                    legacy_unassigned=body.portfolio_id is None,
+                    context=values.get("context") or "",
+                    created_by=who.account_id if who.kind == "account" else None,
+                )
             identifier = uid(key.removesuffix("_id").upper())
             # Ownership is assigned by the server, never taken from the request.
             values.update({key: identifier, "organization_id": org_id, "created_at": values["updated_at"]})
             if kind == "projects":
-                # The owner comes from the authenticated session, never from the request body.
-                values["owner_account_id"] = account_id()
+                # The owner comes from the authenticated principal, never from the request body.
+                values["owner_account_id"] = who.account_id if who.kind == "account" else None
             await db[kind].insert_one(values)
+            await audit.record(
+                db, who, f"{kind.removesuffix('s')}.create", resource_type=kind.removesuffix("s"),
+                resource_id=identifier, portfolio_id=getattr(scope, "portfolio_id", None),
+                project_id=identifier if kind == "projects" else values.get("project_id"),
+                after={"name": values["name"], "portfolio_id": values.get("portfolio_id") if kind == "projects" else None},
+                request_id=request_id, scope=scope,
+            )
     except DuplicateKeyError:
         raise Problem("This name already exists in the selected scope.", 409) from None
     return await db[kind].find_one({key: identifier}, {"_id": 0})
+
+
+async def creation_scope(db, who, org_id, portfolio_id):
+    """Where a new project would sit, after checking the caller may create projects there."""
+    if portfolio_id is None:
+        scope = ResourceScope(org_id)
+    else:
+        row = await db.portfolios.find_one({"portfolio_id": portfolio_id, "organization_id": org_id}, {"_id": 1})
+        scope = ResourceScope(org_id, portfolio_id=portfolio_id)
+        if not row or not who.allows("portfolios.read", scope):
+            raise Problem("Select a valid portfolio.", 422)
+    if not who.allows("projects.create", scope):
+        raise Problem("You do not have permission to create projects there.", 403)
+    return scope
 
 
 async def migrate(db, org_id):
@@ -111,6 +158,11 @@ async def migrate(db, org_id):
                         "description": "Historical records without explicit project context.",
                         "created_at": now(),
                         "updated_at": now(),
+                        **(
+                            {"portfolio_id": None, "legacy_unassigned": True, "lifecycle_status": "active", "context": ""}
+                            if kind == "projects"
+                            else {}
+                        ),
                     }
                 },
                 upsert=True,
@@ -161,16 +213,16 @@ async def grouped(db, collection, match, key, field):
 
 
 @router.get("/{kind}")
-async def listing(kind: Kind, request: Request, project_id: str | None = None):
+async def listing(kind: Kind, request: Request, project_id: str | None = None, who=Depends(Authorize())):
     store = request.app.state.store
     db = store.db
     query = {"organization_id": store.org_id}
     if project_id:
         query["project_id"] = project_id
     if kind == "projects":
-        query.update(project_filter())
+        query = {**query, **who.project_query("projects.read", store.org_id)}
     else:
-        query = restrict_projects(query, await visible_project_ids(db, store.org_id))
+        query = restrict_projects(query, await visible_project_ids(db, who))
     rows = await db[kind].find(query, {"_id": 0}).sort("name", 1).to_list()
     key = KEYS[kind]
     ids = [row[key] for row in rows]
@@ -200,33 +252,108 @@ async def listing(kind: Kind, request: Request, project_id: str | None = None):
                 failed=runs.get("failed", 0),
                 active=sum(runs.get(s, 0) for s in ("queued", "processing", "failing")),
             )
+            row.setdefault("lifecycle_status", "active")
+            row.setdefault("portfolio_id", None)
+            row.setdefault("context", "")
+            scope = ResourceScope(store.org_id, row.get("portfolio_id"), row["project_id"])
+            row["permissions"] = sorted(who.permissions_at(scope))
     return rows
 
 
 @router.post("/{kind}", status_code=201)
-async def create(kind: Kind, body: Creation, request: Request):
+async def create(kind: Kind, body: Creation, request: Request, who=Depends(Authorize())):
     store = request.app.state.store
-    return await save(store.db, kind, body, store.org_id)
+    return await save(store.db, kind, body, store.org_id, who, request_id=_request_id(request))
+
+
+def _request_id(request):
+    return getattr(request.state, "request_id", None)
+
+
+async def project_of(db, kind, identifier, org_id):
+    """The project identifier a catalog record belongs to (itself for a project)."""
+    if kind == "projects":
+        return identifier
+    row = await db[kind].find_one({KEYS[kind]: identifier, "organization_id": org_id}, {"project_id": 1})
+    return (row or {}).get("project_id")
 
 
 @router.get("/{kind}/{identifier}")
-async def retrieve(kind: Kind, identifier: str, request: Request):
+async def retrieve(kind: Kind, identifier: str, request: Request, who=Depends(Authorize())):
     store = request.app.state.store
-    query = {KEYS[kind]: identifier, "organization_id": store.org_id}
-    if kind == "projects":
-        query.update(project_filter())
-    else:
-        query = restrict_projects(query, await visible_project_ids(store.db, store.org_id))
-    row = await store.db[kind].find_one(query, {"_id": 0})
+    project = await project_of(store.db, kind, identifier, store.org_id)
+    await authorize_project(store.db, who, project, "projects.read")
+    row = await store.db[kind].find_one({KEYS[kind]: identifier, "organization_id": store.org_id}, {"_id": 0})
     if not row:
         raise Problem("Record was not found.", 404)
+    if kind == "projects":
+        row.setdefault("lifecycle_status", "active")
+        row.setdefault("portfolio_id", None)
+        row.setdefault("context", "")
+        row["permissions"] = sorted(
+            who.permissions_at(ResourceScope(store.org_id, row.get("portfolio_id"), identifier))
+        )
     return row
 
 
 @router.put("/{kind}/{identifier}")
-async def update(kind: Kind, identifier: str, body: Metadata, request: Request):
+async def update(kind: Kind, identifier: str, body: Metadata, request: Request, who=Depends(Authorize())):
     store = request.app.state.store
-    return await save(store.db, kind, body, store.org_id, identifier)
+    return await save(store.db, kind, body, store.org_id, who, identifier, request_id=_request_id(request))
+
+
+class Activation(Strict):
+    status: Literal["active", "archived", "setup"]
+
+
+@router.post("/projects/{identifier}/lifecycle")
+async def set_lifecycle(identifier: str, body: Activation, request: Request, who=Depends(Authorize())):
+    """Confirm setup and activate a project, or archive it. Never happens automatically."""
+    store = request.app.state.store
+    db = store.db
+    project, scope = await authorize_project(db, who, identifier, "projects.activate")
+    before = project.get("lifecycle_status", "active")
+    if before == body.status:
+        return {"project_id": identifier, "lifecycle_status": before}
+    if before == "archived" and body.status == "setup":
+        raise Problem("An archived project is reactivated, not returned to setup.", 409)
+    await db.projects.update_one(
+        {"project_id": identifier}, {"$set": {"lifecycle_status": body.status, "updated_at": now()}}
+    )
+    await audit.record(
+        db, who, "project.activate" if body.status == "active" else f"project.{body.status}",
+        resource_type="project", resource_id=identifier, portfolio_id=scope.portfolio_id, project_id=identifier,
+        before={"lifecycle_status": before}, after={"lifecycle_status": body.status},
+        request_id=_request_id(request), scope=scope,
+    )
+    return {"project_id": identifier, "lifecycle_status": body.status}
+
+
+class PortfolioAssignment(Strict):
+    portfolio_id: str | None
+
+
+@router.post("/projects/{identifier}/portfolio")
+async def assign_portfolio(identifier: str, body: PortfolioAssignment, request: Request, who=Depends(Authorize())):
+    """Move a project (typically a legacy/unassigned one) into a portfolio.
+
+    The caller needs ``projects.update`` where the project is now and ``projects.create`` where it
+    is going, so nobody can push a project into a portfolio they cannot administer."""
+    store = request.app.state.store
+    db = store.db
+    project, scope = await authorize_project(db, who, identifier, "projects.update")
+    target = await creation_scope(db, who, store.org_id, body.portfolio_id)
+    await db.projects.update_one(
+        {"project_id": identifier},
+        {"$set": {"portfolio_id": body.portfolio_id, "legacy_unassigned": body.portfolio_id is None, "updated_at": now()}},
+    )
+    await audit.record(
+        db, who, "project.assign_portfolio", resource_type="project", resource_id=identifier,
+        portfolio_id=body.portfolio_id, project_id=identifier,
+        before={"portfolio_id": project.get("portfolio_id")}, after={"portfolio_id": body.portfolio_id},
+        request_id=_request_id(request), scope=target,
+    )
+    return {"project_id": identifier, "portfolio_id": body.portfolio_id}
 
 
 class DeleteConfirmation(Strict):
@@ -234,7 +361,9 @@ class DeleteConfirmation(Strict):
 
 
 @router.delete("/{kind}/{identifier}")
-async def delete_catalog_entry(kind: Kind, identifier: str, body: DeleteConfirmation, request: Request):
+async def delete_catalog_entry(
+    kind: Kind, identifier: str, body: DeleteConfirmation, request: Request, who=Depends(Authorize())
+):
     """Permanently delete one project, feature or release and the work created under it.
 
     The caller must repeat the exact name of the project, otherwise nothing is deleted. A project
@@ -244,9 +373,12 @@ async def delete_catalog_entry(kind: Kind, identifier: str, body: DeleteConfirma
     """
     store = request.app.state.store
     db = store.db
-    # Both lookups apply the caller's project visibility, so another member's record is "not found".
-    row = await retrieve(kind, identifier, request)
-    project = row if kind == "projects" else await retrieve("projects", row["project_id"], request)
+    # Both lookups apply the caller's access, so another team's record is "not found".
+    parent = await project_of(db, kind, identifier, store.org_id)
+    project, rscope = await authorize_project(db, who, parent, "projects.delete")
+    row = await db[kind].find_one({KEYS[kind]: identifier, "organization_id": store.org_id}, {"_id": 0})
+    if not row:
+        raise Problem("Record was not found.", 404)
     if body.project_name != project["name"]:
         raise Problem("Type the exact project name to confirm deletion.", 422)
     scope = {"project_id": project["project_id"]}
@@ -266,4 +398,16 @@ async def delete_catalog_entry(kind: Kind, identifier: str, body: DeleteConfirma
         for child in ("features", "releases"):
             await db[child].delete_many(scope)
     await db[kind].delete_one({KEYS[kind]: identifier, "organization_id": store.org_id})
+    if kind == "projects":
+        # Access to a project that no longer exists must not linger as a dangling grant.
+        await db.memberships.update_many(
+            {"scope_type": "project", "scope_id": identifier, "current": True},
+            {"$set": {"status": "removed", "current": False, "removed_at": now(), "updated_at": now()}},
+        )
+        await db.workflow_actions.delete_many({"project_id": identifier})
+    await audit.record(
+        db, who, f"{kind.removesuffix('s')}.delete", resource_type=kind.removesuffix("s"), resource_id=identifier,
+        portfolio_id=rscope.portfolio_id, project_id=project["project_id"], before={"name": row["name"]},
+        request_id=_request_id(request), scope=rscope,
+    )
     return {"status": "deleted"}

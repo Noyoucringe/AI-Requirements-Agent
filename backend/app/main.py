@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from filelock import FileLock, Timeout
@@ -17,7 +17,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import quality
-from .access import project_filter, require_administrator
+from .access import FORBIDDEN, Authorize, ProjectAccess, ProjectContext, principal_of
 from .ai import Provider, Usage
 from .auth import RequireSession, make_router
 from .budget import EXHAUSTED, Budget, Ledger
@@ -42,6 +42,8 @@ from .models import (
 from .processors import FORMATS
 from .providers import PROFILES, validate_model
 from .requirement_template import Template, add_note, cited, harmonize, keep_sources, restore
+from .routers import access as access_routes
+from .routers import organization as organization_routes
 
 log = logging.getLogger("requirements_studio")
 
@@ -129,6 +131,8 @@ def make_app(cfg=None, provider=None, verifier=None):
     app.state.verifier = verifier
     app.include_router(router)
     app.include_router(make_router(cfg))
+    app.include_router(access_routes.router)
+    app.include_router(organization_routes.router)
     # Authorization runs inside the origin and size checks.
     app.add_middleware(RequireSession, cfg=cfg)
     app.add_middleware(LocalRequests, cfg=cfg)
@@ -161,18 +165,18 @@ def make_app(cfg=None, provider=None, verifier=None):
     async def health():
         return {"status": "ok"}
 
-    @app.get("/api/workspace")
+    @app.get("/api/workspace", dependencies=[Depends(Authorize())])
     async def workspace():
         """The workspace organization shown in the application shell."""
         org = app.state.store.organization
         return {k: org.get(k) for k in ("organization_id", "name", "description", "status")}
 
-    @app.get("/api/health/database")
+    @app.get("/api/health/database", dependencies=[Depends(Authorize("settings.manage"))])
     async def db_health():
         await app.state.store.db.command("ping")
         return {"status": "connected", "database": cfg.mongodb_database}
 
-    @app.get("/api/settings")
+    @app.get("/api/settings", dependencies=[Depends(Authorize(member=True))])
     async def config():
         prefs = await app.state.store.prefs()
         name = prefs["provider"]
@@ -208,11 +212,11 @@ def make_app(cfg=None, provider=None, verifier=None):
         )
         return name, (model or "").strip(), prefs
 
-    @app.get("/api/settings/providers")
+    @app.get("/api/settings/providers", dependencies=[Depends(Authorize(member=True))])
     async def provider_list():
         return cfg.summaries()
 
-    @app.get("/api/settings/models")
+    @app.get("/api/settings/models", dependencies=[Depends(Authorize("settings.manage"))])
     async def provider_models(name: Annotated[str, Query(max_length=40)] = ""):
         name, model, _prefs = await selection(ProviderTest(provider=name or None))
         if not cfg.configured(name):
@@ -241,10 +245,9 @@ def make_app(cfg=None, provider=None, verifier=None):
             "detail": "" if found else "This provider listed no models. Enter one manually.",
         }
 
-    @app.put("/api/settings")
+    @app.put("/api/settings", dependencies=[Depends(Authorize("settings.manage"))])
     async def update(body: Preferences):
-        # Shared provider configuration and credentials are an administrator concern.
-        require_administrator()
+        # Shared provider configuration and credentials need settings.manage.
         store = app.state.store
         current = await store.prefs()
         name = choose(body.provider or current["provider"])
@@ -271,10 +274,9 @@ def make_app(cfg=None, provider=None, verifier=None):
         )
         return await config()
 
-    @app.post("/api/settings/test")
+    @app.post("/api/settings/test", dependencies=[Depends(Authorize("settings.manage"))])
     async def connection(body: ProviderTest | None = None):
         """Basic connectivity and structured-output compatibility are reported separately."""
-        require_administrator()
         name, model, _prefs = await selection(body)
         target = cfg.resolve(name, validate_model(model))
         usage = Usage(target.provider)
@@ -314,6 +316,8 @@ def make_app(cfg=None, provider=None, verifier=None):
     @app.post(
         "/api/analyses",
         status_code=202,
+        # Any member may reach the handler; validate() then requires discovery.generate on the project.
+        dependencies=[Depends(Authorize(member=True))],
         openapi_extra={
             "requestBody": {
                 "required": True,
@@ -339,6 +343,7 @@ def make_app(cfg=None, provider=None, verifier=None):
         },
     )
     async def create(request: Request):
+        who = principal_of(request)
         jobs = app.state.jobs
         store = app.state.store
         selected = await store.prefs()
@@ -366,7 +371,7 @@ def make_app(cfg=None, provider=None, verifier=None):
                 max_part_size=512 * 1024,
             ) as form:
                 association = await validate(
-                    store.db, {key: form.get(key) for key in CONTEXT}, store.org_id
+                    store.db, {key: form.get(key) for key in CONTEXT}, store.org_id, who
                 )
                 files = form.getlist("files")
                 kinds = form.getlist("kinds")
@@ -434,7 +439,7 @@ def make_app(cfg=None, provider=None, verifier=None):
                 **association,
                 organization_id=store.org_id,
                 session_id=sid,
-                created_by=getattr(request.state, "account", None),
+                created_by=who.account_id if who.kind == "account" else getattr(request.state, "account", None),
                 completed_at=None,
                 created_at=t,
                 updated_at=t,
@@ -503,22 +508,25 @@ def make_app(cfg=None, provider=None, verifier=None):
             "unevaluated_count": max(row.get("total", 0) - scored, 0),
         }
 
-    async def scope(project_id, feature_id=None, release_id=None):
-        """Validate the project context of a request; every requirement and analysis query is
-        scoped to one project of the workspace organization."""
+    async def scope(access, feature_id=None, release_id=None):
+        """The query for one authorized project of the workspace organization, optionally narrowed
+        to a feature and release that belong to it. The route guard has already authorized the
+        project, so a project the caller cannot read never gets this far: it is simply not found,
+        whatever identifier the request carries."""
         store = app.state.store
+        project_id = access.project["project_id"]
         query = {"organization_id": store.org_id, "project_id": project_id}
-        # Ownership is checked here, so a project the caller does not own is simply not found,
-        # whatever identifier the request carries. Every requirement, analysis, evidence,
-        # history, decision, rewrite, reevaluation and deletion route passes through this.
-        if not await store.db.projects.find_one({**query, **project_filter()}, {"_id": 1}):
-            raise Problem("Project was not found.", 404)
         for kind, key, value in (("features", "feature_id", feature_id), ("releases", "release_id", release_id)):
             if value:
                 if not await store.db[kind].find_one({key: value, "project_id": project_id}, {"_id": 1}):
                     raise Problem("Feature and release must belong to the selected project.", 422)
                 query[key] = value
         return query
+
+    def need(access, permission):
+        """Refuse unless the caller holds ``permission`` on the already-authorized project."""
+        if not access.principal.allows(permission, access.scope):
+            raise Problem(FORBIDDEN, 403)
 
     async def owned_session(sid, project_id, required=True):
         store = app.state.store
@@ -531,11 +539,11 @@ def make_app(cfg=None, provider=None, verifier=None):
 
     @app.get("/api/analyses")
     async def history(
-        project_id: Project,
+        access: Annotated[ProjectContext, Depends(ProjectAccess("discovery.read"))],
         feature_id: str | None = None,
         release_id: str | None = None,
     ):
-        query = await scope(project_id, feature_id, release_id)
+        query = await scope(access, feature_id, release_id)
         items = (
             await app.state.store.db.analysis_sessions.find(query, {"_id": 0})
             .sort("created_at", -1)
@@ -545,9 +553,9 @@ def make_app(cfg=None, provider=None, verifier=None):
         return [counted(item, found) for item in items]
 
     @app.get("/api/analyses/{sid}")
-    async def session(sid: str, project_id: Project):
+    async def session(sid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("discovery.read"))]):
         db = app.state.store.db
-        await scope(project_id)
+        project_id = access.project["project_id"]
         item = await owned_session(sid, project_id)
         item["sources"] = (
             await db.sources.find({"session_id": sid}, {"_id": 0, "extension": 0})
@@ -557,10 +565,10 @@ def make_app(cfg=None, provider=None, verifier=None):
         return counted(item, await coverage([sid]))
 
     @app.get("/api/analyses/{sid}/inputs")
-    async def analysis_inputs(sid: str, project_id: Project):
+    async def analysis_inputs(sid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("discovery.read"))]):
         """What the model was given: each source with the extracted text segments it was sent."""
         db = app.state.store.db
-        await scope(project_id)
+        project_id = access.project["project_id"]
         await owned_session(sid, project_id)
         sources = await db.sources.find({"session_id": sid}, {"_id": 0, "extension": 0}).sort("position", 1).to_list()
         segments = {}
@@ -570,7 +578,7 @@ def make_app(cfg=None, provider=None, verifier=None):
 
     @app.get("/api/requirements")
     async def requirements(
-        project_id: Project,
+        access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.read"))],
         session_id: str | None = None,
         approved: bool = False,
         feature_id: str | None = None,
@@ -578,7 +586,8 @@ def make_app(cfg=None, provider=None, verifier=None):
         status: str | None = None,
         q: Annotated[str, Query(max_length=240)] = "",
     ):
-        query = await scope(project_id, feature_id, release_id)
+        project_id = access.project["project_id"]
+        query = await scope(access, feature_id, release_id)
         if status:
             query["status"] = status
         completed = await app.state.store.db.analysis_sessions.distinct(
@@ -620,8 +629,8 @@ def make_app(cfg=None, provider=None, verifier=None):
         return await call_next(request)
 
     @app.delete("/api/analyses/{sid}")
-    async def delete_session(sid: str, project_id: Project):
-        await scope(project_id)
+    async def delete_session(sid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.delete"))]):
+        project_id = access.project["project_id"]
         db = app.state.store.db
         # Idempotent within the project; an analysis of another project is never touched.
         if await db.analysis_sessions.find_one({"session_id": sid}, {"_id": 1}):
@@ -630,19 +639,18 @@ def make_app(cfg=None, provider=None, verifier=None):
         return {"status": "deleted"}
 
     @app.delete("/api/requirements/{rid}")
-    async def delete_requirement(rid: str, project_id: Project):
-        await scope(project_id)
+    async def delete_requirement(rid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.delete"))]):
         row = await app.state.store.db.requirements.find_one({"requirement_id": rid})
         if row:
-            await ready(rid, project_id)
+            await ready(rid, access)
         await app.state.store.delete_requirement(rid)
         return {"status": "deleted"}
 
-    async def ready(rid, project_id):
+    async def ready(rid, access):
         store = app.state.store
-        # The project is authorized first: an unauthorized project is not found, so a guessed
-        # requirement identifier cannot be probed against someone else's workspace.
-        await scope(project_id)
+        project_id = access.project["project_id"]
+        # The project was authorized first by the route guard: an unauthorized project is not
+        # found, so a guessed requirement identifier cannot be probed against another workspace.
         item = await store.get(rid)
         if item.get("project_id") != project_id or item.get("organization_id") != store.org_id:
             raise Problem("Requirement was not found in this project.", 404)
@@ -653,27 +661,36 @@ def make_app(cfg=None, provider=None, verifier=None):
         return item
 
     @app.get("/api/requirements/{rid}")
-    async def record(rid: str, project_id: Project):
-        return await ready(rid, project_id)
+    async def record(rid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.read"))]):
+        return await ready(rid, access)
 
     @app.get("/api/requirements/{rid}/history")
-    async def revisions(rid: str, project_id: Project):
-        await ready(rid, project_id)
+    async def revisions(rid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.read"))]):
+        await ready(rid, access)
         return await app.state.store.history(rid)
 
     def actor(request):
         return getattr(request.state, "account", None)
 
     @app.post("/api/requirements/{rid}/decision")
-    async def decision(rid: str, project_id: Project, body: Decision, request: Request):
-        await ready(rid, project_id)
+    async def decision(
+        rid: str,
+        access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.read"))],
+        body: Decision,
+        request: Request,
+    ):
+        await ready(rid, access)
+        # Deciding is a separate, explicitly granted authority for each outcome.
+        need(access, "requirements.approve" if body.status == "approved" else "requirements.reject")
         return await app.state.store.change(
             rid, body, body.status, actor=actor(request), reason=body.reason
         )
 
     @app.post("/api/requirements/{rid}/proposal")
-    async def proposal(rid: str, project_id: Project, body: Instruction):
-        item = await ready(rid, project_id)
+    async def proposal(
+        rid: str, access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.rewrite"))], body: Instruction
+    ):
+        item = await ready(rid, access)
         if item["status"] == "approved":
             raise Problem("Approved requirements are frozen.", 409)
         if (
@@ -756,9 +773,14 @@ def make_app(cfg=None, provider=None, verifier=None):
             )
 
     @app.post("/api/requirements/{rid}/reevaluation")
-    async def reevaluation(rid: str, project_id: Project, body: Guard, request: Request):
+    async def reevaluation(
+        rid: str,
+        access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.reevaluate"))],
+        body: Guard,
+        request: Request,
+    ):
         store = app.state.store
-        item = await ready(rid, project_id)
+        item = await ready(rid, access)
         if item["status"] == "approved":
             raise Problem("Approved requirements are frozen.", 409)
         if (
@@ -813,8 +835,13 @@ def make_app(cfg=None, provider=None, verifier=None):
         )
 
     @app.post("/api/requirements/{rid}/revision")
-    async def revision(rid: str, project_id: Project, body: Revision, request: Request):
-        item = await ready(rid, project_id)
+    async def revision(
+        rid: str,
+        access: Annotated[ProjectContext, Depends(ProjectAccess("requirements.edit"))],
+        body: Revision,
+        request: Request,
+    ):
+        item = await ready(rid, access)
         # An approved record answers that it is frozen, whatever the payload holds.
         dropped = item.get("template") is not None and body.content.template is None
         if dropped and item["status"] != "approved":
