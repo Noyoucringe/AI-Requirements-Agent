@@ -513,3 +513,4 @@ a{color:var(--accent-text)}a:hover{color:var(--accent-strong)}
 
 .ws-switch{max-width:210px;flex:0 1 210px}
 .ws-switch .select{height:34px}
+.act-list li>.soon-tag{align-self:center;height:fit-content}

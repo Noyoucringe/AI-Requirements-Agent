@@ -13,6 +13,11 @@ export type ActionDef = {
   opens?: string;
 };
 
+export type AdminView =
+  | { kind: "people"; family: "organization_users" | "portfolio_users" | "project_users" }
+  | { kind: "audit" }
+  | { kind: "structure" };
+
 export type PageDef = {
   key: string;
   label: string;
@@ -20,6 +25,8 @@ export type PageDef = {
   icon: LucideIcon;
   /** An existing, working screen this page opens. Absent means the page is not built yet. */
   native?: Page;
+  /** A working administration view backed by an existing API, shown in place of a plan. */
+  view?: AdminView;
   /** Shown only when at least one of these permissions is held through this role. */
   anyOf?: string[];
   /** Shown disabled with this reason: the page exists in the design but is outside this role. */

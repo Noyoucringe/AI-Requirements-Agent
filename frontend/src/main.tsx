@@ -31,7 +31,7 @@ import {
   type Page,
   type Prefs,
 } from "./api";
-import { permissionsOf, rememberWorkspace, useAccessMe } from "./access/model";
+import { permissionsOf, projectIdsForRole, rememberWorkspace, useAccessMe } from "./access/model";
 import { parseHash, resolveRoute, toHash, type Route } from "./access/route";
 import { Logo, LogoMark } from "./Brand";
 import { WorkspacePage } from "./layouts/WorkspacePage";
@@ -111,6 +111,7 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
   const resolved = workspaceMode && me ? resolveRoute(me, route) : null;
   const pageDef = resolved?.def.pages.find((p) => p.key === resolved.page);
   const held = permissionsOf(me, resolved?.role ?? "");
+  const scopedIds = projectIdsForRole(me, resolved?.role ?? "");
   const page: Page | "workspace" = resolved ? (pageDef?.native ?? "workspace") : legacyPage;
   useEffect(() => {
     if (resolved && toHash(resolved) !== window.location.hash) window.history.replaceState(null, "", toHash(resolved));
@@ -418,7 +419,8 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
               held={held}
               dashboard={{
                 me,
-                catalog,
+                // A workspace's figures cover only the projects its own role reaches.
+                catalog: { ...catalog, projects: catalog.projects.filter((x) => scopedIds.has(x.project_id)) },
                 catalogError,
                 catalogLoading,
                 go: openWorkspacePage,

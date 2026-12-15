@@ -1,5 +1,9 @@
 # Implementation status
 
+## Phase D: administration pages on existing APIs (15 December 2026)
+
+Users and roles, access, portfolio and project users, organization structure (customers, business units, portfolios) and the audit trail are now working pages in the Super User, Organization User and Portfolio Owner workspaces, backed by `GET /api/access/users`, `/access/roles`, `/access/audit` and `/organization/structure` and the existing grant, revoke, restore, remove and create endpoints. A control appears only when the server marks it allowed and the server checks again; failures and refusals are shown, not hidden. Workspace figures now count only the projects the active role reaches. The new shell was exercised in a browser against an isolated synthetic database with mocked inference as Business Analyst, Reviewer, Organization User and Super User. Still planned: integrations, governance, access requests, escalation, role editing beyond the role preset, and the Phase E pages. 85 frontend tests, tsc, eslint, build.
+
 ## Phase C: eight role workspaces (15 December 2026)
 
 Each supported role has its own workspace definition (navigation, pages, actions, permissions, dashboard) under `frontend/src/workspaces/`, selected from `GET /api/access/me` (`workspaces`, `workspace_role`) with a switcher for people holding several roles; `PUT /api/access/workspace` accepts `role_id`. Addresses are requests only: unheld workspaces and pages without permission fall back to the person's home with a notice. Unbuilt pages are marked planned and show no figures; withheld figures are dashes. See [WORKSPACES.md](WORKSPACES.md). Not yet done: wiring administration pages to their APIs (Phase D) and the planned pages (Phase E). Checks: 76 frontend tests, tsc, eslint, build; 50 focused backend tests, ruff. The shell integration (`main.tsx`) was not exercised in a browser.

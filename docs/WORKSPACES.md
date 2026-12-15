@@ -21,6 +21,10 @@ The application offers one workspace per supported role: Organization Super User
 
 A page either opens an existing, working screen (`native`) or is shown as planned. A planned page states that plainly, lists the actions it will offer with the permission each needs, and shows no numbers. Dashboard figures come only from data the caller may read; a withheld figure is a dash, never zero.
 
+## Administration views
+
+A page may carry `view` instead of `native`. `people` lists one family of access (`organization_users`, `portfolio_users`, `project_users`) from `GET /api/access/users`; revoke, restore and remove show only where the server's `can` flags allow, each after a confirmation. "Add access" offers only the roles `GET /api/access/roles` marks assignable and the scopes the caller holds. `audit` shows `GET /api/access/audit`, read-only. `structure` shows customers, business units and portfolios and offers creation only where `can` allows.
+
 ## Current status
 
 The Business Analyst workspace reuses the existing generation, review, approved, rejected and history screens. Administration pages open the existing "coming soon" previews until their APIs are wired. Test design, coverage, traceability, reports, Ask Your Project, access requests and project-member activity are planned and marked as such.

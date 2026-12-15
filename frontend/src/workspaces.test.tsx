@@ -232,3 +232,43 @@ describe("dashboards", () => {
     expect(pageAllowed(def.pages.find((p) => p.key === "scenarios")!, new Set())).toBe(false);
   });
 });
+
+describe("per-role project scope", () => {
+  it("counts only projects a role reaches, not those reached through another role", async () => {
+    const { projectIdsForRole } = await import("./access/model");
+    const base = me([
+      { ...member("business_analyst", []), scope_id: "P1" },
+      { ...member("quality_engineer", []), scope_id: "P2" },
+      { ...member("portfolio_owner", [], "portfolio"), scope_id: "PF" },
+    ]);
+    base.capabilities.projects = ["P1", "P2", "P3"].map((id, i) => ({
+      project_id: id,
+      name: id,
+      portfolio_id: i === 2 ? "PF" : null,
+      lifecycle_status: "active",
+      unassigned: i !== 2,
+      permissions: [],
+    }));
+    expect([...projectIdsForRole(base, "business_analyst")]).toEqual(["P1"]);
+    expect([...projectIdsForRole(base, "quality_engineer")]).toEqual(["P2"]);
+    expect([...projectIdsForRole(base, "portfolio_owner")]).toEqual(["P3"]);
+    expect([...projectIdsForRole(base, "reviewer")]).toEqual([]);
+  });
+});
+
+describe("administration views", () => {
+  const bare = (role: string, key: string) => workspaceFor(role)!.pages.find((p) => p.key === key)!;
+
+  it("are wired to a working view, never to a plan with sample rows", () => {
+    expect(bare("organization_super_user", "users").view).toEqual({ kind: "people", family: "organization_users" });
+    expect(bare("organization_super_user", "structure").view).toEqual({ kind: "structure" });
+    expect(bare("organization_user", "pusers").view).toEqual({ kind: "people", family: "portfolio_users" });
+    expect(bare("organization_user", "prusers").view).toEqual({ kind: "people", family: "project_users" });
+    expect(bare("organization_user", "audit").view).toEqual({ kind: "audit" });
+    expect(bare("portfolio_owner", "users").view).toEqual({ kind: "people", family: "portfolio_users" });
+  });
+
+  it("never expose a locked page's view", () => {
+    for (const w of WORKSPACES) for (const p of w.pages) if (p.locked) expect(p.view).toBeUndefined();
+  });
+});

@@ -91,3 +91,25 @@ export function rememberWorkspace(role: string) {
     () => undefined,
   );
 }
+
+/**
+ * Projects a workspace speaks for: those covered by a membership of that role, directly,
+ * through its portfolio, or through the organization. A project reached only through another
+ * role is not part of this workspace's figures.
+ */
+export function projectIdsForRole(me: AccessMe | null, role: string): Set<string> {
+  const ids = new Set<string>();
+  const scopes = scopesOf(me, role);
+  for (const p of me?.capabilities.projects ?? []) {
+    if (
+      scopes.some(
+        (m) =>
+          m.scope_type === "organization" ||
+          (m.scope_type === "project" && m.scope_id === p.project_id) ||
+          (m.scope_type === "portfolio" && m.scope_id === p.portfolio_id),
+      )
+    )
+      ids.add(p.project_id);
+  }
+  return ids;
+}

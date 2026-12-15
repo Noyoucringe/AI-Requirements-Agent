@@ -1,3 +1,6 @@
+import { AccessPeople } from "../admin/AccessPeople";
+import { AuditTrail } from "../admin/AuditTrail";
+import { OrganizationStructure } from "../admin/OrganizationStructure";
 import { LockedPage, PlannedPage } from "../components/shared/PlannedPage";
 import type { DashboardProps, PageDef, WorkspaceDef } from "../workspaces/types";
 
@@ -18,5 +21,10 @@ export function WorkspacePage({
     const Dashboard = def.Dashboard;
     return <Dashboard def={def} held={held} {...dashboard} />;
   }
+  const v = page.view;
+  if (v?.kind === "people")
+    return <AccessPeople family={v.family} me={dashboard.me} title={page.title ?? page.label} description={page.purpose} />;
+  if (v?.kind === "audit") return <AuditTrail title={page.title ?? page.label} description={page.purpose} />;
+  if (v?.kind === "structure") return <OrganizationStructure title={page.title ?? page.label} />;
   return <PlannedPage page={page} held={held} role={def.label} />;
 }
