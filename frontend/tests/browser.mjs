@@ -1,14 +1,16 @@
 // Driven by pytest against a disposable MongoDB database and a synthetic HTTP provider.
-// Signs in with a synthetic account the test seeds, then exercises all six source kinds.
+// Three synthetic people, one role each, as in the product: the Super User administers (and never
+// authors requirements), the Business Analyst generates and rewrites, the Reviewer decides.
+// The test never switches roles: each person signs in on their own, in turn.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import { chromium } from "@playwright/test";
 
 const [url, fixtureDir] = process.argv.slice(2);
-const email = process.env.STUDIO_TEST_EMAIL;
-const password = process.env.STUDIO_TEST_PASSWORD;
-assert.ok(email && password, "The test harness supplies a synthetic account.");
+const who = (key) => ({ email: process.env[`STUDIO_${key}_EMAIL`], password: process.env[`STUDIO_${key}_PASSWORD`] });
+const people = { su: who("SU"), ba: who("BA"), rev: who("REV") };
+for (const person of Object.values(people)) assert.ok(person.email && person.password, "The test harness supplies synthetic accounts.");
 const browser = await chromium.launch({
   channel: process.env.STUDIO_BROWSER_CHANNEL || "msedge",
   args: [
@@ -59,7 +61,45 @@ try {
   // Protected API routes reject requests without a session.
   assert.equal((await context.request.get(url + "/api/catalog/projects")).status(), 401);
 
-  // Sign in. A wrong password is rejected first.
+  const signIn = async ({ email, password }, home) => {
+    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Sign In", exact: true }).click();
+    await page.getByRole("heading", { name: home, level: 1 }).waitFor();
+  };
+  const signOut = async () => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.getByRole("button", { name: "Profile menu" }).click();
+    await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Sign out" }).click();
+    await page.getByRole("heading", { name: "Welcome back" }).waitFor();
+    assert.equal((await context.request.get(url + "/api/catalog/projects")).status(), 401);
+  };
+  // Review pages are per project: choose the project, as a person does after signing in.
+  const chooseProject = async (withAnalysis = true) => {
+    const select = page.locator('select[aria-label="Select Project"]:visible');
+    await select.waitFor();
+    // The catalog loads after the page opens; wait for it rather than assume it is there.
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('select[aria-label="Select Project"]')].some((e) => [...e.options].some((o) => o.text === "Browser project")),
+    );
+    await select.selectOption({ label: "Browser project" });
+    // Pages that list one analysis at a time also need it chosen.
+    if (withAnalysis) {
+      const analysis = page.locator("#analysis-picker:visible");
+      await analysis.waitFor();
+      await page.waitForFunction(() => document.querySelector("#analysis-picker")?.options.length > 1);
+      await analysis.selectOption({ index: 1 });
+    }
+  };
+  // The role is a label, never a control: nobody can pick another workspace.
+  const noSwitcher = async (label) => {
+    assert.equal(await page.getByLabel("Switch workspace").count(), 0);
+    assert.equal(await page.getByRole("combobox", { name: /workspace/i }).count(), 0);
+    await page.getByText(label, { exact: true }).first().waitFor();
+  };
+
+  // ---- 1. The Organization Super User administers; it does not author requirements.
   await page.goto(url);
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
   await shot("login");
@@ -68,41 +108,60 @@ try {
     const bounds = img.getBoundingClientRect();
     return Math.abs(bounds.width / bounds.height - img.naturalWidth / img.naturalHeight) < 0.01;
   }), "Login logo must preserve its aspect ratio");
-  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Email").fill(people.su.email);
   await page.getByLabel("Password", { exact: true }).fill("not-the-password");
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
   await page.getByText("Incorrect email or password.").waitFor();
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
-  await page.getByRole("heading", { name: "Control Center", level: 1 }).waitFor();
-
+  await signIn(people.su, "Organization Control Center");
+  await noSwitcher("Organization Super User");
   await shot("control-center");
   // Theme persists across reloads, and the session survives a reload.
   await page.getByRole("button", { name: "Switch to dark theme" }).click();
   await page.reload();
   await page.getByRole("button", { name: "Switch to light theme" }).click();
-
+  // The Super User has no requirement workflow at all.
+  for (const authoring of ["Sources and generation", "Requirements register", "Approved requirements"])
+    assert.equal(await nav.getByRole("button", { name: authoring, exact: true }).count(), 0, authoring);
+  assert.equal((await context.request.get(url + "/api/requirements")).status() >= 400, true);
   // Testing a provider connection does not save it.
-  await go("Settings");
+  await go("AI settings");
   await page.getByRole("heading", { name: "AI Settings", level: 1 }).waitFor();
   await page.getByRole("button", { name: "Test Connection" }).click();
   await page.getByText(/^Connected to /).waitFor();
-
   await shot("settings");
-  // Create the project context from AI-Assisted Setup.
-  await go("Generate Requirements");
+  // Administration pages open and show structure, not requirement content.
+  await go("Pending users");
+  await page.getByRole("heading", { name: "Pending users", level: 1 }).waitFor();
+  await go("Portfolios and projects");
+  await page.getByText("Browser project").first().waitFor();
+  await shot("projects");
+  await signOut();
+
+  // ---- 2. The Business Analyst generates requirements from six kinds of input.
+  await signIn(people.ba, "My workbench");
+  await noSwitcher("Business Analyst");
+  assert.equal(await nav.getByRole("button", { name: "AI settings", exact: true }).count(), 0);
+  assert.equal(await nav.getByRole("button", { name: "Pending users", exact: true }).count(), 0);
+  await go("Sources and generation");
+  // The Super User created the project, feature and release; the analyst chooses them. Creating a
+  // project needs a portfolio-level grant the analyst does not hold, so the server refuses it
+  // whatever the page offers.
   await page.getByRole("heading", { name: "AI-Assisted Setup", level: 1 }).waitFor();
-  for (const [kind, name] of [
-    ["project", "Browser project"],
-    ["feature", "Lending"],
-    ["release", "v1"],
-  ]) {
-    await page.getByRole("button", { name: "New " + kind, exact: true }).click();
-    const drawer = page.getByRole("dialog");
-    await drawer.getByLabel("Name").fill(name);
-    await drawer.getByRole("button", { name: "Save" }).click();
-    await drawer.waitFor({ state: "detached" });
-  }
+  assert.equal(
+    await page.evaluate(async () => {
+      const { csrf } = await fetch("/api/auth/session").then((r) => r.json());
+      const made = await fetch("/api/catalog/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ name: "Not allowed" }),
+      });
+      return made.status;
+    }),
+    403,
+  );
+  await page.getByLabel("Select Project").selectOption({ label: "Browser project" });
+  await page.getByLabel("Select Feature").selectOption({ label: "Lending" });
+  await page.getByLabel("Select Release").selectOption({ label: "v1" });
   await shot("setup");
   const files = page.locator("input[type=file]");
   for (const file of ["library.docx", "library.xlsx", "library.wav", "library.mp4"])
@@ -116,9 +175,9 @@ try {
   await page.getByRole("tab", { name: "Start talking" }).click();
   await page.getByRole("button", { name: "Start talking" }).click();
   await page.getByText(/Recording · 0:02/).waitFor();
-  await go("Projects");
+  await go("Analysis history");
   await shot("projects-recording");
-  await go("Generate Requirements");
+  await go("Sources and generation");
   await page.getByText(/Recording · 0:06/).waitFor();
   await page.getByRole("button", { name: "Stop recording" }).click();
   await queue.locator("audio[controls]").waitFor();
@@ -135,24 +194,41 @@ try {
   await shot("completed");
   await reviewButton.click();
 
-  // Review: reject, rewrite with an AI proposal, then approve.
+  // The analyst inspects what was generated: template sections, missing information, quality.
   const detail = page.locator(".detail").first();
   await detail.getByRole("heading", { name: "Renew borrowed books", exact: true }).waitFor();
-  // The standardized template renders with its sections and missing-information states.
   await detail.getByText("Identification and metadata").waitFor();
   await detail.getByText("Who owns lending policy?", { exact: true }).waitFor();
   const quality = detail.getByRole("region", { name: "Requirement quality", exact: true });
-  await quality.getByText(/\d+ \/ 100/).waitFor();
+  await quality.getByText(/\d+\s*\/\s*100/).waitFor();
   assert.equal(await detail.getByRole("heading", { name: "Context alignment", exact: true }).count(), 0);
   await shot("review");
-  await detail.getByRole("button", { name: "Reject", exact: true }).click();
+  await signOut();
+
+  // ---- 3. The Reviewer decides. Rejecting needs a reason.
+  await signIn(people.rev, "Review overview");
+  await noSwitcher("Reviewer");
+  await go("Review workspace");
+  await chooseProject();
+  const decision = page.locator(".detail").first();
+  await decision.getByRole("heading", { name: "Renew borrowed books", exact: true }).waitFor();
+  await decision.getByRole("button", { name: "Reject", exact: true }).click();
   const rejection = page.getByRole("alertdialog", { name: "Reject requirement?" });
   assert.equal(await rejection.getByRole("button", { name: "Reject requirement" }).isDisabled(), true);
   await rejection.getByLabel("Reason for rejection").fill("Needs a lending policy owner first.");
   await rejection.getByRole("button", { name: "Reject requirement" }).click();
-  await detail.locator(".st", { hasText: "Rejected" }).waitFor();
-  await detail.getByText("Needs a lending policy owner first.").waitFor();
-  await detail.getByRole("button", { name: "Rewrite", exact: true }).click();
+  await decision.locator(".st", { hasText: "Rejected" }).waitFor();
+  await decision.getByText("Needs a lending policy owner first.").waitFor();
+  await signOut();
+
+  // ---- 4. The analyst rewrites with an AI proposal; a rewrite returns the record to review.
+  await signIn(people.ba, "My workbench");
+  await go("Requirements register");
+  await chooseProject();
+  const own = page.locator(".detail").first();
+  await own.getByRole("heading", { name: "Renew borrowed books", exact: true }).waitFor();
+  await own.getByText("Needs a lending policy owner first.").waitFor();
+  await own.getByRole("button", { name: "Rewrite", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "Rewrite requirement" });
   await drawer.getByLabel("AI rewrite instructions").fill("Clarify active loans.");
   await drawer.getByRole("button", { name: "Propose rewrite" }).click();
@@ -160,17 +236,27 @@ try {
   await shot("rewrite");
   await drawer.getByLabel("Title", { exact: true }).fill("Library loan renewal");
   await drawer.getByRole("button", { name: "Save Revision" }).click();
-  await detail.getByRole("heading", { name: "Library loan renewal" }).waitFor();
-  await detail.getByRole("button", { name: "Approve", exact: true }).click();
-  await detail.locator(".st", { hasText: "Approved" }).waitFor();
-  assert.equal(await detail.getByRole("button", { name: "Rewrite" }).count(), 0);
+  await own.getByRole("heading", { name: "Library loan renewal" }).waitFor();
+  await signOut();
 
-  // Approved requirements are a read-only table with one row per requirement.
-  await page.reload();
-  await go("Approved Requirements");
-  await page.getByLabel("Search requirements").fill("Library");
+  // ---- 5. The Reviewer approves the rewrite; an approved requirement is frozen.
+  await signIn(people.rev, "Review overview");
+  await go("Review workspace");
+  await chooseProject();
+  const final = page.locator(".detail").first();
+  await final.getByRole("heading", { name: "Library loan renewal" }).waitFor();
+  await final.getByRole("button", { name: "Approve", exact: true }).click();
+  await final.locator(".st", { hasText: "Approved" }).waitFor();
+  assert.equal(await final.getByRole("button", { name: "Rewrite" }).count(), 0);
+  await signOut();
+
+  // ---- 6. The analyst sees the approved requirement as a read-only table.
+  await signIn(people.ba, "My workbench");
+  await go("Approved requirements");
+  await chooseProject(false);
+  await page.locator('[aria-label="Search requirements"]:visible').fill("Library");
   assert.equal(await page.getByLabel("Category filter").count(), 0);
-  const rows = page.locator(".tbl tbody tr");
+  const rows = page.locator(".tbl:visible tbody tr");
   await rows.first().waitFor();
   assert.equal(await rows.count(), 1);
   await shot("approved");
@@ -183,7 +269,7 @@ try {
   await page.keyboard.press("Escape");
 
   // History lists the analysis with real usage.
-  await go("Analysis History");
+  await go("Analysis history");
   await page.getByRole("table", { name: "Analysis history" }).getByText("Completed").waitFor();
 
   await shot("history");
@@ -198,7 +284,7 @@ try {
     if (width < 860) {
       await page.getByRole("button", { name: "Open navigation" }).click();
     }
-    await go("Generate Requirements");
+    await go("Sources and generation");
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       true,
@@ -210,7 +296,7 @@ try {
   if (process.env.STUDIO_SCREENSHOT_DIR) {
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      for (const name of ["Control Center", "Projects", "Review Requirements", "Approved Requirements", "Analysis History", "Settings"]) {
+      for (const name of ["My workbench", "Analysis history", "Requirements register", "Approved requirements", "Sources and generation"]) {
         if (width < 860) await page.getByRole("button", { name: "Open navigation" }).click();
         await go(name);
         await page.waitForTimeout(200);
@@ -222,14 +308,11 @@ try {
   }
 
   // Sign out invalidates the session.
-  await page.setViewportSize({ width: 1366, height: 768 });
-  await page.getByRole("button", { name: "Profile menu" }).click();
-  await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Sign out" }).click();
-  await page.getByRole("heading", { name: "Welcome back" }).waitFor();
-  assert.equal((await context.request.get(url + "/api/catalog/projects")).status(), 401);
+  await signOut();
   assert.deepEqual(errors, []);
 } catch (error) {
+  if (page && process.env.STUDIO_DEBUG)
+    console.error(await page.locator("select").evaluateAll((all) => all.map((e) => e.outerHTML.slice(0, 260))).catch(() => "no selects"));
   if (page && process.env.STUDIO_FAILURE_SHOT)
     await page.screenshot({ path: process.env.STUDIO_FAILURE_SHOT, fullPage: true }).catch(() => {});
   throw error;
