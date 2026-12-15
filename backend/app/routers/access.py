@@ -14,7 +14,7 @@ from ..access import Authorize, principal_of
 from ..db import now
 from ..federated import identities_of
 from ..models import Problem, Short, Strict
-from ..rbac import ResourceScope, audit, migration, service
+from ..rbac import ResourceScope, audit, migration, onboarding, service
 from ..rbac import permissions as p
 
 router = APIRouter(prefix="/api/access")
@@ -88,12 +88,16 @@ async def me(request: Request):
     org_scope = ResourceScope(who.organization_id)
     personas = who.personas() if who.kind == "account" else ["organization_admin"]
     preference = await db.user_preferences.find_one({"_id": who.account_id}) if who.kind == "account" else None
-    chosen = (preference or {}).get("last_workspace")
-    workspace = chosen if chosen in personas else (personas[0] if personas else None)
+    # The workspace follows the one approved role. A stored preference can never choose it.
+    workspace = personas[0] if personas else None
     workspaces = who.workspaces() if who.kind == "account" else []
     ids = [w["role_id"] for w in workspaces]
-    chosen_role = (preference or {}).get("last_workspace_role")
-    workspace_role = chosen_role if chosen_role in ids else (ids[0] if ids else None)
+    workspace_role = ids[0] if ids else None
+    access = (
+        await onboarding.access_state(db, who.organization_id, account, who)
+        if account
+        else {"state": "active", "message": ""}
+    )
     return {
         "account": {
             "account_id": who.account_id,
@@ -105,11 +109,13 @@ async def me(request: Request):
         "organization": {"organization_id": org["organization_id"], "name": org["name"]},
         "trusted": who.kind if who.trusted else None,
         "pending_access": who.pending,
+        # Derived from stored records on every request; authentication is a separate matter.
+        "access": access,
         "migration_required": await migration.pending(db),
         "memberships": memberships,
         "personas": personas,
         "workspace": workspace,
-        # One workspace per role the person holds. Choosing one selects a view only.
+        # Exactly one workspace: the one approved role. There is nothing to switch to.
         "workspaces": workspaces,
         "workspace_role": workspace_role,
         "capabilities": {
@@ -119,37 +125,6 @@ async def me(request: Request):
         },
         "preferences": {"theme": (preference or {}).get("theme")},
     }
-
-
-class Workspace(Strict):
-    persona: Literal["organization_admin", "portfolio_owner", "qcoe_leader", "project_user"] | None = None
-    role_id: str | None = None
-
-
-@router.put("/workspace", dependencies=[Depends(Authorize(member=True))])
-async def choose_workspace(body: Workspace, request: Request):
-    """Remember which workspace the person opens by default.
-
-    The choice is validated against the memberships they actually hold, and it only selects a
-    view: permissions never depend on it.
-    """
-    who = principal_of(request)
-    if (body.persona is None) == (body.role_id is None):
-        raise Problem("Choose exactly one of persona or role_id.", 422)
-    if who.kind != "account":
-        raise Problem("You do not have access to that workspace.", 403)
-    if body.role_id is not None:
-        if body.role_id not in {w["role_id"] for w in who.workspaces()}:
-            raise Problem("You do not have access to that workspace.", 403)
-        field, value = "last_workspace_role", body.role_id
-    else:
-        if body.persona not in who.personas():
-            raise Problem("You do not have access to that workspace.", 403)
-        field, value = "last_workspace", body.persona
-    await request.app.state.store.db.user_preferences.update_one(
-        {"_id": who.account_id}, {"$set": {field: value, "updated_at": now()}}, upsert=True
-    )
-    return {"workspace": value}
 
 
 class Preference(Strict):
@@ -344,3 +319,45 @@ async def audit_history(
         query["project_id"] = project_id
     rows = await store.db.audit_logs.find(query, {"_id": 0}).sort("at", -1).limit(limit).to_list()
     return rows
+
+
+class Scope(Strict):
+    scope_type: Literal["organization", "portfolio", "project"]
+    scope_id: Short
+
+
+class Assignment(Strict):
+    role_id: str
+    scopes: list[Scope] = []
+    permissions: list[str] = []
+    restricted_permissions: list[str] = []
+
+
+@router.get("/pending", dependencies=[Depends(Authorize("organization_users.create"))])
+async def pending(
+    request: Request,
+    view: Literal["pending", "assigned", "all"] = "pending",
+    q: str = Query("", max_length=120),
+    limit: int = Query(50, ge=1, le=200),
+    skip: int = Query(0, ge=0, le=100000),
+):
+    """Accounts waiting for a role (and, optionally, those assigned through onboarding).
+
+    Derived from the accounts themselves, not from notifications, so nothing can be missed."""
+    who = principal_of(request)
+    store = request.app.state.store
+    return await onboarding.pending_accounts(
+        store.db, who.organization_id, view=view, q=q, limit=limit, skip=skip
+    )
+
+
+@router.post("/accounts/{account_id}/assign-role", dependencies=[Depends(Authorize("organization_users.create"))])
+async def assign_role(account_id: str, body: Assignment, request: Request):
+    """Give a waiting account its one role and resources. The server re-checks every rule."""
+    who = principal_of(request)
+    store = request.app.state.store
+    return await onboarding.assign_role(
+        store.db, who, store.organization, account_id, role_id=body.role_id,
+        scopes=[s.model_dump() for s in body.scopes], permissions=body.permissions,
+        restricted=body.restricted_permissions, request_id=request_id(request),
+    )

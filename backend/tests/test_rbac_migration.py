@@ -257,11 +257,12 @@ def test_legacy_owners_keep_exactly_their_own_projects_without_organization_wide
     # not promoted: their organization-level grant stays view-only.
     kept = held[(accounts[OTHER_ADMIN], "project", admin_project)]
     assert kept["role_id"] == "business_analyst" and {"requirements.approve", "projects.update"} <= set(kept["permissions"])
-    assert held[(accounts[OTHER_ADMIN], "organization", org)]["role_id"] == "organization_user"
-    assert held[(accounts[OTHER_ADMIN], "organization", org)]["permissions"] == []
+    # One role per account: the owner keeps the owner's role and gains no second, view-only one.
+    assert (accounts[OTHER_ADMIN], "organization", org) not in held
     # The designated Super User has an administrative grant and, separately, its own project only.
     assert held[(accounts[ADMIN], "organization", org)]["permissions"] == []
-    assert held[(accounts[ADMIN], "project", designated_project)]["role_id"] == "business_analyst"
+    # A Super User does not become a Business Analyst; the project stays and needs an assignment.
+    assert (accounts[ADMIN], "project", designated_project) not in held
     assert (accounts[ADMIN], "project", admin_project) not in held and (accounts[ADMIN], "project", legacy.project) not in held
     # Nobody holds organization-wide content, and every explicit permission is a legacy owner one.
     assert all(
@@ -273,7 +274,7 @@ def test_legacy_owners_keep_exactly_their_own_projects_without_organization_wide
     # The preview states what each account keeps, gains and loses.
     by_email = {a["email"]: a for a in report["accounts"]}
     assert by_email[OTHER_ADMIN]["kept"] == ["owner permissions on project Admin Owned"]
-    assert any("Organization User" in x for x in by_email[OTHER_ADMIN]["added"])
+    assert by_email[OTHER_ADMIN]["added"] == []
     assert any("other people" in x for x in by_email[OTHER_ADMIN]["removed"])
     assert any("Super User" in x for x in by_email[ADMIN]["added"])
     assert by_email[MEMBER]["kept"] and by_email[MEMBER]["added"] == []

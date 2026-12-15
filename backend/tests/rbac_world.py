@@ -19,7 +19,7 @@ from backend.app.config import Settings
 from backend.app.main import make_app
 
 PASSWORD = "synthetic test pass phrase"
-PEOPLE = ("su", "ou", "ou2", "po", "po_b", "qcoe", "ba", "qe", "rev", "mem", "ba_b", "outsider")
+PEOPLE = ("su", "ou", "ou2", "po", "po_b", "qcoe", "ba", "qe", "rev", "mem", "ba_b", "outsider", "newbie", "newbie2")
 
 
 def email(key):
@@ -116,6 +116,13 @@ class World:
         with MongoClient(self.cfg.mongodb_uri.get_secret_value()) as mongo:
             return list(mongo[self.cfg.mongodb_database][collection].find(query))
 
+    def run_preference(self, key, field, value):
+        """Store a saved workspace preference directly, as a stale or hand-edited one would be."""
+        with MongoClient(self.cfg.mongodb_uri.get_secret_value()) as mongo:
+            mongo[self.cfg.mongodb_database].user_preferences.update_one(
+                {"_id": self.account_id(key)}, {"$set": {field: value}}, upsert=True
+            )
+
     def count(self, collection, query=None):
         with MongoClient(self.cfg.mongodb_uri.get_secret_value()) as mongo:
             return mongo[self.cfg.mongodb_database][collection].count_documents(query or {})
@@ -145,6 +152,9 @@ class World:
         with MongoClient(self.cfg.mongodb_uri.get_secret_value()) as mongo:
             mongo[self.cfg.mongodb_database].memberships.insert_one(row)
         return row["membership_id"]
+
+    def membership_id_for(self, account_id, scope_id):
+        return self.find("memberships", {"account_id": account_id, "scope_id": scope_id, "current": True})[0]["membership_id"]
 
     def membership_id(self, key, scope_id):
         found = self.find("memberships", {"account_id": self.account_id(key), "scope_id": scope_id, "current": True})

@@ -10,7 +10,7 @@ from backend.app import access
 from backend.app.rbac import permissions as p
 
 from . import route_audit
-from .rbac_world import analyze, context, email, open_world, populate, settings
+from .rbac_world import PASSWORD, analyze, context, email, open_world, populate, settings
 
 pytestmark = pytest.mark.explicit_scope
 
@@ -71,7 +71,7 @@ def test_organization_user_creates_memberships_within_authorized_scopes(world):
     ou = world.user("ou")
     ok = ou.post("/api/access/users", json=grant_body("outsider", "business_analyst", "project", world.ids["PA1"]))
     assert ok.status_code == 201, ok.text
-    owner = ou.post("/api/access/users", json=grant_body("mem", "portfolio_owner", "portfolio", world.ids["A"]))
+    owner = ou.post("/api/access/users", json=grant_body("newbie", "portfolio_owner", "portfolio", world.ids["A"]))
     assert owner.status_code == 201, owner.text
     # Not the other portfolio, and never a Super User.
     assert ou.post(
@@ -259,7 +259,9 @@ def test_revoked_access_is_rejected_even_with_an_existing_session(world):
     assert su.delete(f"/api/access/memberships/{mid}").status_code == 200
     assert ba.get("/api/requirements", params={"project_id": pid}).status_code == 404
     assert su.post(f"/api/access/accounts/{world.account_id('mem')}/deactivate").status_code == 200
-    assert world.user("mem").get("/api/access/me").status_code == 401
+    # A deactivated account is told so at sign-in and cannot obtain a session at all.
+    blocked = world.client.post("/api/auth/login", json={"email": email("mem"), "password": PASSWORD})
+    assert blocked.status_code == 403 and "suspended" in blocked.json()["detail"]
     assert world.find("accounts", {"_id": email("mem")})[0]["status"] != "active"
 
 
@@ -519,16 +521,23 @@ def test_delegation_never_pairs_authority_from_one_membership_with_another_s_cap
 
 
 def test_the_roles_listing_only_marks_roles_the_caller_can_really_assign(world):
-    world.grant("po", "organization_user", "organization", world.org)
     flagged = {r["role_id"] for r in world.user("po").get("/api/access/roles").json() if r["assignable"]}
     assert "portfolio_owner" not in flagged and "organization_user" not in flagged
     assert "business_analyst" in flagged
+    # A view-only Organization User administers nobody.
+    world.grant("newbie", "organization_user", "organization", world.org)
+    viewer = {r["role_id"] for r in world.user("newbie").get("/api/access/roles").json() if r["assignable"]}
+    assert viewer == set()
     ou = {r["role_id"] for r in world.user("ou").get("/api/access/roles").json() if r["assignable"]}
     assert "portfolio_owner" in ou and "organization_super_user" not in ou
 
 
-def test_a_portfolio_owner_with_a_view_only_organization_membership_gains_nothing(world):
-    world.grant("po", "organization_user", "organization", world.org)
+def test_a_portfolio_owner_cannot_also_hold_an_organization_membership(world):
+    """One role per account: a second, view-only role is refused rather than blended in."""
+    refused = world.user("su").post(
+        "/api/access/users", json=grant_body("po", "organization_user", "organization", world.org)
+    )
+    assert refused.status_code == 409, refused.text
     po = world.user("po")
     created = po.post(
         "/api/access/users", json=grant_body("outsider", "portfolio_owner", "portfolio", world.ids["A"])
@@ -602,23 +611,28 @@ def test_project_metadata_access_does_not_leak_requirement_or_analysis_statistic
     assert all("counts" not in x for x in me["capabilities"]["projects"])
 
 
-def test_workspaces_follow_the_roles_held_and_choosing_one_never_adds_access(world):
+def test_an_account_has_exactly_one_workspace_and_nothing_to_switch_to(world):
     su = world.user("su")
     me = su.get("/api/access/me").json()
     assert [w["role_id"] for w in me["workspaces"]] == ["organization_super_user"]
     assert me["workspace_role"] == "organization_super_user"
-    # A second role at another scope offers a second workspace, in the fixed role order.
+    assert me["access"]["state"] == "active"
+    # A second role is refused through the API...
+    assert su.post("/api/access/users", json=grant_body("ba", "quality_engineer", "project", world.ids["PA2"])).status_code == 409
+    # ...and a conflicting pair that predates the rule fails closed instead of choosing for the person.
     world.grant("ba", "quality_engineer", "project", world.ids["PA2"])
     both = world.user("ba")
-    roles = [w["role_id"] for w in both.get("/api/access/me").json()["workspaces"]]
-    assert roles == ["business_analyst", "quality_engineer"]
-    before = both.get("/api/access/me").json()["capabilities"]
-    assert both.put("/api/access/workspace", json={"role_id": "quality_engineer"}).status_code == 200
-    after = both.get("/api/access/me").json()
-    assert after["workspace_role"] == "quality_engineer" and after["capabilities"] == before
-    # Roles the person does not hold, and ambiguous requests, are refused.
-    assert both.put("/api/access/workspace", json={"role_id": "organization_super_user"}).status_code == 403
-    assert both.put("/api/access/workspace", json={"role_id": "reviewer"}).status_code == 403
-    assert both.put("/api/access/workspace", json={}).status_code == 422
-    assert both.put("/api/access/workspace", json={"role_id": "reviewer", "persona": "project_user"}).status_code == 422
-    assert both.get("/api/access/me").json()["workspace_role"] == "quality_engineer"
+    inconsistent = both.get("/api/access/me").json()
+    assert inconsistent["workspaces"] == [] and inconsistent["access"]["state"] == "inconsistent"
+    assert both.get("/api/catalog/projects").json() == []
+    # There is no way to select a workspace: the endpoint is gone, and a stored preference is ignored.
+    for role in ("business_analyst", "quality_engineer", "organization_super_user"):
+        assert both.put("/api/access/workspace", json={"role_id": role}).status_code in {404, 405}
+    world.run_preference("ba", "last_workspace_role", "quality_engineer")
+    assert both.get("/api/access/me").json()["workspace_role"] is None
+    # A Super User with a leftover operational membership operates only as the Super User.
+    world.grant("su", "business_analyst", "project", world.ids["PA1"])
+    only = world.user("su").get("/api/access/me").json()
+    assert [w["role_id"] for w in only["workspaces"]] == ["organization_super_user"]
+    assert all(m["role_id"] == "organization_super_user" for m in only["memberships"])
+    assert world.user("su").get("/api/requirements", params={"project_id": world.ids["PA1"]}).status_code in {403, 404}

@@ -97,6 +97,34 @@ def delegable_permissions(actor, scope, needed):
     return found
 
 
+ONE_ROLE = "Each account holds one approved role. This person already holds a different role; their role must be retired first."
+
+
+async def held_roles(db, organization_id, account_id, ignore_membership=None):
+    """Distinct roles among the account's memberships that are in force or revoked (not removed)."""
+    query = {"account_id": account_id, "organization_id": organization_id, "current": True}
+    if ignore_membership:
+        query["membership_id"] = {"$ne": ignore_membership}
+    return set(await db.memberships.distinct("role_id", query))
+
+
+async def bind_primary_role(db, organization_id, account, role_id):
+    """Record the account's one approved role, atomically, or refuse when it holds another.
+
+    Memberships may be held at many scopes, but only under a single role. The conditional update
+    is what decides between two concurrent grants of different roles: exactly one can set the field.
+    """
+    others = await held_roles(db, organization_id, account["account_id"]) - {role_id}
+    if others:
+        raise Problem(ONE_ROLE, 409)
+    bound = await db.accounts.update_one(
+        {"account_id": account["account_id"], "$or": [{"primary_role": None}, {"primary_role": role_id}]},
+        {"$set": {"primary_role": role_id, "updated_at": now()}},
+    )
+    if not bound.matched_count:
+        raise Problem(ONE_ROLE, 409)
+
+
 def validate_target(role_id, scope_type, permissions, restricted):
     definition = p.role(role_id)
     if definition is None:
@@ -197,6 +225,7 @@ async def grant_access(db, actor, organization, *, email, name, role_id, scope_t
     if account is None:
         return await _invite(db, actor, organization_id, email, name, definition, scope_type, scope_id, scope,
                              permissions, restricted, request_id)
+    await bind_primary_role(db, organization_id, account, role_id)
     t = now()
     row = {
         "membership_id": "MEM-" + uuid4().hex,
@@ -381,6 +410,15 @@ async def redeem_invitations(db, account, organization_id):
         if not claimed:
             continue
         scope = await scope_of(db, organization_id, inv["scope_type"], inv["scope_id"])
+        try:
+            await bind_primary_role(db, organization_id, account, inv["role_id"])
+        except Problem:
+            await db.invitations.update_one(
+                {"invitation_id": inv["invitation_id"]},
+                {"$set": {"status": "invalid", "invalid_reason": "The account already holds a different role.",
+                          "invalidated_at": now()}, "$unset": {"redeemed_at": "", "redeemed_by": ""}},
+            )
+            continue
         t = now()
         row = {
             "membership_id": "MEM-" + uuid4().hex,
@@ -462,6 +500,9 @@ async def change_access(db, actor, organization, membership_id, operation, *, pe
             reason = check_admin(actor, operation, role_id, scope, target_account_id=row["account_id"])
             if reason:
                 await _denied(db, actor, row, scope, operation, reason, request_id)
+            # A role change is allowed only while the account holds nothing under another role.
+            if await held_roles(db, organization_id, row["account_id"], ignore_membership=membership_id) - {role_id}:
+                raise Problem(ONE_ROLE, 409)
             update["role_id"] = role_id
         if permissions is not None:
             new_permissions = permissions
@@ -499,6 +540,8 @@ async def change_access(db, actor, organization, membership_id, operation, *, pe
     )
     if result is None:
         raise Problem("This access record changed. Reload and try again.", 409)
+    if update.get("role_id"):
+        await db.accounts.update_one({"account_id": row["account_id"]}, {"$set": {"primary_role": update["role_id"]}})
     await _bump(db, row["account_id"])
     # The person's authority may have changed: invitations they issued are re-checked at once.
     await invalidate_issued_by(db, organization_id, row["account_id"])

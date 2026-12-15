@@ -188,11 +188,33 @@ class Principal:
         return [x for x in p.PERSONA_ORDER if x in found]
 
 
+def exclusive(grants, primary_role=None):
+    """Reduce an account's grants to the one role it may operate under, and say whether they conflict.
+
+    An account holds exactly one approved role (it may hold it at several scopes). The stored
+    ``primary_role`` decides when it is set. Without one, an Organization Super User operates only
+    as that, so a leftover operational membership never lets an administrator act as a Business
+    Analyst. Any other account holding several roles is inconsistent and fails closed: it gets no
+    grants at all until an administrator resolves it.
+    """
+    roles = {g.role_id for g in grants}
+    if primary_role and primary_role in p.ROLES:
+        kept = tuple(g for g in grants if g.role_id == primary_role)
+        return kept, bool(roles - {primary_role}) and not kept
+    if p.SUPER_USER in roles:
+        return tuple(g for g in grants if g.role_id == p.SUPER_USER), False
+    if len(roles) > 1:
+        return (), True
+    return tuple(grants), False
+
+
 async def resolve(db, account, organization_id):
     """Build the principal for an authenticated account from its active memberships."""
     status = account.get("status") or ACTIVE
     grants = []
-    if status == ACTIVE and account.get("account_id"):
+    # An assignment that has begun but not finished grants nothing: access appears only once
+    # every record it needs exists and the activation is finalized.
+    if status == ACTIVE and account.get("account_id") and not account.get("activation"):
         async for row in db.memberships.find(
             {
                 "account_id": account["account_id"],
@@ -221,11 +243,13 @@ async def resolve(db, account, organization_id):
                     ),
                 )
             )
+    kept, conflicting = exclusive(grants, account.get("primary_role"))
     return Principal(
         account.get("account_id"),
         account["_id"],
         account.get("name") or account["_id"].split("@")[0],
         organization_id,
         status,
-        tuple(grants),
+        kept,
+        extra={"inconsistent": conflicting, "dominated": len(grants) - len(kept)},
     )

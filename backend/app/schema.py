@@ -19,7 +19,7 @@ from pymongo.errors import OperationFailure
 
 from .quality import blank as pending_quality
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 # History embedded in each requirement keeps updates atomic on a standalone server. Only the
 # most recent events stay embedded; requirement_revisions holds the complete history.
 EMBEDDED_HISTORY_LIMIT = 50
@@ -80,6 +80,7 @@ PRESERVED = (
     "invitations",
     "audit_logs",
     "user_preferences",
+    "notifications",
 )
 COLLECTIONS = (*PRESERVED[:2], "auth_sessions", *WORKSPACE_DATA, *PRESERVED[2:])
 
@@ -144,6 +145,14 @@ VALIDATORS = {
         # Raised whenever the account's memberships change. Authorization never trusts it (every
         # request resolves memberships afresh); it lets an operator see that access moved.
         authorization_version=COUNT,
+        # The one approved role this account operates under. Memberships may span many scopes but
+        # only under this role. Absent until a role is assigned (or backfilled for older accounts).
+        primary_role=OPT_S,
+        # The intent of an assignment that has begun but not finished. While present the account
+        # is granted nothing; it is cleared only after every membership exists.
+        activation={"bsonType": ["object", "null"]},
+        onboarded_at=OPT_DATE,
+        onboarded_by=OPT_S,
         # Federated identities an operator explicitly linked to this account. An identity that
         # exists in Firebase grants nothing until it appears here.
         identities={
@@ -397,7 +406,7 @@ VALIDATORS = {
         # True for the one membership per account and scope that is in force or revoked; a
         # removed membership keeps its row for attribution and frees the slot for a new grant.
         current={"bsonType": "bool"},
-        source={"enum": ["manual", "invitation", "migration", "bootstrap"]},
+        source={"enum": ["manual", "invitation", "migration", "bootstrap", "onboarding"]},
         granted_by=OPT_S,
         created_at=DATE,
         updated_at=DATE,
@@ -550,6 +559,29 @@ VALIDATORS = {
         detail=TEXT,
         at=DATE,
     ),
+    "notifications": doc(
+        [
+            "notification_id", "dedup_key", "organization_id", "recipient_account_id", "notification_type",
+            "title", "message", "status", "action_required", "created_at", "updated_at",
+        ],
+        notification_id=S,
+        dedup_key=S,
+        organization_id=S,
+        recipient_account_id=S,
+        notification_type={"enum": ["new_user_pending_role"]},
+        target_account_id=OPT_S,
+        target_name=TEXT,
+        target_email=TEXT,
+        title=S,
+        message=S,
+        status={"enum": ["unread", "read"]},
+        read_at=OPT_DATE,
+        action_required={"bsonType": "bool"},
+        action_completed_at=OPT_DATE,
+        completed_by=OPT_S,
+        created_at=DATE,
+        updated_at=DATE,
+    ),
     "user_preferences": doc(
         ["_id"],
         _id=S,
@@ -644,6 +676,13 @@ INDEXES = {
         ("case_id_unique", [("case_id", ASCENDING)], {"unique": True}),
         ("project_requirement", [("organization_id", ASCENDING), ("project_id", ASCENDING), ("requirement_id", ASCENDING)], {}),
         ("scenario", [("scenario_id", ASCENDING)], {}),
+    ],
+    "notifications": [
+        ("notification_id_unique", [("notification_id", ASCENDING)], {"unique": True}),
+        # One notification per type, target and recipient however many times registration repeats.
+        ("dedup_key_unique", [("dedup_key", ASCENDING)], {"unique": True}),
+        ("recipient_status", [("organization_id", ASCENDING), ("recipient_account_id", ASCENDING), ("status", ASCENDING), ("created_at", DESCENDING)], {}),
+        ("target", [("organization_id", ASCENDING), ("target_account_id", ASCENDING)], {}),
     ],
     "audit_logs": [
         ("audit_id_unique", [("audit_id", ASCENDING)], {"unique": True}),
@@ -960,7 +999,7 @@ async def initialize(db, cfg, migrate_context=None):
         {"_id": "schema"},
         {
             "$set": {"version": SCHEMA_VERSION, "initialized_at": now()},
-            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment", "source-embeddings", "spend-ledger", "rbac-structure", "test-design"]}},
+            "$addToSet": {"migrations": {"$each": ["session-numbers", "organization", "session-counts", "evaluations", "identities", "accounts", "project-owners", "requirement-template", "quality-assessment", "source-embeddings", "spend-ledger", "rbac-structure", "test-design", "onboarding"]}},
             "$setOnInsert": {"created_at": now()},
         },
         upsert=True,

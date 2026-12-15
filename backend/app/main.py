@@ -41,8 +41,10 @@ from .models import (
 )
 from .processors import FORMATS
 from .providers import PROFILES, validate_model
+from .rbac import onboarding
 from .requirement_template import Template, add_note, cited, harmonize, keep_sources, restore
 from .routers import access as access_routes
+from .routers import notifications as notification_routes
 from .routers import organization as organization_routes
 from .template_sections import authoring_checklist, empty_sections
 
@@ -66,6 +68,7 @@ class LocalRequests:
         if (
             origin
             and origin not in self.cfg.origins
+            and origin != self.cfg.demo_origin
             and origin
             not in {f"http://{h}:{self.cfg.backend_port}" for h in ("localhost", "127.0.0.1")}
         ):
@@ -119,6 +122,9 @@ def make_app(cfg=None, provider=None, verifier=None):
             await provider.ledger.open()
             await store.recover_deletions()
             await store.reconcile()
+            # Finish any role assignment that was interrupted, and recreate missing notifications.
+            await onboarding.recover_activations(store.db, store.org_id, everything=True)
+            await onboarding.pending_accounts(store.db, store.org_id)
             await jobs.start()
             yield
         finally:
@@ -134,6 +140,7 @@ def make_app(cfg=None, provider=None, verifier=None):
     app.include_router(make_router(cfg))
     app.include_router(access_routes.router)
     app.include_router(organization_routes.router)
+    app.include_router(notification_routes.router)
     app.include_router(testdesign.router)
     # Authorization runs inside the origin and size checks.
     app.add_middleware(RequireSession, cfg=cfg)
@@ -167,7 +174,7 @@ def make_app(cfg=None, provider=None, verifier=None):
     async def health():
         return {"status": "ok"}
 
-    @app.get("/api/workspace", dependencies=[Depends(Authorize())])
+    @app.get("/api/workspace", dependencies=[Depends(Authorize(member=True))])
     async def workspace():
         """The workspace organization shown in the application shell."""
         org = app.state.store.organization

@@ -100,8 +100,8 @@ def test_the_review_lifecycle_and_who_may_decide(world, approved):
     assert edited.status_code == 200 and edited.json()["version"] == sc["version"] + 1
     sc = qe.post(f"{BASE}/scenarios/{sid}/submit", params={"project_id": pid}, json=guard(edited.json())).json()
     # An explicit grant is what lets someone approve; a stale guard still loses.
-    world.grant("ou2", "quality_engineer", "project", pid, permissions=["test_scenarios.approve", "test_cases.approve"])
-    boss = world.user("ou2")
+    world.grant("newbie", "quality_engineer", "project", pid, permissions=["test_scenarios.approve", "test_cases.approve"])
+    boss = world.user("newbie")
     stale = boss.post(f"{BASE}/scenarios/{sid}/decision", params={"project_id": pid}, json={**guard(sc), "sequence": 1, "decision": "approve"})
     assert stale.status_code == 409
     done = boss.post(f"{BASE}/scenarios/{sid}/decision", params={"project_id": pid}, json={**guard(sc), "decision": "approve"})
@@ -117,8 +117,8 @@ def test_the_review_lifecycle_and_who_may_decide(world, approved):
 
 def test_a_case_cannot_be_approved_before_its_scenario(world, approved):
     qe, pid = world.user("qe"), world.ids["PA1"]
-    world.grant("ou2", "quality_engineer", "project", pid, permissions=["test_scenarios.approve", "test_cases.approve"])
-    boss = world.user("ou2")
+    world.grant("newbie", "quality_engineer", "project", pid, permissions=["test_scenarios.approve", "test_cases.approve"])
+    boss = world.user("newbie")
     sc = scenario(world, approved).json()
     tc = case(world, sc["scenario_id"]).json()
     tc = qe.post(f"{BASE}/cases/{tc['case_id']}/submit", params={"project_id": pid}, json=guard(tc)).json()
@@ -167,8 +167,8 @@ def test_isolation_between_projects_and_unauthenticated_access(world, approved):
 
 def test_coverage_is_withheld_without_the_permission_to_read_requirements(world, approved):
     pid = world.ids["PA1"]
-    world.grant("ou2", "quality_engineer", "project", pid, restricted=["requirements.read"])
-    blind = world.user("ou2")
+    world.grant("newbie", "quality_engineer", "project", pid, restricted=["requirements.read"])
+    blind = world.user("newbie")
     assert blind.get(f"{BASE}/coverage", params={"project_id": pid}).status_code == 403
     assert blind.get(f"{BASE}/traceability", params={"project_id": pid}).status_code == 403
 
@@ -191,8 +191,8 @@ def test_deleting_a_requirement_removes_its_test_design(world, approved):
     sc = scenario(world, approved).json()
     case(world, sc["scenario_id"])
     assert world.count("test_scenarios") == 1 and world.count("test_cases") == 1
-    world.grant("ou2", "business_analyst", "project", pid, permissions=["requirements.delete"])
-    assert world.user("ou2").delete(f"/api/requirements/{approved['requirement_id']}", params={"project_id": pid}).status_code == 200
+    world.grant("newbie", "business_analyst", "project", pid, permissions=["requirements.delete"])
+    assert world.user("newbie").delete(f"/api/requirements/{approved['requirement_id']}", params={"project_id": pid}).status_code == 200
     assert world.count("test_scenarios") == 0 and world.count("test_cases") == 0
 
 

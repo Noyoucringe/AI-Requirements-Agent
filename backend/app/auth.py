@@ -41,7 +41,7 @@ from .federated import (
     linked,
 )
 from .models import Problem
-from .rbac import Principal, resolve
+from .rbac import Principal, onboarding, resolve
 from .rbac import service as rbac_service
 
 ACTIVE = "active"
@@ -261,25 +261,28 @@ def make_router(cfg):
     router = APIRouter(prefix="/api/auth")
     throttle = Throttle(cfg.auth_max_attempts, cfg.auth_lockout_minutes * 60)
 
-    def issue(response, token):
+    def issue(response, token, secure=False):
         response.set_cookie(
             COOKIE,
             token,
             max_age=int(cfg.auth_session_hours * 3600),
             httponly=True,
             samesite="strict",
-            # Services run on loopback HTTP. Set Secure if the app is ever served over HTTPS.
-            secure=False,
+            # Host-only (no Domain), HttpOnly, and Secure whenever the browser reached us over
+            # HTTPS (the forwarded demonstration origin). Plain loopback HTTP stays non-Secure.
+            secure=secure,
             path="/",
         )
 
-    async def start(db, account, response, provider, identity=None):
+    async def start(db, account, response, provider, identity=None, secure=False):
         """Issue one QCOE session. Every sign-in method ends here, federated included.
 
         For a federated provider the exact identity is confirmed again after the session row
         exists. If it has been unlinked in the meantime the session is removed before it is ever
         returned, so a concurrent unlink cannot be raced into a usable Google-origin session.
         """
+        if (account.get("status") or ACTIVE) != ACTIVE:
+            raise Problem("Your account has been suspended. Contact your administrator.", 403)
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(32)
         issued = datetime.now(UTC)
@@ -305,7 +308,7 @@ def make_router(cfg):
             {"_id": account["_id"]},
             {"$set": {"last_login_provider": provider, "last_login_at": issued}},
         )
-        issue(response, token)
+        issue(response, token, secure)
         account = await db.accounts.find_one({"_id": account["_id"]})
         return {
             "authenticated": True,
@@ -317,6 +320,22 @@ def make_router(cfg):
 
     def verifier(request):
         return request.app.state.verifier
+
+    def secure_request(request):
+        """True when the browser reached the application over HTTPS.
+
+        Forwarded metadata is believed only in demonstration mode, only from a process on this
+        machine (the web gateway), and only for the one configured public host."""
+        if request.url.scheme == "https":
+            return True
+        if not cfg.demo_mode_enabled:
+            return False
+        peer = request.client.host if request.client else ""
+        return (
+            peer in {"127.0.0.1", "::1"}
+            and request.headers.get("x-forwarded-proto", "").lower() == "https"
+            and request.headers.get("x-forwarded-host", "").lower() == cfg.demo_host
+        )
 
     async def invited(db, email, org_id):
         """A still-valid invitation counts only when the onboarding policy lets it bypass the allowlist."""
@@ -417,7 +436,7 @@ def make_router(cfg):
             throttle.fail(key)
             return JSONResponse({"detail": "Incorrect email or password."}, status_code=401)
         throttle.clear(key)
-        return await start(db, account, response, PASSWORD)
+        return await start(db, account, response, PASSWORD, secure=secure_request(request))
 
     @router.post("/federated")
     async def federated(body: Federated, request: Request, response: Response):
@@ -453,7 +472,7 @@ def make_router(cfg):
             throttle.fail(key)
             raise Problem(DENIED, 403)
         throttle.clear(key)
-        return await start(db, account, response, identity.provider, identity)
+        return await start(db, account, response, identity.provider, identity, secure=secure_request(request))
 
     async def register(db, identity, key, org_id):
         """Create an account for a verified identity nobody has linked, if policy allows it.
@@ -515,7 +534,13 @@ def make_router(cfg):
             return account
         created = await db.accounts.find_one({"_id": identity.email})
         # A pre-authorized invitation for exactly this verified address becomes access now.
-        await rbac_service.redeem_invitations(db, created, org_id)
+        redeemed = await rbac_service.redeem_invitations(db, created, org_id)
+        # Without one the account waits for an administrator: record it and notify them. The
+        # account is discoverable from its own state even if this bookkeeping fails.
+        if redeemed:
+            await onboarding.registered(db, org_id, created, notify=False)
+        else:
+            await onboarding.registered(db, org_id, created)
         return created
 
     @router.get("/identities")
@@ -605,7 +630,9 @@ def make_router(cfg):
         token = request.cookies.get(COOKIE)
         if token:
             await db.auth_sessions.delete_one({"_id": digest(token)})
-        response.delete_cookie(COOKIE, path="/", samesite="strict", httponly=True)
+        response.delete_cookie(
+            COOKIE, path="/", samesite="strict", httponly=True, secure=secure_request(request)
+        )
         return {"authenticated": False}
 
     return router

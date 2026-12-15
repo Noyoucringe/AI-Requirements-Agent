@@ -146,6 +146,11 @@ def _describe(account, designated, with_content, owned, rows):
             added.append("explicit organization-wide content permissions (requested with --grant-content)")
         else:
             removed.append("content access to projects owned by other people (grant it explicitly if needed)")
+    elif legacy == "administrator" and owned:
+        # An account holds one role: the owner keeps the project role and gains no second one.
+        removed.append("administration of users and settings (hold it through an explicit Super User)")
+        removed.append("content access to projects owned by other people")
+        removed.append("creating new projects on their own authority (now needs a portfolio-level grant)")
     elif legacy == "administrator":
         added.append("Organization User (view-only; delegated administration only once granted)")
         removed.append("administration of users and settings (hold it through an explicit Super User)")
@@ -194,14 +199,22 @@ async def plan(db, organization_id, super_users=(), grant_content=()):
             existing.add(key)
             rows.append(row)
 
+    # Ownership comes first: an account holds one role, so an owner keeps the owner's role.
+    owners = {p_["project_id"]: p_.get("owner_account_id") async for p_ in db.projects.find({"organization_id": organization_id})}
+    owns = {o for o in owners.values() if o}
     for account in accounts:
         role = account.get("role") or "administrator"
         email = account["_id"]
+        # An account that registered itself with a provider is new, not legacy: it waits for an
+        # administrator instead of being mapped to a role.
+        selfmade = account.get("registration_method") in ("google.com", "microsoft.com") or account.get("onboarded_at")
+        if selfmade and email not in designated:
+            continue
         if email in designated:
             add(_row(account, organization_id, p.ORGANIZATION, organization_id, p.SUPER_USER,
                      p.CONTENT_PERMISSIONS if email in with_content else (), "bootstrap", "migration"))
             notes["super_users"].append(email)
-        elif role == "administrator":
+        elif role == "administrator" and account["account_id"] not in owns:
             add(_row(account, organization_id, p.ORGANIZATION, organization_id, p.ORG_USER, (), "migration", "migration"))
             notes["administrators_to_review"].append(email)
     owned = {}
@@ -210,6 +223,11 @@ async def plan(db, organization_id, super_users=(), grant_content=()):
         holder = next((a for a in accounts if a.get("account_id") == owner), None) if owner else None
         if holder is None:
             notes["unowned_projects"].append(project["project_id"])
+            continue
+        if holder["_id"] in designated:
+            # A Super User does not operate as a Business Analyst. The project stays, with its
+            # history, and needs an operational assignment by the Super User.
+            notes.setdefault("needs_assignment", []).append(project["project_id"])
             continue
         # Ownership is legacy content access, kept apart from any administrative grant above.
         add(_row(holder, organization_id, p.PROJECT, project["project_id"], p.BUSINESS_ANALYST,
@@ -275,6 +293,7 @@ async def apply(db, organization_id, super_users=(), dry_run=False, grant_conten
             {"_id": project["_id"], "created_by": {"$exists": False}}, {"$set": {"created_by": owner}}
         )
     await db.accounts.update_many({"authorization_version": {"$exists": False}}, {"$set": {"authorization_version": 0}})
+    await backfill_primary_roles(db, organization_id)
     # Super Users must remain after the mapping (a workspace with accounts and none is locked out).
     if await db.accounts.estimated_document_count():
         remaining = await db.memberships.count_documents(
@@ -319,13 +338,37 @@ async def bootstrap_super_user(db, organization_id, email):
     held = await db.memberships.find_one(scope)
     if held:
         if held["role_id"] == p.SUPER_USER and held["status"] == "active":
+            await db.accounts.update_one({"account_id": account["account_id"], "primary_role": None}, {"$set": {"primary_role": p.SUPER_USER}})
             return held["membership_id"]
         await db.memberships.update_one(
             {"membership_id": held["membership_id"]},
             {"$set": {"role_id": p.SUPER_USER, "status": "active", "updated_at": now(), "source": "bootstrap"}},
         )
+        await db.accounts.update_one({"account_id": account["account_id"]}, {"$set": {"primary_role": p.SUPER_USER}})
         return held["membership_id"]
     row = _row(account, organization_id, p.ORGANIZATION, organization_id, p.SUPER_USER, (), "bootstrap", "bootstrap")
     await db.memberships.insert_one(dict(row))
-    await db.accounts.update_one({"account_id": account["account_id"]}, {"$inc": {"authorization_version": 1}})
+    await db.accounts.update_one(
+        {"account_id": account["account_id"]}, {"$inc": {"authorization_version": 1}, "$set": {"primary_role": p.SUPER_USER}}
+    )
     return row["membership_id"]
+
+
+async def backfill_primary_roles(db, organization_id):
+    """Record the one approved role of every account that holds exactly one. Additive, idempotent.
+
+    An account holding several roles is left alone (it fails closed until resolved), and one
+    already carrying a primary role is never changed."""
+    changed = 0
+    ids = await db.memberships.distinct("account_id", {"organization_id": organization_id, "current": True})
+    for account_id in ids:
+        roles = await db.memberships.distinct(
+            "role_id", {"account_id": account_id, "organization_id": organization_id, "current": True}
+        )
+        if len(roles) != 1:
+            continue
+        result = await db.accounts.update_one(
+            {"account_id": account_id, "primary_role": None}, {"$set": {"primary_role": roles[0]}}
+        )
+        changed += result.modified_count
+    return changed

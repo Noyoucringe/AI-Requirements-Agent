@@ -253,7 +253,9 @@ def test_a_suspended_account_cannot_keep_using_its_session(workspace):
                 {"_id": A}, {"$set": {"status": "suspended"}}
             )
         assert c.get("/api/settings").status_code == 401
-        assert google(c, verifier, A).status_code == 200  # issuance itself is a separate concern
+        # A suspended account is told so at sign-in and gets no session.
+        refused = google(c, verifier, A)
+        assert refused.status_code == 403 and "suspended" in refused.json()["detail"]
     assert documents(cfg, "accounts", {"_id": A})[0]["status"] == "suspended"
 
 
