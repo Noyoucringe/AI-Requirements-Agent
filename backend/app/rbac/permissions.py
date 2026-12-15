@@ -464,6 +464,17 @@ PERSONA = {
     QCOE_LEADER: "qcoe_leader",
     **dict.fromkeys(PROJECT_ROLES, "project_user"),
 }
+#: The eight supported roles, in the order their workspaces are offered.
+WORKSPACE_ORDER = (
+    SUPER_USER,
+    ORG_USER,
+    PORTFOLIO_OWNER,
+    QCOE_LEADER,
+    BUSINESS_ANALYST,
+    QUALITY_ENGINEER,
+    REVIEWER,
+    PROJECT_MEMBER,
+)
 PERSONA_ORDER = ("organization_admin", "portfolio_owner", "qcoe_leader", "project_user")
 
 

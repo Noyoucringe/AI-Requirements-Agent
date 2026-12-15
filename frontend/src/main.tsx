@@ -31,7 +31,12 @@ import {
   type Page,
   type Prefs,
 } from "./api";
+import { permissionsOf, rememberWorkspace, useAccessMe } from "./access/model";
+import { parseHash, resolveRoute, toHash, type Route } from "./access/route";
 import { Logo, LogoMark } from "./Brand";
+import { WorkspacePage } from "./layouts/WorkspacePage";
+import { WorkspaceSidebar } from "./layouts/WorkspaceSidebar";
+import { WorkspaceSwitcher } from "./layouts/WorkspaceSwitcher";
 import { ControlCenter } from "./ControlCenter";
 import { Generate } from "./Generate";
 import { Help } from "./Help";
@@ -78,7 +83,7 @@ const titles: Record<Page, string> = {
   account: "Account & Security",
   help: "Help & documentation",
 };
-const inStudio = (p: Page) => studio.some((s) => s.page === p);
+const inStudio = (p: Page | "workspace") => studio.some((s) => s.page === p);
 
 function initials(name: string) {
   return (
@@ -92,7 +97,24 @@ function initials(name: string) {
 }
 
 function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) {
-  const [page, setPage] = useState<Page>("control");
+  const [legacyPage, setPage] = useState<Page>("control");
+  const access = useAccessMe();
+  const me = access.me;
+  // Workspaces come from the server's answer; a role named in the address is only a request.
+  const workspaceMode = !!me && me.workspaces.length > 0;
+  const [route, setRoute] = useState<Route | null>(() => parseHash(window.location.hash));
+  useEffect(() => {
+    const onHash = () => setRoute(parseHash(window.location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const resolved = workspaceMode && me ? resolveRoute(me, route) : null;
+  const pageDef = resolved?.def.pages.find((p) => p.key === resolved.page);
+  const held = permissionsOf(me, resolved?.role ?? "");
+  const page: Page | "workspace" = resolved ? (pageDef?.native ?? "workspace") : legacyPage;
+  useEffect(() => {
+    if (resolved && toHash(resolved) !== window.location.hash) window.history.replaceState(null, "", toHash(resolved));
+  }, [resolved?.role, resolved?.page]); // eslint-disable-line react-hooks/exhaustive-deps
   const [sid, setSid] = useState("");
   // The active project survives a reload; only its identifier is stored, never record content.
   const [ctx, setCtx] = useState<Context>(() => ({
@@ -156,7 +178,29 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
   }, []);
   useEffect(loadPrefs, [loadPrefs]);
 
+  function openWorkspacePage(key: string) {
+    if (!resolved) return;
+    const next: Route = { role: resolved.role, page: key };
+    window.history.pushState(null, "", toHash(next));
+    setRoute(next);
+    setNavOpen(false);
+    setMenu(false);
+    window.scrollTo({ top: 0 });
+  }
+  function chooseWorkspace(role: string) {
+    const next: Route = { role, page: "dash" };
+    window.history.pushState(null, "", toHash(next));
+    setRoute(next);
+    setSid("");
+    void rememberWorkspace(role);
+  }
   function go(next: Page) {
+    if (resolved) {
+      // A screen outside this workspace is not reachable from it, whatever a page asks for.
+      const target = resolved.def.pages.find((p) => p.native === next && !p.locked);
+      if (target) openWorkspacePage(target.key);
+      return;
+    }
     setPage(next);
     setNavOpen(false);
     setMenu(false);
@@ -167,13 +211,17 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
   const feature = catalog.features.find((f) => f.feature_id === ctx.feature_id);
   const release = catalog.releases.find((r) => r.release_id === ctx.release_id);
   const name = auth.account?.name ?? "Local workspace";
-  const crumbs = inStudio(page)
-    ? ["Requirements Studio", titles[page]]
+  const crumbs = resolved
+    ? [resolved.def.label, pageDef?.label ?? ""].filter(Boolean)
+    : page === "workspace"
+      ? []
+      : inStudio(page)
+    ? ["Requirements Studio", titles[page as Page]]
     : admin.some((a) => a.page === page)
-      ? ["Administration", titles[page]]
+      ? ["Administration", titles[page as Page]]
       : page === "settings" || page === "account"
-        ? ["Settings", titles[page]]
-        : [titles[page]];
+        ? ["Settings", titles[page as Page]]
+        : [titles[page as Page]];
 
   function navItem({ page: target, label, icon: Icon, soon }: NavItem) {
     return (
@@ -206,10 +254,14 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           </span>
           <span className="org-meta">
             <b>{org?.name ?? "Loading workspace…"}</b>
-            <span>Local workspace</span>
+            <span>{resolved ? resolved.def.label : "Local workspace"}</span>
           </span>
         </div>
         <nav className="nav">
+          {resolved ? (
+            <WorkspaceSidebar def={resolved.def} held={held} current={resolved.page} onOpen={openWorkspacePage} />
+          ) : (
+            <>
           <div className="grp-title">Workspace</div>
           {navItem({ page: "control", label: "Control Center", icon: LayoutDashboard })}
           {navItem({ page: "projects", label: "Projects", icon: Folder })}
@@ -243,6 +295,8 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           {admin.map(navItem)}
           <div className="grp-title">Configuration</div>
           {navItem({ page: "settings", label: "Settings", icon: Settings2 })}
+            </>
+          )}
         </nav>
         <div className="side-foot">
           <button
@@ -269,6 +323,9 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
               </span>
             ))}
           </nav>
+          {me && me.workspaces.length > 0 && resolved && (
+            <WorkspaceSwitcher workspaces={me.workspaces} current={resolved.role} onChoose={chooseWorkspace} />
+          )}
           {project && (
             <span className="ctx-chip hide-sm" title="Current workspace context">
               <FolderTree aria-hidden />
@@ -335,6 +392,39 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
               </Note>
             </div>
           )}
+          {resolved?.denied && (
+            <div className="mb">
+              <Note tone="warn" role="status">
+                {resolved.denied === "workspace"
+                  ? "You do not hold that workspace, so your own workspace is shown."
+                  : "You do not have access to that page, so your workspace home is shown."}
+              </Note>
+            </div>
+          )}
+          {access.error && !me && (
+            <div className="mb">
+              <Note tone="bad" role="alert">
+                Your access could not be loaded: {access.error}{" "}
+                <button type="button" className="btn sm" onClick={access.reload}>
+                  Retry
+                </button>
+              </Note>
+            </div>
+          )}
+          {page === "workspace" && resolved && pageDef && me && (
+            <WorkspacePage
+              def={resolved.def}
+              page={pageDef}
+              held={held}
+              dashboard={{
+                me,
+                catalog,
+                catalogError,
+                catalogLoading,
+                go: openWorkspacePage,
+              }}
+            />
+          )}
           {page === "control" && (
             <ControlCenter
               go={go}
@@ -370,7 +460,7 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
             />
           )}
           {/* Generate stays mounted so recordings, sources and running analyses survive navigation. */}
-          <div hidden={page !== "generate"}>
+          <div hidden={page !== "generate"} {...(page !== "generate" && resolved && !resolved.def.pages.some((x) => x.native === "generate") ? { "data-unavailable": true } : {})}>
             <Generate
               prefs={prefs}
               context={ctx}
@@ -415,7 +505,7 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
             />
           )}
           {page === "help" && <Help />}
-          <Previews page={page} />
+          {page !== "workspace" && <Previews page={page} />}
         </main>
       </div>
       {leaving && (

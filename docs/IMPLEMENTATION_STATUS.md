@@ -1,5 +1,9 @@
 # Implementation status
 
+## Phase C: eight role workspaces (15 December 2026)
+
+Each supported role has its own workspace definition (navigation, pages, actions, permissions, dashboard) under `frontend/src/workspaces/`, selected from `GET /api/access/me` (`workspaces`, `workspace_role`) with a switcher for people holding several roles; `PUT /api/access/workspace` accepts `role_id`. Addresses are requests only: unheld workspaces and pages without permission fall back to the person's home with a notice. Unbuilt pages are marked planned and show no figures; withheld figures are dashes. See [WORKSPACES.md](WORKSPACES.md). Not yet done: wiring administration pages to their APIs (Phase D) and the planned pages (Phase E). Checks: 76 frontend tests, tsc, eslint, build; 50 focused backend tests, ruff. The shell integration (`main.tsx`) was not exercised in a browser.
+
 ## Phase B: eight-role structure (15 December 2026)
 
 QE Lead is retired; the supported roles are Organization Super User, Organization User, Portfolio Owner, QCoE Leader, Business Analyst, Quality Engineer, Reviewer and Project Member. A stored QE Lead membership is never dropped silently: `migration.retired_qe_lead_memberships` lists them and `migration.convert_qe_lead` converts each to Quality Engineer plus the five explicit permissions QE Lead added, so no authority is lost or gained (not mapped to Reviewer, which would transfer approval authority). The live database holds no memberships, so none exist there. Registry, presets, generated matrix, documents and tests updated; 58 focused backend tests and ruff passed.

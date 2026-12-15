@@ -1,0 +1,22 @@
+import { LockedPage, PlannedPage } from "../components/shared/PlannedPage";
+import type { DashboardProps, PageDef, WorkspaceDef } from "../workspaces/types";
+
+/** The body for a workspace page that has no existing screen: its dashboard, a lock, or a plan. */
+export function WorkspacePage({
+  def,
+  page,
+  held,
+  dashboard,
+}: {
+  def: WorkspaceDef;
+  page: PageDef;
+  held: Set<string>;
+  dashboard: Omit<DashboardProps, "def" | "held">;
+}) {
+  if (page.locked) return <LockedPage page={page} />;
+  if (page.key === def.home) {
+    const Dashboard = def.Dashboard;
+    return <Dashboard def={def} held={held} {...dashboard} />;
+  }
+  return <PlannedPage page={page} held={held} role={def.label} />;
+}

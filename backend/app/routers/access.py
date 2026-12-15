@@ -90,6 +90,10 @@ async def me(request: Request):
     preference = await db.user_preferences.find_one({"_id": who.account_id}) if who.kind == "account" else None
     chosen = (preference or {}).get("last_workspace")
     workspace = chosen if chosen in personas else (personas[0] if personas else None)
+    workspaces = who.workspaces() if who.kind == "account" else []
+    ids = [w["role_id"] for w in workspaces]
+    chosen_role = (preference or {}).get("last_workspace_role")
+    workspace_role = chosen_role if chosen_role in ids else (ids[0] if ids else None)
     return {
         "account": {
             "account_id": who.account_id,
@@ -105,6 +109,9 @@ async def me(request: Request):
         "memberships": memberships,
         "personas": personas,
         "workspace": workspace,
+        # One workspace per role the person holds. Choosing one selects a view only.
+        "workspaces": workspaces,
+        "workspace_role": workspace_role,
         "capabilities": {
             "organization": sorted(who.permissions_at(org_scope)),
             "portfolios": await portfolio_rows(db, who),
@@ -115,7 +122,8 @@ async def me(request: Request):
 
 
 class Workspace(Strict):
-    persona: Literal["organization_admin", "portfolio_owner", "qcoe_leader", "project_user"]
+    persona: Literal["organization_admin", "portfolio_owner", "qcoe_leader", "project_user"] | None = None
+    role_id: str | None = None
 
 
 @router.put("/workspace", dependencies=[Depends(Authorize(member=True))])
@@ -126,12 +134,22 @@ async def choose_workspace(body: Workspace, request: Request):
     view: permissions never depend on it.
     """
     who = principal_of(request)
-    if who.kind != "account" or body.persona not in who.personas():
+    if (body.persona is None) == (body.role_id is None):
+        raise Problem("Choose exactly one of persona or role_id.", 422)
+    if who.kind != "account":
         raise Problem("You do not have access to that workspace.", 403)
+    if body.role_id is not None:
+        if body.role_id not in {w["role_id"] for w in who.workspaces()}:
+            raise Problem("You do not have access to that workspace.", 403)
+        field, value = "last_workspace_role", body.role_id
+    else:
+        if body.persona not in who.personas():
+            raise Problem("You do not have access to that workspace.", 403)
+        field, value = "last_workspace", body.persona
     await request.app.state.store.db.user_preferences.update_one(
-        {"_id": who.account_id}, {"$set": {"last_workspace": body.persona, "updated_at": now()}}, upsert=True
+        {"_id": who.account_id}, {"$set": {field: value, "updated_at": now()}}, upsert=True
     )
-    return {"workspace": body.persona}
+    return {"workspace": value}
 
 
 class Preference(Strict):

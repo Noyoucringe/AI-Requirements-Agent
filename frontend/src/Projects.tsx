@@ -27,7 +27,7 @@ import { AlignmentBar, Drawer, Empty, Note, PageHeader, Panel, Status, useToast 
 export type Context = { project_id: string; feature_id: string; release_id: string };
 export const emptyContext: Context = { project_id: "", feature_id: "", release_id: "" };
 type Kind = "projects" | "features" | "releases";
-type Catalog = Record<Kind, CatalogEntry[]>;
+export type Catalog = Record<Kind, CatalogEntry[]>;
 const kinds: Kind[] = ["projects", "features", "releases"];
 const keys = { projects: "project_id", features: "feature_id", releases: "release_id" } as const;
 const labels = { projects: "Project", features: "Feature", releases: "Release" };

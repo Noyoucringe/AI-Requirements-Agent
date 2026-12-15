@@ -510,3 +510,6 @@ a{color:var(--accent-text)}a:hover{color:var(--accent-strong)}
 .quality-dimensions .bar { display: block; width: 100%; margin-bottom: .55rem; }
 .quality-panel details ul { padding-inline-start: 1.2rem; }
 .quality-panel details li { margin-block: .4rem; }
+
+.ws-switch{max-width:210px;flex:0 1 210px}
+.ws-switch .select{height:34px}

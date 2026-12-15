@@ -484,6 +484,7 @@ VALIDATORS = {
         _id=S,
         theme={"enum": ["light", "dark", None]},
         last_workspace=OPT_S,
+        last_workspace_role=OPT_S,
         updated_at=DATE,
     ),
     "llm_requests": doc(["provider"], provider=S, session_id=OPT_S, requirement_id=S, kind=S),

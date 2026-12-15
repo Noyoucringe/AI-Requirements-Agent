@@ -1,0 +1,28 @@
+# Role-based workspaces
+
+The application offers one workspace per supported role: Organization Super User, Organization User, Portfolio Owner, QCoE Leader, Business Analyst, Quality Engineer, Reviewer and Project Member. A workspace is a view. It never grants access: every operation is authorized on the server from the person's memberships.
+
+## How a workspace is chosen
+
+1. After sign-in the client calls `GET /api/access/me`. The answer lists the person's active memberships, `workspaces` (one entry per role held, in the fixed role order) and `workspace_role` (the remembered or first workspace).
+2. The client opens that workspace. A person with several roles gets a switcher that lists only the roles they hold. `PUT /api/access/workspace` with `role_id` remembers the choice and refuses a role the person does not hold.
+3. The address carries `#/<role>/<page>`. It is a request only: an address naming a workspace the person does not hold, or a page whose permission is missing or that is locked for the role, returns to the person's own workspace home with a notice.
+4. An account with no memberships sees an explanation, not a workspace. A local operator with authentication disabled keeps the original navigation.
+
+## Where things live
+
+| Path | Purpose |
+| --- | --- |
+| `frontend/src/access/` | `model.ts` (the `/access/me` types, per-role permissions) and `route.ts` (address parsing and authorization of a route) |
+| `frontend/src/workspaces/<role>/index.tsx` | One folder per role: its navigation and pages, available actions, permissions and dashboard |
+| `frontend/src/workspaces/registry.ts`, `types.ts` | The eight definitions and their shared types |
+| `frontend/src/layouts/` | Sidebar, workspace switcher and the body of a workspace page |
+| `frontend/src/components/shared/` | Shared dashboard frame, planned-page notice, figure helpers |
+
+A page either opens an existing, working screen (`native`) or is shown as planned. A planned page states that plainly, lists the actions it will offer with the permission each needs, and shows no numbers. Dashboard figures come only from data the caller may read; a withheld figure is a dash, never zero.
+
+## Current status
+
+The Business Analyst workspace reuses the existing generation, review, approved, rejected and history screens. Administration pages open the existing "coming soon" previews until their APIs are wired. Test design, coverage, traceability, reports, Ask Your Project, access requests and project-member activity are planned and marked as such.
+
+`backend/tests/test_workspace_permissions.py` fails when a workspace names a permission the server does not define.

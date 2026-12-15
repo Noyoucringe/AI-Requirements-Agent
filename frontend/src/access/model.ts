@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, errorMessage, json } from "../api";
+
+export type RoleId =
+  | "organization_super_user"
+  | "organization_user"
+  | "portfolio_owner"
+  | "qcoe_leader"
+  | "business_analyst"
+  | "quality_engineer"
+  | "reviewer"
+  | "project_member";
+
+export type Membership = {
+  membership_id: string;
+  role_id: string;
+  role_label: string;
+  scope_type: "organization" | "portfolio" | "project";
+  scope_id: string;
+  scope_name?: string | null;
+  permissions: string[];
+};
+export type ProjectCapability = {
+  project_id: string;
+  name: string;
+  portfolio_id: string | null;
+  lifecycle_status: string;
+  unassigned: boolean;
+  permissions: string[];
+};
+export type PortfolioCapability = { portfolio_id: string; name: string; status: string; permissions: string[] };
+
+/** The answer of GET /api/access/me. Every field is the server's; nothing here grants access. */
+export type AccessMe = {
+  account: { account_id: string | null; email?: string | null; name: string; status?: string };
+  organization: { organization_id: string; name: string };
+  trusted: string | null;
+  pending_access: boolean;
+  migration_required: boolean;
+  memberships: Membership[];
+  personas: string[];
+  workspaces: { role_id: string; label: string }[];
+  workspace_role: string | null;
+  capabilities: {
+    organization: string[];
+    portfolios: PortfolioCapability[];
+    projects: ProjectCapability[];
+  };
+};
+
+/** Permissions the person holds through memberships of one role: the workspace's permissions. */
+export function permissionsOf(me: AccessMe | null, role: string): Set<string> {
+  const held = new Set<string>();
+  for (const m of me?.memberships ?? []) if (m.role_id === role) for (const p of m.permissions) held.add(p);
+  return held;
+}
+
+export function scopesOf(me: AccessMe | null, role: string): Membership[] {
+  return (me?.memberships ?? []).filter((m) => m.role_id === role);
+}
+
+/** True when the set holds at least one of the listed permissions, or the list is empty. */
+export function holdsAny(held: Set<string>, anyOf?: string[]) {
+  return !anyOf?.length || anyOf.some((p) => held.has(p));
+}
+
+export function useAccessMe() {
+  const [me, setMe] = useState<AccessMe | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(() => {
+    setLoading(true);
+    api<AccessMe>("/access/me")
+      .then((x) => {
+        setMe(x);
+        setError("");
+      })
+      .catch((e) => {
+        setMe(null);
+        setError(errorMessage(e));
+      })
+      .finally(() => setLoading(false));
+  }, []);
+  useEffect(load, [load]);
+  return { me, error, loading, reload: load };
+}
+
+/** Remember the workspace choice. The server validates it against the roles actually held. */
+export function rememberWorkspace(role: string) {
+  return api("/access/workspace", json({ role_id: role }, "PUT")).catch(
+    () => undefined,
+  );
+}

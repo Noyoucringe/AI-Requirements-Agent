@@ -600,3 +600,25 @@ def test_project_metadata_access_does_not_leak_requirement_or_analysis_statistic
     # The signed-in summary carries capabilities, not statistics.
     me = world.user("ou").get("/api/access/me").json()
     assert all("counts" not in x for x in me["capabilities"]["projects"])
+
+
+def test_workspaces_follow_the_roles_held_and_choosing_one_never_adds_access(world):
+    su = world.user("su")
+    me = su.get("/api/access/me").json()
+    assert [w["role_id"] for w in me["workspaces"]] == ["organization_super_user"]
+    assert me["workspace_role"] == "organization_super_user"
+    # A second role at another scope offers a second workspace, in the fixed role order.
+    world.grant("ba", "quality_engineer", "project", world.ids["PA2"])
+    both = world.user("ba")
+    roles = [w["role_id"] for w in both.get("/api/access/me").json()["workspaces"]]
+    assert roles == ["business_analyst", "quality_engineer"]
+    before = both.get("/api/access/me").json()["capabilities"]
+    assert both.put("/api/access/workspace", json={"role_id": "quality_engineer"}).status_code == 200
+    after = both.get("/api/access/me").json()
+    assert after["workspace_role"] == "quality_engineer" and after["capabilities"] == before
+    # Roles the person does not hold, and ambiguous requests, are refused.
+    assert both.put("/api/access/workspace", json={"role_id": "organization_super_user"}).status_code == 403
+    assert both.put("/api/access/workspace", json={"role_id": "reviewer"}).status_code == 403
+    assert both.put("/api/access/workspace", json={}).status_code == 422
+    assert both.put("/api/access/workspace", json={"role_id": "reviewer", "persona": "project_user"}).status_code == 422
+    assert both.get("/api/access/me").json()["workspace_role"] == "quality_engineer"

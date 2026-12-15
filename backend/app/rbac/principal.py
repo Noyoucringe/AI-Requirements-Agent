@@ -174,6 +174,15 @@ class Principal:
     def role_ids(self):
         return sorted({g.role_id for g in self.grants})
 
+    def workspaces(self):
+        """One entry per role held, in the fixed order of the eight supported roles."""
+        held = {g.role_id for g in self.grants}
+        return [
+            {"role_id": r, "label": p.ROLES[r].label}
+            for r in p.WORKSPACE_ORDER
+            if r in held
+        ]
+
     def personas(self):
         found = {p.PERSONA[g.role_id] for g in self.grants if g.role_id in p.PERSONA}
         return [x for x in p.PERSONA_ORDER if x in found]
