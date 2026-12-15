@@ -1,22 +1,9 @@
-import { ClipboardCheck, FileSearch, GitCompare, History as HistoryIcon, Inbox, LayoutDashboard, ScanSearch, TestTube2, User, Stamp } from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { sumCount } from "../../components/shared/figures";
+import { FileSearch, GitCompare, History as HistoryIcon, Inbox, LayoutDashboard, ScanSearch, TestTube2, User } from "lucide-react";
+import { ReviewerDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { catalog, catalogLoading, held } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="Review overview"
-      description="Items assigned to you for review, and the decisions you are authorized to make."
-      tiles={[
-        { icon: Inbox, label: "Awaiting review", value: sumCount(catalog, "pending", catalogLoading) },
-        { icon: ClipboardCheck, label: "Approved", value: sumCount(catalog, "approved", catalogLoading) },
-        { icon: Stamp, label: "Decision authority", value: held.has("requirements.approve") || held.has("actions.approve") ? "Granted" : "Review only" },
-      ]}
-    />
-  );
+  return <ReviewerDashboard props={props} />;
 }
 
 export const reviewer: WorkspaceDef = {

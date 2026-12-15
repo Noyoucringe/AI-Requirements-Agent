@@ -1,26 +1,9 @@
-import {
-  Building2, ClipboardList, FolderTree, KeyRound, LayoutDashboard, Network, Plug, ScrollText, ShieldCheck,
-  SlidersHorizontal, User, UserCog, Users, Layers,
-} from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { projectCount } from "../../components/shared/figures";
+import { Building2, ClipboardList, KeyRound, LayoutDashboard, Network, Plug, ScrollText, SlidersHorizontal, User, UserCog, Users } from "lucide-react";
+import { OrganizationControlCenter } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { me, catalog, catalogLoading } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="Organization dashboard"
-      description="Organization structure, people, portfolios, integrations and governance."
-      tiles={[
-        { icon: Layers, label: "Portfolios", value: me.capabilities.portfolios.length },
-        { icon: FolderTree, label: "Projects", value: projectCount(catalog, catalogLoading) },
-        { icon: Users, label: "Your memberships", value: me.memberships.length },
-        { icon: ShieldCheck, label: "Pending access migration", value: me.migration_required ? "Yes" : "No" },
-      ]}
-    />
-  );
+  return <OrganizationControlCenter props={props} delegated={false} />;
 }
 
 export const organizationSuperUser: WorkspaceDef = {
@@ -32,7 +15,7 @@ export const organizationSuperUser: WorkspaceDef = {
   permissions: ["organization.manage_structure", "organization_users.create", "portfolios.create", "audit.read", "integrations.manage", "settings.manage"],
   Dashboard,
   pages: [
-    { key: "dash", label: "Organization dashboard", group: "Overview", icon: LayoutDashboard, native: "control", purpose: "Organization overview.", actions: [{ label: "Create project", requires: "projects.create", opens: "portfolios" }] },
+    { key: "dash", label: "Control Center", group: "Overview", icon: LayoutDashboard, purpose: "Organization overview.", actions: [] },
     { key: "structure", label: "Organization structure", group: "Overview", icon: Network, view: { kind: "structure" }, anyOf: ["organization.read", "organization.manage_structure"], purpose: "Customers, business units and portfolios as one hierarchy.", actions: [{ label: "Add business unit", requires: "organization.manage_structure" }, { label: "Archive a node", requires: "organization.manage_structure" }] },
     { key: "customers", label: "Customers and units", group: "Administration", icon: Building2, view: { kind: "structure" }, anyOf: ["organization.manage_structure"], purpose: "Create and edit customers and business units.", actions: [{ label: "Add customer", requires: "organization.manage_structure" }] },
     { key: "users", label: "Users and roles", group: "Administration", icon: Users, view: { kind: "people", family: "organization_users" }, anyOf: ["organization_users.read"], purpose: "Invite people, assign roles and review access.", actions: [{ label: "Invite a user", requires: "organization_users.create" }, { label: "Revoke access", requires: "organization_users.revoke" }] },

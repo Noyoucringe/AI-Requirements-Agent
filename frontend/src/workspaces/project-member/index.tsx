@@ -1,22 +1,9 @@
 import { Activity, CheckSquare, FileText, FolderTree, LayoutDashboard, Lock, TestTube2, User, Briefcase } from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { projectCount, sumCount } from "../../components/shared/figures";
+import { MemberDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { catalog, catalogLoading } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="Project overview"
-      description="Read-only view of your projects, their requirements and test artifacts."
-      tiles={[
-        { icon: FolderTree, label: "My projects", value: projectCount(catalog, catalogLoading) },
-        { icon: FileText, label: "Requirements", value: sumCount(catalog, "total", catalogLoading) },
-        { icon: CheckSquare, label: "Approved", value: sumCount(catalog, "approved", catalogLoading) },
-      ]}
-    />
-  );
+  return <MemberDashboard props={props} />;
 }
 
 export const projectMember: WorkspaceDef = {

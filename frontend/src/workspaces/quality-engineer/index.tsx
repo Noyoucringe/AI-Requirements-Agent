@@ -1,23 +1,9 @@
-import { CheckCircle2, FlaskConical, GitBranch, LayoutDashboard, ListChecks, Send, ShieldCheck, TestTube2, User, FolderTree, FileCheck2 } from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { projectCount, sumCount } from "../../components/shared/figures";
+import { CheckCircle2, FlaskConical, GitBranch, LayoutDashboard, ListChecks, Send, ShieldCheck, TestTube2, User, FileCheck2 } from "lucide-react";
+import { EngineerDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { catalog, catalogLoading } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="Test design overview"
-      description="Approved requirements, scenarios, test cases, coverage and traceability."
-      tiles={[
-        { icon: FolderTree, label: "My projects", value: projectCount(catalog, catalogLoading) },
-        { icon: CheckCircle2, label: "Approved requirements", value: sumCount(catalog, "approved", catalogLoading) },
-        { icon: TestTube2, label: "Scenarios", value: "–", note: "Test design is not built yet" },
-        { icon: ListChecks, label: "Test cases", value: "–", note: "Test design is not built yet" },
-      ]}
-    />
-  );
+  return <EngineerDashboard props={props} />;
 }
 
 export const qualityEngineer: WorkspaceDef = {

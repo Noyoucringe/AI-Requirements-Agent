@@ -1,24 +1,9 @@
-import { CheckCircle2, ClipboardList, FileSearch, FileText, FolderTree, GitCompare, Inbox, LayoutDashboard, MessageCircleQuestion, Send, Sparkles, User, History as HistoryIcon, Gauge } from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { projectCount, sumCount } from "../../components/shared/figures";
+import { CheckCircle2, ClipboardList, FileSearch, GitCompare, LayoutDashboard, MessageCircleQuestion, Send, Sparkles, User, History as HistoryIcon, Gauge } from "lucide-react";
+import { AnalystDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { catalog, catalogLoading } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="My workbench"
-      description="Discovery, requirement authoring and review submission for your projects."
-      tiles={[
-        { icon: FolderTree, label: "My projects", value: projectCount(catalog, catalogLoading) },
-        { icon: FileText, label: "Requirements", value: sumCount(catalog, "total", catalogLoading) },
-        { icon: Inbox, label: "Awaiting review", value: sumCount(catalog, "pending", catalogLoading) },
-        { icon: CheckCircle2, label: "Approved", value: sumCount(catalog, "approved", catalogLoading) },
-        { icon: Sparkles, label: "Analyses", value: sumCount(catalog, "analyses", catalogLoading) },
-      ]}
-    />
-  );
+  return <AnalystDashboard props={props} />;
 }
 
 export const businessAnalyst: WorkspaceDef = {

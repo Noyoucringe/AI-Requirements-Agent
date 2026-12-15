@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { holdsAny, permissionsOf, type AccessMe, type Membership } from "./access/model";
 import { authorizedWorkspaces, pageAllowed, parseHash, resolveRoute, toHash, visiblePages } from "./access/route";
 import { WorkspacePage } from "./layouts/WorkspacePage";
@@ -169,6 +169,10 @@ describe("navigation and switching", () => {
 });
 
 describe("dashboards", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([])));
+  });
+  afterEach(() => vi.unstubAllGlobals());
   const catalog = (counts?: Record<string, number>) => ({
     ...empty,
     projects: [{ project_id: "P1", name: "Synthetic project", counts }],
@@ -186,9 +190,9 @@ describe("dashboards", () => {
         dashboard={{ me: m, catalog: catalog() as never, catalogError: "", catalogLoading: false, go: () => {} }}
       />,
     );
-    expect(screen.getByRole("region", { name: `${def.label} metrics` })).toBeTruthy();
+    expect(screen.getByRole("region", { name: `${def.label} figures` })).toBeTruthy();
     // A project whose requirement counts are withheld never contributes a zero.
-    const values = [...screen.getByRole("region", { name: `${def.label} metrics` }).querySelectorAll(".m-v")].map((n) => n.textContent);
+    const values = [...screen.getByRole("region", { name: `${def.label} figures` }).querySelectorAll(".stat-v")].map((n) => n.textContent);
     expect(values.length).toBeGreaterThan(0);
   });
 
@@ -203,8 +207,8 @@ describe("dashboards", () => {
         dashboard={{ me: m, catalog: catalog({}) as never, catalogError: "", catalogLoading: false, go: () => {} }}
       />,
     );
-    const total = screen.getAllByText("Requirements").find((el) => el.closest(".metric"))!.closest(".metric")!;
-    expect(total.querySelector(".m-v")?.textContent).toBe("–");
+    const total = screen.getAllByText("Requirements").find((el) => el.closest(".stat"))!.closest(".stat")!;
+    expect(total.querySelector(".stat-v")?.textContent).toBe("–");
   });
 
   it("reports a failed load as unavailable and a page that is not built as planned", () => {

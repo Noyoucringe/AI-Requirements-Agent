@@ -1,5 +1,5 @@
 import { Lock } from "lucide-react";
-import { pageAllowed, visiblePages } from "../access/route";
+import { isBuilt, pageAllowed, visiblePages } from "../access/route";
 import type { WorkspaceDef } from "../workspaces/types";
 
 /** The navigation of one workspace. Groups and items come from that workspace's own definition. */
@@ -30,7 +30,7 @@ export function WorkspaceSidebar({
                 <button
                   key={p.key}
                   type="button"
-                  className={"ni" + (current === p.key ? " on" : "") + (!ok || (!p.native && !p.view && p.key !== def.home) ? " dim" : "")}
+                  className={"ni" + (current === p.key ? " on" : "") + (!ok || !isBuilt(p, def) ? " dim" : "")}
                   aria-current={current === p.key ? "page" : undefined}
                   aria-disabled={!ok || undefined}
                   title={ok ? p.label : p.locked}
@@ -39,7 +39,7 @@ export function WorkspaceSidebar({
                   <Icon aria-hidden />
                   <span className="lbl">{p.label}</span>
                   {!ok && <Lock className="lbl" aria-hidden />}
-                  {ok && !p.native && !p.view && p.key !== def.home && <span className="soon">Soon</span>}
+                  {ok && !isBuilt(p, def) && <span className="soon">Soon</span>}
                 </button>
               );
             })}

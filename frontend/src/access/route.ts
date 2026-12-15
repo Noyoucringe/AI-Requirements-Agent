@@ -22,6 +22,14 @@ export function authorizedWorkspaces(me: AccessMe | null): WorkspaceDef[] {
   return WORKSPACES.filter((w) => held.has(w.role));
 }
 
+/** Existing screens that are only a preview of a planned module, so they never count as built. */
+const PREVIEW_NATIVES = new Set(["org", "users", "integrations", "governance", "security"]);
+
+/** True when a page opens a working screen or view, or is the workspace's own dashboard. */
+export function isBuilt(page: PageDef, def: WorkspaceDef) {
+  return page.key === def.home || !!page.view || (!!page.native && !PREVIEW_NATIVES.has(page.native));
+}
+
 /** A page may be opened when it is not locked and at least one of its permissions is held. */
 export function pageAllowed(page: PageDef, held: Set<string>) {
   return !page.locked && holdsAny(held, page.anyOf);

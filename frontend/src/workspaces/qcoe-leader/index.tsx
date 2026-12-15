@@ -1,23 +1,9 @@
-import { AlertTriangle, BarChart3, ClipboardCheck, FileBarChart, FolderTree, Gauge, GitBranch, LayoutDashboard, Lock, MessageSquare, ShieldCheck, User, Eye } from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { projectCount, sumCount } from "../../components/shared/figures";
+import { AlertTriangle, BarChart3, ClipboardCheck, FileBarChart, Gauge, GitBranch, LayoutDashboard, Lock, MessageSquare, ShieldCheck, User, Eye } from "lucide-react";
+import { QcoeDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { catalog, catalogLoading } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="Project overview"
-      description="Quality insight for the projects assigned to you. Read and review only."
-      tiles={[
-        { icon: FolderTree, label: "Assigned projects", value: projectCount(catalog, catalogLoading) },
-        { icon: Gauge, label: "Requirements", value: sumCount(catalog, "total", catalogLoading) },
-        { icon: ClipboardCheck, label: "Awaiting review", value: sumCount(catalog, "pending", catalogLoading) },
-        { icon: ShieldCheck, label: "Approved", value: sumCount(catalog, "approved", catalogLoading) },
-      ]}
-    />
-  );
+  return <QcoeDashboard props={props} />;
 }
 
 export const qcoeLeader: WorkspaceDef = {
@@ -29,7 +15,7 @@ export const qcoeLeader: WorkspaceDef = {
   permissions: ["requirements.read", "requirements.review", "quality.read", "coverage.read", "traceability.read", "project_ask.use", "reports.read"],
   Dashboard,
   pages: [
-    { key: "dash", label: "Project overview", group: "Quality intelligence", icon: LayoutDashboard, purpose: "Overview of your assigned projects.", actions: [] },
+    { key: "dash", label: "Quality overview", group: "Quality intelligence", icon: LayoutDashboard, purpose: "Overview of your assigned projects.", actions: [] },
     { key: "readiness", label: "Requirement readiness", group: "Quality intelligence", icon: BarChart3, native: "approved", anyOf: ["requirements.read"], purpose: "Requirement readiness and clarification state.", actions: [{ label: "Open approved requirements", requires: "requirements.read", opens: "readiness" }] },
     { key: "quality", label: "Quality indicators", group: "Quality intelligence", icon: Gauge, anyOf: ["quality.read"], purpose: "Quality indicators by dimension.", actions: [] },
     { key: "coverage", label: "Coverage intelligence", group: "Quality intelligence", icon: ShieldCheck, view: { kind: "testdesign", panel: "coverage" }, anyOf: ["coverage.read"], purpose: "Coverage of expected behaviour by test design.", actions: [] },

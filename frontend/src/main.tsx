@@ -32,6 +32,7 @@ import {
   type Prefs,
 } from "./api";
 import { permissionsOf, projectIdsForRole, rememberWorkspace, useAccessMe } from "./access/model";
+import { ACCOUNT_KEY, forgetPreviousAccount } from "./access/session";
 import { parseHash, resolveRoute, toHash, type Route } from "./access/route";
 import { Logo, LogoMark } from "./Brand";
 import { WorkspacePage } from "./layouts/WorkspacePage";
@@ -108,7 +109,12 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  const resolved = workspaceMode && me ? resolveRoute(me, route) : null;
+  // The address, remembered project and open analysis belong to whoever last used this browser.
+  // For a different account they are dropped, so one person's route never reaches the next. This
+  // clears state only: the route guard still validates whatever address is requested afterwards.
+  const mine = me?.account.account_id ?? null;
+  const sameAccount = !!mine && localStorage.getItem(ACCOUNT_KEY) === mine;
+  const resolved = workspaceMode && me ? resolveRoute(me, sameAccount ? route : null) : null;
   const pageDef = resolved?.def.pages.find((p) => p.key === resolved.page);
   const held = permissionsOf(me, resolved?.role ?? "");
   const scopedIds = projectIdsForRole(me, resolved?.role ?? "");
@@ -132,6 +138,14 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
     if (next.project_id !== ctx.project_id) setSid("");
     setCtx(next);
   };
+  useEffect(() => {
+    if (!mine || localStorage.getItem(ACCOUNT_KEY) === mine) return;
+    forgetPreviousAccount();
+    localStorage.setItem(ACCOUNT_KEY, mine);
+    setRoute(null);
+    setSid("");
+    setCtx(emptyContext);
+  }, [mine]);
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [warn, setWarn] = useState("");
   const [busyGenerate, setBusyGenerate] = useState(false);
@@ -617,6 +631,8 @@ function Root() {
         api("/auth/logout", { method: "POST" })
           .catch(() => undefined)
           .finally(() => {
+            forgetPreviousAccount();
+            localStorage.removeItem(ACCOUNT_KEY);
             setCsrf(null);
             setAuth((a) => ({
               authenticated: false,

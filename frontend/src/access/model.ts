@@ -113,3 +113,12 @@ export function projectIdsForRole(me: AccessMe | null, role: string): Set<string
   }
   return ids;
 }
+
+/** Portfolios a workspace speaks for: all of them for an organization-wide role, else those named. */
+export function portfoliosForRole(me: AccessMe | null, role: string): PortfolioCapability[] {
+  const scopes = scopesOf(me, role);
+  if (scopes.some((m) => m.scope_type === "organization")) return me?.capabilities.portfolios ?? [];
+  return (me?.capabilities.portfolios ?? []).filter((p) =>
+    scopes.some((m) => m.scope_type === "portfolio" && m.scope_id === p.portfolio_id),
+  );
+}

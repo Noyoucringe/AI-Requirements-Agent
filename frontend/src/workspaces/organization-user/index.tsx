@@ -1,22 +1,9 @@
-import { ClipboardList, FolderTree, LayoutDashboard, Lock, Plug, ScrollText, User, UserPlus, Users, Briefcase, Layers } from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { projectCount } from "../../components/shared/figures";
+import { ClipboardList, FolderTree, LayoutDashboard, Lock, Plug, ScrollText, User, UserPlus, Users, Briefcase } from "lucide-react";
+import { OrganizationControlCenter } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { me, catalog, catalogLoading } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="Delegated overview"
-      description="Administration within the portfolios and projects delegated to you."
-      tiles={[
-        { icon: Layers, label: "Portfolios in scope", value: me.capabilities.portfolios.length },
-        { icon: FolderTree, label: "Projects in scope", value: projectCount(catalog, catalogLoading) },
-        { icon: Users, label: "Delegations", value: me.memberships.filter((m) => m.role_id === "organization_user").length },
-      ]}
-    />
-  );
+  return <OrganizationControlCenter props={props} delegated />;
 }
 
 export const organizationUser: WorkspaceDef = {

@@ -17,7 +17,8 @@ The application offers one workspace per supported role: Organization Super User
 | `frontend/src/workspaces/<role>/index.tsx` | One folder per role: its navigation and pages, available actions, permissions and dashboard |
 | `frontend/src/workspaces/registry.ts`, `types.ts` | The eight definitions and their shared types |
 | `frontend/src/layouts/` | Sidebar, workspace switcher and the body of a workspace page |
-| `frontend/src/components/shared/` | Shared dashboard frame, planned-page notice, figure helpers |
+| `frontend/src/dashboards/` | Each role's own dashboard (`roles.tsx`), shared figure tiles, work-area tiles and row lists (`parts.tsx`), and the loaders for people and test-design figures (`data.ts`) |
+| `frontend/src/components/shared/` | Planned-page notice and figure helpers |
 
 A page either opens an existing, working screen (`native`) or is shown as planned. A planned page states that plainly, lists the actions it will offer with the permission each needs, and shows no numbers. Dashboard figures come only from data the caller may read; a withheld figure is a dash, never zero.
 
@@ -34,3 +35,13 @@ A page may carry `view: { kind: "testdesign", panel }` with panel `scenarios`, `
 The Business Analyst workspace reuses the existing generation, review, approved, rejected and history screens. Administration pages are wired (Phase D). Test design (scenarios, cases, criteria mapping, submit and review), coverage and traceability are wired (Phase E) as `testdesign` views, limited per project by the permissions the server reports. Reports, Ask Your Project, access requests, version comparison and project-member activity are planned and marked as such.
 
 `backend/tests/test_workspace_permissions.py` fails when a workspace names a permission the server does not define.
+
+## Dashboards
+
+Every workspace has its own dashboard, not a generic metrics page. The two organization roles share the Organization Control Center (the Organization User's is titled "Delegated overview"); the other six each have their own layout of headline figures, work-area tiles and a "needs attention" list.
+
+- Figures are limited by the **active workspace's own permissions and scope**. A person who is both Organization Super User and Business Analyst sees no requirement counts on the Super User dashboard; those appear only in the Business Analyst workspace.
+- Tiles open the existing working pages. A page that is only a preview of a planned module is tagged Planned on its tile and Soon in the sidebar.
+- A figure the role may not read, or that failed to load, is a dash with the reason beneath it, never zero. Figures with no data source yet (for example pending portfolio actions) are dashes marked planned.
+- Super User and Organization User dashboards offer no Generate or Review Requirements actions.
+- When a different account signs in on the same browser, the previous account's address and remembered project are dropped. Route guards are unchanged: an address the person does not hold still falls back to their own workspace with a notice.

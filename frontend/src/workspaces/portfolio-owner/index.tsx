@@ -1,23 +1,9 @@
-import { AlertTriangle, BarChart3, ClipboardCheck, FileBarChart, FolderTree, Gauge, Layers, LayoutDashboard, User, UserPlus, Users, Briefcase } from "lucide-react";
-import { RoleDashboard } from "../../components/shared/RoleDashboard";
-import { projectCount, sumCount } from "../../components/shared/figures";
+import { AlertTriangle, BarChart3, ClipboardCheck, FileBarChart, FolderTree, Layers, LayoutDashboard, User, UserPlus, Users, Briefcase } from "lucide-react";
+import { PortfolioDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
 function Dashboard(props: DashboardProps) {
-  const { me, catalog, catalogLoading } = props;
-  return (
-    <RoleDashboard
-      props={props}
-      title="Quality overview"
-      description="Your portfolios, their projects and what is waiting for a decision."
-      tiles={[
-        { icon: Layers, label: "My portfolios", value: me.capabilities.portfolios.length },
-        { icon: FolderTree, label: "Assigned projects", value: projectCount(catalog, catalogLoading) },
-        { icon: ClipboardCheck, label: "Awaiting review", value: sumCount(catalog, "pending", catalogLoading) },
-        { icon: Gauge, label: "Approved requirements", value: sumCount(catalog, "approved", catalogLoading) },
-      ]}
-    />
-  );
+  return <PortfolioDashboard props={props} />;
 }
 
 export const portfolioOwner: WorkspaceDef = {
@@ -29,7 +15,7 @@ export const portfolioOwner: WorkspaceDef = {
   permissions: ["portfolios.read", "portfolios.update", "projects.create", "portfolio_users.create", "actions.approve"],
   Dashboard,
   pages: [
-    { key: "dash", label: "Quality overview", group: "Portfolio", icon: LayoutDashboard, purpose: "Overview of your portfolios.", actions: [] },
+    { key: "dash", label: "My portfolio", group: "Portfolio", icon: LayoutDashboard, purpose: "Overview of your portfolios.", actions: [] },
     { key: "portfolios", label: "My portfolios", group: "Portfolio", icon: Briefcase, anyOf: ["portfolios.read"], purpose: "Your portfolios and their details.", actions: [{ label: "Edit portfolio", requires: "portfolios.update" }] },
     { key: "projects", label: "Assigned projects", group: "Portfolio", icon: FolderTree, native: "projects", anyOf: ["projects.read"], purpose: "Projects in your portfolios.", actions: [{ label: "Create project", requires: "projects.create", opens: "projects" }] },
     { key: "readiness", label: "Project readiness", group: "Portfolio", icon: BarChart3, anyOf: ["quality.read"], purpose: "Readiness by project from requirement and test-design data.", actions: [] },
