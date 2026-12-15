@@ -1,5 +1,9 @@
 # Implementation status
 
+## Phase B: eight-role structure (15 December 2026)
+
+QE Lead is retired; the supported roles are Organization Super User, Organization User, Portfolio Owner, QCoE Leader, Business Analyst, Quality Engineer, Reviewer and Project Member. A stored QE Lead membership is never dropped silently: `migration.retired_qe_lead_memberships` lists them and `migration.convert_qe_lead` converts each to Quality Engineer plus the five explicit permissions QE Lead added, so no authority is lost or gained (not mapped to Reviewer, which would transfer approval authority). The live database holds no memberships, so none exist there. Registry, presets, generated matrix, documents and tests updated; 58 focused backend tests and ruff passed.
+
 ## Milestone 1.2: restoring workspace access (15 December 2026)
 
 **Root cause.** The live `requirements_agent` database is at schema 8 but holds no memberships: starting the API created the role structure, and the explicit migration (`backend/migrate_rbac.py --apply`) was never run. Every account therefore signed in with `pending_access` and `migration_required`; catalog lists returned 200 with `[]`, `/api/settings` returned 403, and the dashboard read the empty answers as zero projects. Projects, requirements, revisions, analyses and embeddings were intact (2 projects, 43 requirements, 53 revisions, 11 analyses, 30 embeddings).

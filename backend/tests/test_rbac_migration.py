@@ -322,3 +322,38 @@ def test_the_mapping_is_additive_for_a_database_with_no_accounts(provider_server
     finally:
         with MongoClient(cfg.mongodb_uri.get_secret_value()) as mongo:
             mongo.drop_database(cfg.mongodb_database)
+
+
+def test_the_supported_structure_is_eight_roles_without_qe_lead():
+    assert sorted(p.ROLES) == sorted(
+        ["organization_super_user", "organization_user", "portfolio_owner", "qcoe_leader",
+         "business_analyst", "quality_engineer", "reviewer", "project_member"]
+    )
+    assert p.role(p.RETIRED_QE_LEAD) is None
+    assert p.RETIRED_QE_LEAD not in p.PROJECT_ROLES
+
+
+def test_a_stored_qe_lead_membership_is_listed_kept_then_converted_without_changing_authority(legacy):
+    migrate = legacy.run(lambda db: migration.apply(db, legacy.org(), [ADMIN]))
+    assert migrate["dry_run"] is False
+    member = legacy.rows("accounts", {"_id": OTHER_ADMIN})[0]
+    row = migration._row(member, legacy.org(), "project", legacy.project, p.RETIRED_QE_LEAD, ["requirements.read"], "manual", "test")
+    with legacy.mongo() as mongo:
+        mongo[legacy.cfg.mongodb_database].memberships.insert_one(row)
+        mongo[legacy.cfg.mongodb_database].roles.insert_one(
+            {"role_id": p.RETIRED_QE_LEAD, "label": "QE Lead", "description": "retired", "scope_types": ["project"],
+             "presets": {"project": []}, "family": "project_users", "protected": False, "updated_at": datetime.now(UTC)}
+        )
+    listed = legacy.run(migration.retired_qe_lead_memberships)
+    assert [x["membership_id"] for x in listed] == [row["membership_id"]]
+    # Reseeding keeps the definition while a membership still refers to it, and nothing is revoked.
+    legacy.run(migration.seed_roles)
+    assert legacy.rows("roles", {"role_id": p.RETIRED_QE_LEAD})
+    assert legacy.rows("memberships", {"membership_id": row["membership_id"]})[0]["status"] == "active"
+    converted = legacy.run(migration.convert_qe_lead)
+    assert converted == [row["membership_id"]]
+    after = legacy.rows("memberships", {"membership_id": row["membership_id"]})[0]
+    assert after["role_id"] == p.QUALITY_ENGINEER and after["converted_from"] == p.RETIRED_QE_LEAD
+    assert set(p.QE_LEAD_AUTHORITY) <= set(after["permissions"]) and "requirements.review" not in after["permissions"]
+    assert legacy.rows("roles", {"role_id": p.RETIRED_QE_LEAD}) == []
+    assert legacy.run(migration.convert_qe_lead) == []

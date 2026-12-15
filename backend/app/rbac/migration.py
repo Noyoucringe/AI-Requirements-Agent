@@ -61,6 +61,57 @@ async def seed_roles(db):
             },
             upsert=True,
         )
+    # A retired role definition is removed only when nothing refers to it. A membership that still
+    # names it is never silently dropped: it keeps its definition row until it is converted.
+    if not await retired_qe_lead_memberships(db):
+        await db.roles.delete_one({"role_id": p.RETIRED_QE_LEAD})
+
+
+async def retired_qe_lead_memberships(db):
+    """Read-only: memberships (any status) that still name the retired QE Lead role."""
+    found = []
+    async for row in db.memberships.find({"role_id": p.RETIRED_QE_LEAD}):
+        found.append(
+            {
+                "membership_id": row["membership_id"],
+                "account_id": row.get("account_id"),
+                "scope_type": row.get("scope_type"),
+                "scope_id": row.get("scope_id"),
+                "status": row.get("status"),
+                "permissions": sorted(row.get("permissions") or ()),
+            }
+        )
+    return found
+
+
+async def convert_qe_lead(db, actor_id="migration"):
+    """Convert each QE Lead membership to Quality Engineer, keeping exactly its authority.
+
+    The membership gains the five permissions QE Lead added (``QE_LEAD_AUTHORITY``) as explicit
+    grants, so nobody loses access and nobody gains approval authority they did not have. They are
+    NOT mapped to Reviewer: Reviewer carries ``requirements.review`` and lacks the traceability and
+    export permissions. Idempotent; the account's authorization version is bumped so sessions
+    pick the change up. Callers on a live database must hold a verified backup first.
+    """
+    converted = []
+    async for row in db.memberships.find({"role_id": p.RETIRED_QE_LEAD}):
+        merged = sorted(set(row.get("permissions") or ()) | set(p.QE_LEAD_AUTHORITY))
+        await db.memberships.update_one(
+            {"_id": row["_id"], "role_id": p.RETIRED_QE_LEAD},
+            {
+                "$set": {
+                    "role_id": p.QUALITY_ENGINEER,
+                    "permissions": merged,
+                    "converted_from": p.RETIRED_QE_LEAD,
+                    "converted_by": actor_id,
+                    "updated_at": now(),
+                }
+            },
+        )
+        await db.accounts.update_one({"account_id": row.get("account_id")}, {"$inc": {"authorization_version": 1}})
+        converted.append(row["membership_id"])
+    await seed_roles(db)
+    return converted
 
 
 def _row(account, organization_id, scope_type, scope_id, role_id, permissions, source, by):

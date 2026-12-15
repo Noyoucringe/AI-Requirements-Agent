@@ -24,7 +24,6 @@ COLUMNS = (
     ("QCoE Leader", p.QCOE_LEADER, p.PROJECT),
     ("Business Analyst", p.BUSINESS_ANALYST, p.PROJECT),
     ("Quality Engineer", p.QUALITY_ENGINEER, p.PROJECT),
-    ("QE Lead", p.QE_LEAD, p.PROJECT),
     ("Reviewer", p.REVIEWER, p.PROJECT),
     ("Project Member", p.PROJECT_MEMBER, p.PROJECT),
 )

@@ -22,11 +22,12 @@ QCOE_LEADER = "qcoe_leader"
 PORTFOLIO_OWNER = "portfolio_owner"
 BUSINESS_ANALYST = "business_analyst"
 QUALITY_ENGINEER = "quality_engineer"
-QE_LEAD = "qe_lead"
+#: Retired role. The identifier survives only so that stored memberships can be found and converted.
+RETIRED_QE_LEAD = "qe_lead"
 REVIEWER = "reviewer"
 PROJECT_MEMBER = "project_member"
 
-PROJECT_ROLES = (BUSINESS_ANALYST, QUALITY_ENGINEER, QE_LEAD, REVIEWER, PROJECT_MEMBER)
+PROJECT_ROLES = (BUSINESS_ANALYST, QUALITY_ENGINEER, REVIEWER, PROJECT_MEMBER)
 
 # Permission groups. Each permission is declared once with a one-line meaning.
 _GROUPS = {
@@ -264,9 +265,13 @@ _QE = _pick(
     "reports.read",
     "actions.read",
 )
-_QE_LEAD = _QE | _pick(
+#: What the retired QE Lead role added to Quality Engineer. It is no longer a role preset; the
+#: permissions stay grantable one by one so that an existing QE Lead membership can be converted
+#: to Quality Engineer with exactly this authority (see migration.convert_qe_lead).
+QE_LEAD_AUTHORITY = (
     "test_scenarios.review", "test_cases.review", "traceability.confirm", "reports.export", "actions.review"
 )
+_QE_LEAD_EXTRAS = _pick(*QE_LEAD_AUTHORITY)
 _REVIEWER = _READ_ONLY_WORK | _pick(
     "requirements.review",
     "test_scenarios.review",
@@ -300,7 +305,7 @@ _PORTFOLIO_OWNER_PROJECT = _READ_ONLY_WORK | _pick(
     "audit.read",
 ) | _PROJECT_USERS_ADMIN
 
-_PRESET_UNION = _BA | _QE_LEAD | _REVIEWER | _MEMBER | _QCOE | _pick("actions.assign", "actions.approve")
+_PRESET_UNION = _BA | _QE | _QE_LEAD_EXTRAS | _REVIEWER | _MEMBER | _QCOE | _pick("actions.assign", "actions.approve")
 
 _define(
     Role(
@@ -422,16 +427,6 @@ _define(
         "Reads requirements; generates and maintains test scenarios and cases; inspects "
         "coverage and traceability.",
         {PROJECT: _QE},
-        "project_users",
-    )
-)
-_define(
-    Role(
-        QE_LEAD,
-        "QE Lead",
-        "Quality Engineer plus review of test-design work. Preset is a conservative default "
-        "pending business approval.",
-        {PROJECT: _QE_LEAD},
         "project_users",
     )
 )

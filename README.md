@@ -49,7 +49,7 @@ Access is stored as **memberships**: one account, one scope (organization, portf
 | Organization User | organization, portfolio, project | Administers portfolio and project users in the scope it is given |
 | Portfolio Owner | portfolio | Manages one portfolio and its people |
 | QCoE Leader | project | Reviews quality and requirements; administers nobody |
-| Business Analyst, Quality Engineer, QE Lead, Reviewer, Project Member | project | Work inside assigned projects |
+| Business Analyst, Quality Engineer, Reviewer, Project Member | project | Work inside assigned projects |
 
 The enforced permissions are in the generated [permission matrix](docs/ROLE_PERMISSION_MATRIX.md). The reasoning is in [role workflow specification](docs/ROLE_WORKFLOW_SPECIFICATION.md) and [RBAC architecture](docs/RBAC_ARCHITECTURE.md).
 

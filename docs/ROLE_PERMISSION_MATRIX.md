@@ -10,106 +10,106 @@ Permissions inherit downward only: a grant at the organization applies to every 
 
 ## Organization
 
-| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | QE Lead | Reviewer | Project Member |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `organization.read` | View the organization and its structure. | ● | ● |  |  |  |  |  |  |  |  |  |
-| `organization.manage_structure` | Manage clients, business units and the organization hierarchy. | ● |  |  |  |  |  |  |  |  |  |  |
-| `organization_users.read` | View organization users and their access. | ● | ● |  |  |  |  |  |  |  |  |  |
-| `organization_users.create` | Create organization users. | ● |  |  |  |  |  |  |  |  |  |  |
-| `organization_users.update_permissions` | Change organization users' permissions. | ● |  |  |  |  |  |  |  |  |  |  |
-| `organization_users.revoke` | Revoke organization users' access or deactivate accounts. | ● |  |  |  |  |  |  |  |  |  |  |
-| `organization_users.restore` | Restore revoked organization users. | ● |  |  |  |  |  |  |  |  |  |  |
-| `organization_users.remove_access` | Remove organization users' access. | ● |  |  |  |  |  |  |  |  |  |  |
+| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `organization.read` | View the organization and its structure. | ● | ● |  |  |  |  |  |  |  |  |
+| `organization.manage_structure` | Manage clients, business units and the organization hierarchy. | ● |  |  |  |  |  |  |  |  |  |
+| `organization_users.read` | View organization users and their access. | ● | ● |  |  |  |  |  |  |  |  |
+| `organization_users.create` | Create organization users. | ● |  |  |  |  |  |  |  |  |  |
+| `organization_users.update_permissions` | Change organization users' permissions. | ● |  |  |  |  |  |  |  |  |  |
+| `organization_users.revoke` | Revoke organization users' access or deactivate accounts. | ● |  |  |  |  |  |  |  |  |  |
+| `organization_users.restore` | Restore revoked organization users. | ● |  |  |  |  |  |  |  |  |  |
+| `organization_users.remove_access` | Remove organization users' access. | ● |  |  |  |  |  |  |  |  |  |
 
 ## Portfolio
 
-| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | QE Lead | Reviewer | Project Member |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `portfolios.read` | View portfolios. | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `portfolios.create` | Create portfolios. | ● |  |  |  |  |  |  |  |  |  |  |
-| `portfolios.update` | Edit portfolio details and status. | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `portfolios.assign_owner` | Assign portfolio owners. | ● |  |  |  |  |  |  |  |  |  |  |
-| `portfolio_users.read` | View portfolio users (portfolio owners, QCoE leaders). | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `portfolio_users.create` | Create portfolio users. | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `portfolio_users.update_permissions` | Change portfolio users' permissions. | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `portfolio_users.revoke` | Revoke portfolio users' access. | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `portfolio_users.restore` | Restore revoked portfolio users. | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `portfolio_users.remove_access` | Remove portfolio users' access. | ● |  | ● |  | ● |  |  |  |  |  |  |
+| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `portfolios.read` | View portfolios. | ● |  | ● |  | ● |  |  |  |  |  |
+| `portfolios.create` | Create portfolios. | ● |  |  |  |  |  |  |  |  |  |
+| `portfolios.update` | Edit portfolio details and status. | ● |  | ● |  | ● |  |  |  |  |  |
+| `portfolios.assign_owner` | Assign portfolio owners. | ● |  |  |  |  |  |  |  |  |  |
+| `portfolio_users.read` | View portfolio users (portfolio owners, QCoE leaders). | ● |  | ● |  | ● |  |  |  |  |  |
+| `portfolio_users.create` | Create portfolio users. | ● |  | ● |  | ● |  |  |  |  |  |
+| `portfolio_users.update_permissions` | Change portfolio users' permissions. | ● |  | ● |  | ● |  |  |  |  |  |
+| `portfolio_users.revoke` | Revoke portfolio users' access. | ● |  | ● |  | ● |  |  |  |  |  |
+| `portfolio_users.restore` | Restore revoked portfolio users. | ● |  | ● |  | ● |  |  |  |  |  |
+| `portfolio_users.remove_access` | Remove portfolio users' access. | ● |  | ● |  | ● |  |  |  |  |  |
 
 ## Project
 
-| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | QE Lead | Reviewer | Project Member |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `projects.read` | View project metadata, features and releases. | ● |  | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `projects.create` | Create projects. | ● |  | ● |  | ● |  |  |  |  |  |  |
-| `projects.update` | Edit project, feature and release metadata. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `projects.activate` | Confirm project setup and activate or archive a project. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `projects.assign_users` | Open the project's user assignment workflow. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `projects.delete` | Permanently delete a project, feature or release and its work. | ● |  |  |  |  |  |  |  |  |  |  |
-| `project_users.read` | View project users. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `project_users.create` | Create project users. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `project_users.update_permissions` | Change project users' permissions. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `project_users.revoke` | Revoke project users' access. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `project_users.restore` | Restore revoked project users. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `project_users.remove_access` | Remove project users' access. | ● |  | ● | ● | ● |  |  |  |  |  |  |
+| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `projects.read` | View project metadata, features and releases. | ● |  | ● | ● | ● | ● | ● | ● | ● | ● |
+| `projects.create` | Create projects. | ● |  | ● |  | ● |  |  |  |  |  |
+| `projects.update` | Edit project, feature and release metadata. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `projects.activate` | Confirm project setup and activate or archive a project. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `projects.assign_users` | Open the project's user assignment workflow. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `projects.delete` | Permanently delete a project, feature or release and its work. | ● |  |  |  |  |  |  |  |  |  |
+| `project_users.read` | View project users. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `project_users.create` | Create project users. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `project_users.update_permissions` | Change project users' permissions. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `project_users.revoke` | Revoke project users' access. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `project_users.restore` | Restore revoked project users. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `project_users.remove_access` | Remove project users' access. | ● |  | ● | ● | ● |  |  |  |  |  |
 
 ## Requirement intelligence
 
-| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | QE Lead | Reviewer | Project Member |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `discovery.read` | View discovery sessions, sources and candidate requirements. |  |  |  |  | ● | ● | ● |  |  | ● | ● |
-| `discovery.create` | Add source material to a discovery session. |  |  |  |  |  |  | ● |  |  |  |  |
-| `discovery.generate` | Run AI extraction (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |  |
-| `discovery.promote` | Promote reviewed candidates to the Requirements Register. |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.read` | View requirements, evidence, evaluations and history. |  |  |  |  | ● | ● | ● | ● | ● | ● | ● |
-| `requirements.create` | Create requirements manually. |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.edit` | Edit requirement content and clarifications. |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.import` | Import requirements. |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.export` | Export requirements. |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.submit_review` | Submit requirements for review. |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.review` | Review assigned requirements and add review comments. |  |  |  |  | ● | ● |  |  |  | ● |  |
-| `requirements.approve` | Approve any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |  |
-| `requirements.reject` | Reject any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |  |
-| `requirements.request_changes` | Request changes on any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |  |
-| `requirements.rewrite` | Request an AI rewrite proposal (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.reevaluate` | Re-run AI evaluation (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |  |
-| `requirements.delete` | Permanently delete requirements and analyses. |  |  |  |  |  |  |  |  |  |  |  |
+| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `discovery.read` | View discovery sessions, sources and candidate requirements. |  |  |  |  | ● | ● | ● |  | ● | ● |
+| `discovery.create` | Add source material to a discovery session. |  |  |  |  |  |  | ● |  |  |  |
+| `discovery.generate` | Run AI extraction (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |
+| `discovery.promote` | Promote reviewed candidates to the Requirements Register. |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.read` | View requirements, evidence, evaluations and history. |  |  |  |  | ● | ● | ● | ● | ● | ● |
+| `requirements.create` | Create requirements manually. |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.edit` | Edit requirement content and clarifications. |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.import` | Import requirements. |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.export` | Export requirements. |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.submit_review` | Submit requirements for review. |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.review` | Review assigned requirements and add review comments. |  |  |  |  | ● | ● |  |  | ● |  |
+| `requirements.approve` | Approve any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |
+| `requirements.reject` | Reject any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |
+| `requirements.request_changes` | Request changes on any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |
+| `requirements.rewrite` | Request an AI rewrite proposal (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.reevaluate` | Re-run AI evaluation (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |
+| `requirements.delete` | Permanently delete requirements and analyses. |  |  |  |  |  |  |  |  |  |  |
 
 ## Quality engineering
 
-| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | QE Lead | Reviewer | Project Member |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `test_scenarios.read` | View test scenarios. |  |  |  |  | ● | ● | ● | ● | ● | ● | ● |
-| `test_scenarios.generate` | Generate test scenarios. |  |  |  |  |  |  |  | ● | ● |  |  |
-| `test_scenarios.edit` | Edit test scenarios. |  |  |  |  |  |  |  | ● | ● |  |  |
-| `test_scenarios.review` | Review test scenarios. |  |  |  |  | ● | ● |  |  | ● | ● |  |
-| `test_scenarios.approve` | Approve test scenarios. |  |  |  |  |  |  |  |  |  |  |  |
-| `test_cases.read` | View test cases. |  |  |  |  | ● | ● | ● | ● | ● | ● | ● |
-| `test_cases.generate` | Generate test cases. |  |  |  |  |  |  |  | ● | ● |  |  |
-| `test_cases.edit` | Edit test cases. |  |  |  |  |  |  |  | ● | ● |  |  |
-| `test_cases.review` | Review test cases. |  |  |  |  | ● | ● |  |  | ● | ● |  |
-| `test_cases.approve` | Approve test cases. |  |  |  |  |  |  |  |  |  |  |  |
-| `coverage.read` | View coverage intelligence. |  |  |  |  | ● | ● | ● | ● | ● | ● | ● |
-| `coverage.evaluate` | Evaluate coverage. |  |  |  |  |  |  |  | ● | ● |  |  |
-| `traceability.read` | View traceability links. |  |  |  |  | ● | ● | ● | ● | ● | ● | ● |
-| `traceability.confirm` | Confirm traceability links. |  |  |  |  |  |  |  |  | ● |  |  |
-| `quality.read` | View the project quality snapshot. |  |  |  |  | ● | ● | ● | ● | ● | ● | ● |
-| `project_ask.use` | Ask questions of the project. |  |  |  |  | ● | ● | ● | ● | ● | ● |  |
-| `reports.read` | View reports. |  |  |  |  | ● | ● | ● | ● | ● | ● | ● |
-| `reports.export` | Export reports. |  |  |  |  | ● | ● |  |  | ● |  |  |
+| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `test_scenarios.read` | View test scenarios. |  |  |  |  | ● | ● | ● | ● | ● | ● |
+| `test_scenarios.generate` | Generate test scenarios. |  |  |  |  |  |  |  | ● |  |  |
+| `test_scenarios.edit` | Edit test scenarios. |  |  |  |  |  |  |  | ● |  |  |
+| `test_scenarios.review` | Review test scenarios. |  |  |  |  | ● | ● |  |  | ● |  |
+| `test_scenarios.approve` | Approve test scenarios. |  |  |  |  |  |  |  |  |  |  |
+| `test_cases.read` | View test cases. |  |  |  |  | ● | ● | ● | ● | ● | ● |
+| `test_cases.generate` | Generate test cases. |  |  |  |  |  |  |  | ● |  |  |
+| `test_cases.edit` | Edit test cases. |  |  |  |  |  |  |  | ● |  |  |
+| `test_cases.review` | Review test cases. |  |  |  |  | ● | ● |  |  | ● |  |
+| `test_cases.approve` | Approve test cases. |  |  |  |  |  |  |  |  |  |  |
+| `coverage.read` | View coverage intelligence. |  |  |  |  | ● | ● | ● | ● | ● | ● |
+| `coverage.evaluate` | Evaluate coverage. |  |  |  |  |  |  |  | ● |  |  |
+| `traceability.read` | View traceability links. |  |  |  |  | ● | ● | ● | ● | ● | ● |
+| `traceability.confirm` | Confirm traceability links. |  |  |  |  |  |  |  |  |  |  |
+| `quality.read` | View the project quality snapshot. |  |  |  |  | ● | ● | ● | ● | ● | ● |
+| `project_ask.use` | Ask questions of the project. |  |  |  |  | ● | ● | ● | ● | ● |  |
+| `reports.read` | View reports. |  |  |  |  | ● | ● | ● | ● | ● | ● |
+| `reports.export` | Export reports. |  |  |  |  | ● | ● |  |  |  |  |
 
 ## Governance
 
-| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | QE Lead | Reviewer | Project Member |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `actions.read` | View assigned actions and approvals. | ● |  | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `actions.assign` | Assign review and approval actions. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `actions.review` | Comment on assigned actions. |  |  |  |  | ● | ● |  |  | ● | ● |  |
-| `actions.approve` | Decide assigned actions (approve, reject, request changes). |  |  |  |  | ● |  |  |  |  |  |  |
-| `integrations.read` | View enterprise integrations. | ● | ● | ● |  |  |  |  |  |  |  |  |
-| `integrations.manage` | Configure enterprise integrations. | ● |  |  |  |  |  |  |  |  |  |  |
-| `audit.read` | View audit events in scope. | ● |  | ● | ● | ● |  |  |  |  |  |  |
-| `settings.manage` | Change shared provider settings and spending limits. | ● |  |  |  |  |  |  |  |  |  |  |
+| Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `actions.read` | View assigned actions and approvals. | ● |  | ● | ● | ● | ● | ● | ● | ● | ● |
+| `actions.assign` | Assign review and approval actions. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `actions.review` | Comment on assigned actions. |  |  |  |  | ● | ● |  |  | ● |  |
+| `actions.approve` | Decide assigned actions (approve, reject, request changes). |  |  |  |  | ● |  |  |  |  |  |
+| `integrations.read` | View enterprise integrations. | ● | ● | ● |  |  |  |  |  |  |  |
+| `integrations.manage` | Configure enterprise integrations. | ● |  |  |  |  |  |  |  |  |  |
+| `audit.read` | View audit events in scope. | ● |  | ● | ● | ● |  |  |  |  |  |
+| `settings.manage` | Change shared provider settings and spending limits. | ● |  |  |  |  |  |  |  |  |  |
 
 ## Permissions in no preset
 
@@ -121,18 +121,18 @@ These exist in the registry but no role grants them by default. They are given o
 - `requirements.request_changes`: Request changes on any requirement in scope (direct authority).
 - `test_cases.approve`: Approve test cases.
 - `test_scenarios.approve`: Approve test scenarios.
+- `traceability.confirm`: Confirm traceability links.
 
 ## Who may assign and delegate
 
 | Role | Administered by family | May assign roles | May delegate (explicit permissions) |
 |---|---|---|---|
-| `organization_super_user` | `organization_users` | `business_analyst`, `organization_user`, `portfolio_owner`, `project_member`, `qcoe_leader`, `qe_lead`, `quality_engineer`, `reviewer` | every content permission |
-| `organization_user` | `organization_users` | `business_analyst`, `portfolio_owner`, `project_member`, `qcoe_leader`, `qe_lead`, `quality_engineer`, `reviewer` | every content permission |
-| `portfolio_owner` | `portfolio_users` | `business_analyst`, `project_member`, `qcoe_leader`, `qe_lead`, `quality_engineer`, `reviewer` | 33 content permissions |
+| `organization_super_user` | `organization_users` | `business_analyst`, `organization_user`, `portfolio_owner`, `project_member`, `qcoe_leader`, `quality_engineer`, `reviewer` | every content permission |
+| `organization_user` | `organization_users` | `business_analyst`, `portfolio_owner`, `project_member`, `qcoe_leader`, `quality_engineer`, `reviewer` | every content permission |
+| `portfolio_owner` | `portfolio_users` | `business_analyst`, `project_member`, `qcoe_leader`, `quality_engineer`, `reviewer` | 33 content permissions |
 | `qcoe_leader` | `portfolio_users` | none | none |
 | `business_analyst` | `project_users` | none | none |
 | `quality_engineer` | `project_users` | none | none |
-| `qe_lead` | `project_users` | none | none |
 | `reviewer` | `project_users` | none | none |
 | `project_member` | `project_users` | none | none |
 
@@ -146,6 +146,5 @@ These exist in the registry but no role grants them by default. They are given o
 | `qcoe_leader` | project |
 | `business_analyst` | project |
 | `quality_engineer` | project |
-| `qe_lead` | project |
 | `reviewer` | project |
 | `project_member` | project |

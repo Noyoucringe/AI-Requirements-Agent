@@ -59,7 +59,6 @@ The scope chain is project → portfolio → organization. `ResourceScope(organi
 | QCoE Leader | project | nobody | read and review |
 | Business Analyst | project | nobody | discovery, requirement authoring |
 | Quality Engineer | project | nobody | test design |
-| QE Lead | project | nobody | test design and review |
 | Reviewer | project | nobody | read and review; decision rights (`actions.approve`, requirement decisions) only when granted explicitly |
 | Project Member | project | nobody | read only |
 
@@ -153,7 +152,8 @@ Retrieval receives the caller's authorized project set and filters by `project_i
 * The audit log is not database-immutable.
 * Invitations are redeemed through Google registration or by an existing account with a verified linked identity, and no email is sent.
 * Project counts in catalog listings are aggregate metadata.
-* QE Lead, Reviewer and Project Member presets are conservative defaults pending business approval.
+* Reviewer and Project Member presets are conservative defaults pending business approval.
+* The supported structure is eight roles. QE Lead was retired: a stored QE Lead membership is never dropped silently. `migration.retired_qe_lead_memberships` lists them (read-only) and `migration.convert_qe_lead` converts each to Quality Engineer plus the five explicit permissions QE Lead added (`test_scenarios.review`, `test_cases.review`, `traceability.confirm`, `reports.export`, `actions.review`), so authority is neither lost nor increased. They are deliberately not mapped to Reviewer, which carries `requirements.review` and lacks the traceability and export permissions. Until converted, such a membership grants nothing (unknown roles fail closed) and its role definition is kept. The live database holds no memberships, so none exist there.
 * A legacy owner keeps rights over the projects they owned, but can no longer create projects on their own authority.
 * A designated Super User holds no content permissions after migration unless the operator passes `--grant-content`; a bootstrap account that must work in everyone's projects needs that, or an explicit grant from another administrator.
 * Background jobs are revalidated at three points but do not carry a propagated principal (section 11).

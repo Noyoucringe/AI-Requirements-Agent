@@ -14,9 +14,9 @@ The prototype logs in as one of five **workspaces**, selected by a role drop-dow
 | Organization User | Organization User | Organization, portfolio or project | Creates portfolio and project users, assigns permissions and manages portfolio-user access inside the scope the Super User assigned. |
 | Portfolio Owner | Portfolio Owner | Portfolio | Manages one portfolio, creates portfolio users, allocates project access and reviews portfolio-level actions. |
 | QCoE Leader | QCoE Leader (client or stakeholder) | Project | Reviews quality, requirements and test design in assigned projects. Administers nobody. |
-| Project User | Business Analyst, Quality Engineer, QE Lead, Reviewer, Project Member | Project | Works inside assigned projects. What a person may do depends on their individual role and grants. |
+| Project User | Business Analyst, Quality Engineer, Reviewer, Project Member | Project | Works inside assigned projects. What a person may do depends on their individual role and grants. |
 
-The prototype names five project-level roles in its headings ("BA / QE / Reviewer / Member") and the brief adds **QE Lead**. The prototype's only project-user rows are a Business Analyst and a Quality Engineer, so QE Lead, Reviewer and Project Member permissions are not defined by it. See the ambiguities in section 9.
+The prototype names five project-level roles in its headings ("BA / QE / Reviewer / Member") and the supported structure has eight roles (QE Lead was retired). The prototype's only project-user rows are a Business Analyst and a Quality Engineer, so Reviewer and Project Member permissions are not defined by it. See the ambiguities in section 9.
 
 ## 2. Resource scopes
 
@@ -97,18 +97,18 @@ Rules that hold for every role:
 
 Content actions by role (presets; an administrator may add or remove individual content permissions):
 
-| Action | BA | QE | QE Lead | Reviewer | Member | QCoE Leader | Portfolio Owner |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| View requirements and discovery | yes | requirements | yes | yes | yes | yes | yes |
-| Add sources, run extraction, promote candidates | yes | no | no | no | no | no | no |
-| Create, edit, rewrite, reevaluate requirements | yes | no | no | no | no | no | no |
-| Submit for review | yes | no | no | no | no | no | no |
-| Review requirements and add comments | no | no | no | yes | no | yes | yes |
-| Approve, reject, request changes (direct) | grant only | grant only | grant only | grant only | grant only | grant only | grant only |
-| Approve an assigned action | no | no | no | grant only | no | no | yes |
-| Generate and edit test scenarios and cases | no | yes | yes | no | no | no | no |
-| Review test design | no | no | yes | yes | no | yes | yes |
-| Read coverage, traceability, quality, reports | yes | yes | yes | yes | yes | yes | yes |
+| Action | BA | QE | Reviewer | Member | QCoE Leader | Portfolio Owner |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| View requirements and discovery | yes | requirements | yes | yes | yes | yes |
+| Add sources, run extraction, promote candidates | yes | no | no | no | no | no |
+| Create, edit, rewrite, reevaluate requirements | yes | no | no | no | no | no |
+| Submit for review | yes | no | no | no | no | no |
+| Review requirements and add comments | no | no | yes | no | yes | yes |
+| Approve, reject, request changes (direct) | grant only | grant only | grant only | grant only | grant only | grant only |
+| Approve an assigned action | no | no | grant only | no | no | yes |
+| Generate and edit test scenarios and cases | no | yes | no | no | no | no |
+| Review test design | no | no | yes | no | yes | yes |
+| Read coverage, traceability, quality, reports | yes | yes | yes | yes | yes | yes |
 
 "grant only" means no preset contains the permission: it comes from an explicit grant or from the migration of a legacy project owner. A Reviewer in particular reviews assigned artifacts but decides only after an administrator explicitly grants decision permissions (provisional policy, Milestone 1.1). The exact content is in the generated matrix.
 
@@ -182,7 +182,7 @@ These are shown in the prototype with sample data or a toast. They must not be t
 | 3 | The brief says the QCoE Leader is created by the organization administrator, with no scope. | A QCoE Leader is bound to specific projects. It holds no organization or portfolio authority, and is not an administrator. |
 | 4 | Portfolio Owner "creates portfolio users" and allocates project access; the prototype does not say whether this includes other Portfolio Owners. | No. Creating a Portfolio Owner needs `portfolios.assign_owner`, which only the Super User holds. A Portfolio Owner may add QCoE Leaders and project roles in their own portfolio. |
 | 5 | Super User and Org User have no requirement permissions in the prototype. | They hold none by default; they administer access and structure, and may delegate grantable content permissions inside their scope without exercising them. The legacy migration gives the designated Super User no content permissions either; project ownership is preserved separately as a project-scoped membership, and organization-wide content needs the explicit `--grant-content` choice. |
-| 6 | Permissions of QE Lead, Reviewer and Project Member are not defined by the prototype. | Conservative presets, pending business confirmation (see the matrix). |
+| 6 | Permissions of Reviewer and Project Member are not defined by the prototype. | Conservative presets, pending business confirmation (see the matrix). |
 | 7 | Who may approve is not stated beyond "Review approvals" and the assigned-action table. | Approval needs an explicit decision permission or an assigned action. The QCoE Leader has review but not approve. |
 | 8 | "Delete" appears for users. | Access is removed, not erased, so history and audit stay intact. |
 | 9 | The prototype's audit trail is a toast. | Audit entries are written for every administrative change and are visible only within the viewer's reach. Database-level immutability is not enforced (limitation). |
@@ -202,7 +202,7 @@ These are shown in the prototype with sample data or a toast. They must not be t
 
 Accepted as provisional and enforced by the registry and tests; each is revisited when the business confirms.
 
-* QE Lead manages and reviews project test-design activities. Reviewer reviews assigned artifacts and needs explicit decision permissions. Project Member is read-only by default.
+* Reviewer reviews assigned artifacts and needs explicit decision permissions. Project Member is read-only by default.
 * Organization User cannot administer organization-level users but performs delegated portfolio and project administration within assigned scope.
 * Portfolio Owner cannot create another Portfolio Owner by default.
 * Organization Super User has full administrative permissions; content permissions are granted separately.
