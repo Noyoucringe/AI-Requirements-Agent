@@ -16,6 +16,7 @@ import {
   errorMessage,
   json,
   shortDate,
+  type AccessSummary,
   type CatalogEntry,
   type RecordItem,
   visibleNumber,
@@ -31,6 +32,23 @@ const kinds: Kind[] = ["projects", "features", "releases"];
 const keys = { projects: "project_id", features: "feature_id", releases: "release_id" } as const;
 const labels = { projects: "Project", features: "Feature", releases: "Release" };
 const empty: Catalog = { projects: [], features: [], releases: [] };
+
+/** A figure the server withheld (no permission to read it) is shown as a dash, never as zero. */
+export const figure = (n?: number) => (n === undefined ? "–" : n);
+
+export function useAccess() {
+  const [access, setAccess] = useState<AccessSummary | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<AccessSummary>("/access/me")
+      .then((row) => live && setAccess(row))
+      .catch(() => live && setAccess(null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return access;
+}
 
 export function useCatalog() {
   const [catalog, setCatalog] = useState<Catalog>(empty);
@@ -52,7 +70,11 @@ export function useCatalog() {
         }
       })
       .catch((e) => {
-        if (live) setError(errorMessage(e));
+        if (live) {
+          // A refused or failed request is an error, not an empty workspace.
+          setCatalog(empty);
+          setError(errorMessage(e));
+        }
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -415,16 +437,16 @@ function Counts({ counts }: { counts?: Record<string, number> }) {
   return (
     <div className="pc-stats">
       <span>
-        <b>{counts?.total ?? 0}</b> requirements
+        <b>{figure(counts?.total)}</b> requirements
       </span>
       <span>
-        <b className="c-ok">{counts?.approved ?? 0}</b> approved
+        <b className="c-ok">{figure(counts?.approved)}</b> approved
       </span>
       <span>
-        <b className="c-warn">{counts?.pending ?? 0}</b> pending
+        <b className="c-warn">{figure(counts?.pending)}</b> pending
       </span>
       <span>
-        <b>{counts?.rejected ?? 0}</b> rejected
+        <b>{figure(counts?.rejected)}</b> rejected
       </span>
     </div>
   );
@@ -482,9 +504,9 @@ function ChildTable({
                   <b style={{ fontWeight: 500 }}>{r.name}</b>
                 </td>
                 <td className="t2">{r.description || "—"}</td>
-                <td className="num tnum">{r.counts?.total ?? 0}</td>
-                <td className="num tnum">{r.counts?.approved ?? 0}</td>
-                <td className="num tnum">{r.counts?.pending ?? 0}</td>
+                <td className="num tnum">{figure(r.counts?.total)}</td>
+                <td className="num tnum">{figure(r.counts?.approved)}</td>
+                <td className="num tnum">{figure(r.counts?.pending)}</td>
                 <td className="meta nowrap">{shortDate(r.updated_at)}</td>
                 <td className="num">
                   <div className="row" style={{ justifyContent: "flex-end" }}>
@@ -748,9 +770,9 @@ export function Projects({
                   </td>
                   <td className="num tnum">{p.counts?.features ?? 0}</td>
                   <td className="num tnum">{p.counts?.releases ?? 0}</td>
-                  <td className="num tnum">{p.counts?.total ?? 0}</td>
-                  <td className="num tnum">{p.counts?.approved ?? 0}</td>
-                  <td className="num tnum">{p.counts?.pending ?? 0}</td>
+                  <td className="num tnum">{figure(p.counts?.total)}</td>
+                  <td className="num tnum">{figure(p.counts?.approved)}</td>
+                  <td className="num tnum">{figure(p.counts?.pending)}</td>
                   <td className="num nowrap">
                     <div className="row" style={{ justifyContent: "flex-end" }}>
                       <button className="btn sm ghost" onClick={() => onGenerate({ ...emptyContext, project_id: p.project_id })}>
@@ -841,7 +863,7 @@ export function Projects({
                       {features.map((f) => (
                         <li key={f.feature_id}>
                           <span className="grow">{f.name}</span>
-                          <span className="meta">{f.counts?.total ?? 0} req.</span>
+                          <span className="meta">{figure(f.counts?.total)} req.</span>
                         </li>
                       ))}
                       {!features.length && <li className="meta">No features yet</li>}
@@ -852,7 +874,7 @@ export function Projects({
                       {releases.map((r) => (
                         <li key={r.release_id}>
                           <span className="grow">{r.name}</span>
-                          <span className="meta">{r.counts?.total ?? 0} req.</span>
+                          <span className="meta">{figure(r.counts?.total)} req.</span>
                         </li>
                       ))}
                       {!releases.length && <li className="meta">No releases yet</li>}
@@ -861,9 +883,9 @@ export function Projects({
                 </div>
                 <dl className="kv">
                   <dt>Completed analyses</dt>
-                  <dd>{project.counts?.analyses ?? 0}</dd>
+                  <dd>{figure(project.counts?.analyses)}</dd>
                   <dt>Failed analyses</dt>
-                  <dd>{project.counts?.failed ?? 0}</dd>
+                  <dd>{figure(project.counts?.failed)}</dd>
                   <dt>Created</dt>
                   <dd>{shortDate(project.created_at)}</dd>
                 </dl>

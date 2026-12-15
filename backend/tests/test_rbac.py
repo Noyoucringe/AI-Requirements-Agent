@@ -343,8 +343,10 @@ def test_listings_and_counts_respect_scope(world):
         assert {r["project_id"] for r in rows.json()} == projects, key
     # Counts are computed over the caller's projects only.
     analyze(world.user("ba_b"), context(world, "PB1"))
-    seen = {r["project_id"]: r["counts"]["total"] for r in world.user("su").get("/api/catalog/projects").json()}
-    assert seen[ids["PB1"]] >= 1 and seen[ids["PA1"]] == 0
+    seen = {r["project_id"]: r["counts"]["total"] for r in world.user("po_b").get("/api/catalog/projects").json()}
+    assert seen[ids["PB1"]] >= 1 and set(seen) == {ids["PB1"]}
+    # An administrator who may not read requirements gets no figure at all, not a zero.
+    assert all("total" not in r["counts"] for r in world.user("su").get("/api/catalog/projects").json())
     assert {r["project_id"]: r["counts"]["total"] for r in world.user("ba").get("/api/catalog/projects").json()} == {ids["PA1"]: 0}
 
 
@@ -572,3 +574,29 @@ def test_a_reviewer_has_no_decision_permission_unless_granted():
     # A Portfolio Owner may delegate the decision permission inside its own portfolio.
     assert "actions.approve" in p.ROLES[p.PORTFOLIO_OWNER].delegable
     assert p.PORTFOLIO_OWNER not in p.ROLES[p.PORTFOLIO_OWNER].assignable
+
+
+def test_project_metadata_access_does_not_leak_requirement_or_analysis_statistics(world):
+    ctx = context(world, "PA1")
+    sid, rows = analyze(world.user("ba"), ctx)
+    assert rows
+    # Someone who administers the project sees that it exists, never what was generated in it.
+    for key in ("ou", "su", "po_b"):
+        listing = world.user(key).get("/api/catalog/projects").json()
+        for project in listing:
+            if project["project_id"] != world.ids["PA1"]:
+                continue
+            assert not ({"total", "pending", "approved", "rejected", "analyses", "failed", "active"} & set(project["counts"])), key
+            assert "requirements" in project["restricted_counts"] and "analyses" in project["restricted_counts"]
+            assert {"features", "releases"} <= set(project["counts"])
+        for kind in ("features", "releases"):
+            for row in world.user(key).get(f"/api/catalog/{kind}").json():
+                if row["project_id"] == world.ids["PA1"]:
+                    assert "total" not in row["counts"] and row["restricted_counts"] == ["requirements"], (key, kind)
+    # Someone who may read the project's requirements does see them, and nothing is flagged.
+    mine = next(r for r in world.user("mem").get("/api/catalog/projects").json() if r["project_id"] == world.ids["PA1"])
+    assert mine["counts"]["total"] == len(rows) and "restricted_counts" not in mine
+    assert mine["counts"]["analyses"] == 1
+    # The signed-in summary carries capabilities, not statistics.
+    me = world.user("ou").get("/api/access/me").json()
+    assert all("counts" not in x for x in me["capabilities"]["projects"])

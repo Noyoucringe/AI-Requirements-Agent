@@ -81,6 +81,13 @@ export type CatalogEntry = {
   updated_at?: string;
   created_at?: string;
   counts?: Record<string, number>;
+  /** Figures the caller may not see ("requirements", "analyses"): they are absent, not zero. */
+  restricted_counts?: string[];
+};
+export type AccessSummary = {
+  pending_access: boolean;
+  migration_required: boolean;
+  memberships: unknown[];
 };
 export type ProviderSummary = {
   provider: string;

@@ -1,5 +1,17 @@
 # Implementation status
 
+## Milestone 1.2: restoring workspace access (15 December 2026)
+
+**Root cause.** The live `requirements_agent` database is at schema 8 but holds no memberships: starting the API created the role structure, and the explicit migration (`backend/migrate_rbac.py --apply`) was never run. Every account therefore signed in with `pending_access` and `migration_required`; catalog lists returned 200 with `[]`, `/api/settings` returned 403, and the dashboard read the empty answers as zero projects. Projects, requirements, revisions, analyses and embeddings were intact (2 projects, 43 requirements, 53 revisions, 11 analyses, 30 embeddings).
+
+| Change | Detail |
+| --- | --- |
+| Dashboard error handling | A rejected or failed catalog request now shows an error with Retry and dashes, never "No projects yet" or zero |
+| No-access state | An account with no memberships is told so, with wording specific to a pending migration |
+| Metadata access does not leak statistics | Requirement counts need `requirements.read` on the project, analysis counts need `discovery.read`; withheld figures are absent and flagged in `restricted_counts` |
+
+Repair of the live database is not part of this commit: it needs a verified backup and an approved plan (`python -m backend.migrate_rbac` dry run, then `--apply --confirm requirements_agent --backup-dir ...`). Checks: 61 backend tests (RBAC, catalog, isolation, migration, invitations, docs), 54 frontend tests, ruff, tsc, eslint and production build passed.
+
 ## Role-based enterprise architecture, Milestone 1.1: security hardening (15 December 2026)
 
 Resolves the findings of the review of Milestone 1. No schema version change (invitations gain an `invalid` status and two optional fields inside the unreleased version 8). Details: [RBAC_ARCHITECTURE.md](RBAC_ARCHITECTURE.md).

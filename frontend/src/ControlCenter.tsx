@@ -16,7 +16,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { Page } from "./api";
-import { emptyContext, useCatalog, type Context } from "./Projects";
+import { emptyContext, figure, useAccess, useCatalog, type Context } from "./Projects";
 import { Empty, Note, PageHeader, Panel, Soon, Spinner, Status } from "./ui";
 
 type Action = { tone: string; icon: LucideIcon; title: string; text: string; act: string; run: () => void };
@@ -30,14 +30,20 @@ export function ControlCenter({
   openProject: (id: string) => void;
   startIn: (c: Context) => void;
 }) {
-  const { catalog, error, loading } = useCatalog();
+  const { catalog, error, loading, reload } = useCatalog();
+  const access = useAccess();
   const projects = catalog.projects;
+  // A failed request is never reported as an empty workspace, and figures the server withheld
+  // (no permission to read requirements in any visible project) are a dash, not zero.
+  const noAccess = !error && access?.pending_access === true;
   const sum = (k: string) => projects.reduce((n, p) => n + (p.counts?.[k] ?? 0), 0);
-  const metrics: [LucideIcon, string, number][] = [
-    [FolderKanban, "Total projects", projects.length],
-    [ListChecks, "Total requirements", sum("total")],
-    [Hourglass, "Pending review", sum("pending")],
-    [CheckCircle2, "Approved", sum("approved")],
+  const total = (k: string): number | string =>
+    error || noAccess ? "–" : projects.length && !projects.some((p) => p.counts?.[k] !== undefined) ? "–" : sum(k);
+  const metrics: [LucideIcon, string, number | string][] = [
+    [FolderKanban, "Total projects", error || noAccess ? "–" : projects.length],
+    [ListChecks, "Total requirements", total("total")],
+    [Hourglass, "Pending review", total("pending")],
+    [CheckCircle2, "Approved", total("approved")],
   ];
   const actions: Action[] = [];
   if (sum("pending"))
@@ -92,7 +98,19 @@ export function ControlCenter({
       {error && (
         <div className="mb">
           <Note tone="bad" role="alert">
-            {error}
+            Workspace data could not be loaded: {error} The figures below are unavailable, not zero.{" "}
+            <button type="button" className="btn sm" onClick={reload}>
+              Retry
+            </button>
+          </Note>
+        </div>
+      )}
+      {noAccess && (
+        <div className="mb">
+          <Note tone="warn" role="status">
+            {access?.migration_required
+              ? "Your account has no access assigned yet. Your workspace is waiting for an administrator to apply the access migration, so no projects are shown."
+              : "Your account has no access assigned yet. Ask an administrator to grant you access to a project."}
           </Note>
         </div>
       )}
@@ -103,7 +121,7 @@ export function ControlCenter({
               <Icon aria-hidden />
               {label}
             </span>
-            <span className={"m-v" + (loading ? " m-na" : "")}>{loading ? "Loading…" : value}</span>
+            <span className={"m-v" + (loading || value === "–" ? " m-na" : "")}>{loading ? "Loading…" : value}</span>
           </div>
         ))}
       </section>
@@ -139,6 +157,10 @@ export function ControlCenter({
             <div className="panel-b">
               <Spinner label="Loading…" />
             </div>
+          ) : error || noAccess ? (
+            <Empty icon={AlertTriangle} title="Actions unavailable">
+              {error ? "Workspace data could not be loaded." : "No access has been assigned to this account yet."}
+            </Empty>
           ) : actions.length ? (
             <ul className="act-list">
               {actions.slice(0, 8).map((a) => (
@@ -177,6 +199,12 @@ export function ControlCenter({
             <div className="panel-b">
               <Spinner label="Loading projects…" />
             </div>
+          ) : error || noAccess ? (
+            <Empty icon={AlertTriangle} title={error ? "Projects unavailable" : "No access assigned"}>
+              {error
+                ? "The project list could not be loaded, so this is not an empty workspace."
+                : "Projects appear here once an administrator grants you access."}
+            </Empty>
           ) : projects.length === 0 ? (
             <Empty
               icon={FolderKanban}
@@ -226,9 +254,9 @@ export function ControlCenter({
                         </td>
                         <td className="num">{c.features ?? 0}</td>
                         <td className="num">{c.releases ?? 0}</td>
-                        <td className="num">{c.total ?? 0}</td>
-                        <td className="num">{c.approved ?? 0}</td>
-                        <td className="num">{c.pending ?? 0}</td>
+                        <td className="num">{figure(c.total)}</td>
+                        <td className="num">{figure(c.approved)}</td>
+                        <td className="num">{figure(c.pending)}</td>
                         <td>
                           <Status
                             value={ready ? "Ready" : "Needs setup"}

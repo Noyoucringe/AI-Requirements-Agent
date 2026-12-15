@@ -111,6 +111,56 @@ it("builds the Control Center only from live catalog counts", async () => {
   expect(openProject).toHaveBeenCalledWith("p2");
 });
 
+it("never presents a rejected catalog request as an empty workspace", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      url.includes("/access/me")
+        ? Response.json({ pending_access: false, migration_required: false, memberships: [] })
+        : Response.json({ detail: "You do not have permission to do this." }, { status: 403 }),
+    ),
+  );
+  render(<ControlCenter go={() => {}} openProject={() => {}} startIn={() => {}} />);
+  expect((await screen.findByRole("alert")).textContent).toContain("could not be loaded");
+  const metrics = screen.getByRole("region", { name: "Workspace metrics" });
+  expect(metrics.textContent).toBe("Total projects–Total requirements–Pending review–Approved–");
+  expect(screen.queryByText("No projects yet")).toBeNull();
+  expect(screen.queryByText("No actions needed")).toBeNull();
+  expect(screen.getByText("Projects unavailable")).toBeTruthy();
+});
+
+it("explains an account with no assigned access instead of offering an empty workspace", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(
+        url.includes("/access/me") ? { pending_access: true, migration_required: true, memberships: [] } : [],
+      ),
+    ),
+  );
+  render(<ControlCenter go={() => {}} openProject={() => {}} startIn={() => {}} />);
+  expect((await screen.findByRole("status")).textContent).toContain("no access assigned");
+  expect(screen.getByText("No access assigned")).toBeTruthy();
+  expect(screen.queryByText("No projects yet")).toBeNull();
+});
+
+it("shows withheld requirement figures as a dash, never as zero", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(
+        url.endsWith("/projects")
+          ? [{ project_id: "p1", name: "Restricted", description: "", counts: { features: 1, releases: 1 }, restricted_counts: ["requirements", "analyses"] }]
+          : [],
+      ),
+    ),
+  );
+  render(<ControlCenter go={() => {}} openProject={() => {}} startIn={() => {}} />);
+  const metrics = await screen.findByRole("region", { name: "Workspace metrics" });
+  await waitFor(() => expect(metrics.textContent).toBe("Total projects1Total requirements–Pending review–Approved–"));
+  expect(screen.queryByText("0 requirements awaiting review")).toBeNull();
+});
+
 it("lists analysis history with current counts, partial tokens and confirmed deletion", async () => {
   const calls: string[] = [];
   vi.stubGlobal(

@@ -242,24 +242,43 @@ async def listing(kind: Kind, request: Request, project_id: str | None = None, w
         features = await grouped(db, "features", {key: {"$in": ids}}, key, "project_id")
         releases = await grouped(db, "releases", {key: {"$in": ids}}, key, "project_id")
         analyses = await grouped(db, "analysis_sessions", {key: {"$in": ids}}, key, "status")
+    # Seeing that a project, feature or release exists (projects.read) is not permission to see what
+    # was generated inside it. Requirement totals need requirements.read and analysis totals need
+    # discovery.read on that project; without them the figures are left out, never shown as zero.
+    readable = await visible_project_ids(db, who, "requirements.read")
+    generating = await visible_project_ids(db, who, "discovery.read")
     for row in rows:
+        project = row["project_id"]
         found = statuses.get(row[key], {})
         counts = {s: found.get(s, 0) for s in ("pending", "approved", "rejected")}
-        row["counts"] = {**counts, "total": sum(counts.values())}
+        counts["total"] = sum(counts.values())
+        hidden = []
+        if readable is None or project in readable:
+            row["counts"] = counts
+        else:
+            row["counts"] = {}
+            hidden.append("requirements")
         if kind == "projects":
             runs = analyses.get(row[key], {})
             row["counts"].update(
                 features=sum(features.get(row[key], {}).values()),
                 releases=sum(releases.get(row[key], {}).values()),
-                analyses=runs.get("completed", 0),
-                failed=runs.get("failed", 0),
-                active=sum(runs.get(s, 0) for s in ("queued", "processing", "failing")),
             )
+            if generating is None or project in generating:
+                row["counts"].update(
+                    analyses=runs.get("completed", 0),
+                    failed=runs.get("failed", 0),
+                    active=sum(runs.get(s, 0) for s in ("queued", "processing", "failing")),
+                )
+            else:
+                hidden.append("analyses")
             row.setdefault("lifecycle_status", "active")
             row.setdefault("portfolio_id", None)
             row.setdefault("context", "")
             scope = ResourceScope(store.org_id, row.get("portfolio_id"), row["project_id"])
             row["permissions"] = sorted(who.permissions_at(scope))
+        if hidden:
+            row["restricted_counts"] = hidden
     return rows
 
 
