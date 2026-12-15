@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+from http.cookiejar import CookiePolicy
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -44,6 +45,29 @@ SECURITY = {
 }
 
 
+class NoCookies(CookiePolicy):
+    """The proxy holds no cookies of its own.
+
+    httpx keeps a cookie jar by default. Behind a gateway that would store one visitor's session
+    cookie and send it with every later request, signing strangers in as that visitor. Cookies
+    travel only in the browser's own headers, in both directions."""
+
+    netscape = True
+    rfc2965 = hide_cookie2 = False
+
+    def set_ok(self, cookie, request):
+        return False
+
+    def return_ok(self, cookie, request):
+        return False
+
+    def domain_return_ok(self, domain, request):
+        return False
+
+    def path_return_ok(self, path, request):
+        return False
+
+
 def hostname(value: str) -> str:
     """The host without its port, lower case. IPv6 literals keep their brackets."""
     value = (value or "").strip().lower()
@@ -65,6 +89,9 @@ def make_gateway(cfg: Settings | None = None, dist: Path | None = None, upstream
     if cfg.demo_origin:
         origins.add(cfg.demo_origin)
     http = client or httpx.AsyncClient(timeout=httpx.Timeout(connect=5, read=1800, write=1800, pool=5), follow_redirects=False)
+    # Applies to an injected client as well, so no caller can reintroduce a shared jar.
+    http.cookies.jar.set_policy(NoCookies())
+    http.cookies.clear()
 
     def refuse(code: int, message: str):
         return JSONResponse({"detail": message}, status_code=code, headers=SECURITY)
@@ -100,7 +127,8 @@ def make_gateway(cfg: Settings | None = None, dist: Path | None = None, upstream
         except httpx.HTTPError as error:
             log.warning("backend unreachable: %s", type(error).__name__)
             return refuse(502, "The service is not reachable.")
-        out = [(k, v) for k, v in reply.headers.multi_items() if k.lower() not in HOP]
+        # The gateway's own server adds Date and Server; the backend's copies are dropped.
+        out = [(k, v) for k, v in reply.headers.multi_items() if k.lower() not in HOP | {"date", "server"}]
         response = StreamingResponse(reply.aiter_raw(), status_code=reply.status_code, background=None)
         response.raw_headers = [(k.lower().encode("latin1"), v.encode("latin1")) for k, v in out]
         for k, v in SECURITY.items():

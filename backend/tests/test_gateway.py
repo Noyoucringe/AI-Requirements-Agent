@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from starlette.testclient import TestClient as Starlette
 
 from backend.app.config import Settings
-from backend.gateway import make_gateway
+from backend.gateway import NoCookies, make_gateway
 
 HOST = "abc123-5173.inc1.devtunnels.ms"
 ORIGIN = "https://" + HOST
@@ -163,6 +163,22 @@ def test_the_proxy_keeps_method_body_query_and_cookies_and_states_the_forwarded_
     # Every Set-Cookie reaches the browser untouched.
     assert [v for k, v in answer.headers.multi_items() if k == "set-cookie"] == ["a=1; HttpOnly", "b=2; HttpOnly"]
     assert answer.headers["x-content-type-options"] == "nosniff"
+
+
+def test_one_visitor_s_cookie_is_never_replayed_to_another(built):
+    """The proxy must hold no cookies of its own: each browser sends and receives only its own."""
+    c, backend = gateway(settings(), built)
+    c.cookies.jar.set_policy(NoCookies())  # the test client is a browser stand-in that must not replay either
+    assert c.get("/api/auth/session", headers={"cookie": "qcoe_session=alice"}).status_code == 200
+    first = c.post("/api/auth/login", content=b"{}")  # the backend answers with Set-Cookie
+    assert [v for k, v in first.headers.multi_items() if k == "set-cookie"]
+    for _ in range(3):
+        c.get("/api/auth/session")
+    anonymous = [r for r in backend.seen if "cookie" not in r.headers]
+    assert len(anonymous) == 4, [r.headers.get("cookie") for r in backend.seen]
+    bob = c.get("/api/auth/session", headers={"cookie": "qcoe_session=bob"})
+    assert bob.status_code == 200
+    assert backend.seen[-1].headers["cookie"] == "qcoe_session=bob"
 
 
 def test_local_requests_are_not_marked_as_https(built):
