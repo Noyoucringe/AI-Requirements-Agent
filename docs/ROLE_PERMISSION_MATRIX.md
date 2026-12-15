@@ -105,7 +105,7 @@ Permissions inherit downward only: a grant at the organization applies to every 
 | `actions.read` | View assigned actions and approvals. | ● |  | ● | ● | ● | ● | ● | ● | ● | ● | ● |
 | `actions.assign` | Assign review and approval actions. | ● |  | ● | ● | ● |  |  |  |  |  |  |
 | `actions.review` | Comment on assigned actions. |  |  |  |  | ● | ● |  |  | ● | ● |  |
-| `actions.approve` | Decide assigned actions (approve, reject, request changes). |  |  |  |  | ● |  |  |  |  | ● |  |
+| `actions.approve` | Decide assigned actions (approve, reject, request changes). |  |  |  |  | ● |  |  |  |  |  |  |
 | `integrations.read` | View enterprise integrations. | ● | ● | ● |  |  |  |  |  |  |  |  |
 | `integrations.manage` | Configure enterprise integrations. | ● |  |  |  |  |  |  |  |  |  |  |
 | `audit.read` | View audit events in scope. | ● |  | ● | ● | ● |  |  |  |  |  |  |

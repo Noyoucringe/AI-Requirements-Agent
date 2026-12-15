@@ -161,21 +161,24 @@ What the mapping does:
 
 | Existing state | Result |
 | --- | --- |
-| An account named with `--super-user` | `organization_super_user` at the organization, plus every content permission as an explicit grant, so the account keeps what the legacy administrator could do |
+| An account named with `--super-user` | `organization_super_user` at the organization: administrative authority only, **no content permissions**. Organization-wide content is added only when the operator also passes `--grant-content` for that account |
 | Any other account recorded as an administrator | `organization_user` at the organization, view only, and listed in the report for review. It is never promoted silently |
-| A member who owns projects | `business_analyst` on each owned project, plus explicit `requirements.approve`, `requirements.reject`, `requirements.request_changes`, `requirements.delete`, `requirements.review`, `projects.update` and `projects.delete`, which preserves the owner's previous ability to decide and edit |
-| A project with no owner | No membership. It stays visible to the Super User |
+| Any account, administrator or member, that owns a project | `business_analyst` on each owned project, plus explicit `requirements.approve`, `requirements.reject`, `requirements.request_changes`, `requirements.delete`, `requirements.review`, `projects.update` and `projects.delete`, which preserves the owner's previous ability to decide and edit. This is separate from the administrative grant and never widens beyond the owned project |
+| A project with no owner | No membership. It stays visible through the Super User's structure access, with no content access for anyone |
 | Every project without `portfolio_id` | `portfolio_id: null`, `legacy_unassigned: true`, `lifecycle_status: active`. No portfolio or client is invented |
 
 It never changes requirements, revisions, analyses, sources, embeddings or catalog names, and refuses to run if the result would leave no Super User.
 
 ```powershell
-# 1. Dry run. Reads only. Prints the memberships it would create.
+# 1. Dry run. Reads only: no collection, index, role seed or marker is written. Prints the memberships it
+#    would create and, for every existing account, what it keeps, gains and loses.
 .\.venv\Scripts\python.exe -m backend.migrate_rbac --super-user you@company.com
 
 # 2. Apply. Takes a lock, writes and verifies a backup first, maps, then runs the integrity check.
 .\.venv\Scripts\python.exe -m backend.migrate_rbac --apply --confirm requirements_agent --backup-dir E:\QCOE-Backups --super-user you@company.com
 ```
+
+`--grant-content you@company.com` (the same account as a `--super-user`) additionally gives that bootstrap account explicit organization-wide content permissions; leave it out unless that person must work in every project, because content is otherwise granted separately. The dry run is covered by a test that compares every collection, index, validator and document before and after.
 
 Both forms are idempotent: running again creates no membership. `--apply` refuses without the typed database name, a backup directory and at least one `--super-user`. It refuses a database that is not on loopback. Take a backup and read the dry-run report before the first apply on a real workspace. Restoring is the procedure in [Backup and restore](#backup-and-restore).
 

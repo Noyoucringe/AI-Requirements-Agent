@@ -1,5 +1,29 @@
 # Implementation status
 
+## Role-based enterprise architecture, Milestone 1.1: security hardening (15 December 2026)
+
+Resolves the findings of the review of Milestone 1. No schema version change (invitations gain an `invalid` status and two optional fields inside the unreleased version 8). Details: [RBAC_ARCHITECTURE.md](RBAC_ARCHITECTURE.md).
+
+| Finding | Resolution |
+| --- | --- |
+| Memberships combined into an escalation | `assignable_roles` and `delegable_permissions` read only memberships that hold the needed family permission at the scope; the roles listing uses the same rule |
+| Route-guard test skipped included routers | `tests/route_audit.py` expands nested routers; public and session-only endpoints are listed and documented; a stray unguarded route is shown to fail the test |
+| `GET /api/catalog/migration` open to any member | Requires `organization.manage_structure` |
+| Dry run wrote the `roles` collection | `migration.apply` performs no write before its dry-run return; a test compares every collection, index, validator and document |
+| Invitations | Re-validated at redemption (issuer active and authorized, role, permissions, scope); invalid ones are marked `invalid`, never `redeemed`; issuer revocation, deactivation and project deletion invalidate at once; redemption needs a verified linked identity; existing accounts can redeem; allowlist bypass is the opt-in `AUTH_INVITATIONS_BYPASS_ALLOWLIST` |
+| Delegation policy | Reviewer preset no longer contains `actions.approve`; delegation is separate from exercising content; documented |
+| Legacy access | Any owner (administrator or member) keeps owned projects through project-scoped memberships; the designated Super User gets no content permissions unless `--grant-content`; the dry run lists what each account keeps, gains and loses |
+| Integrity | Portfolio owner pointer follows the membership and account status; project lifecycle has a transition table (no return to setup); the prototype's demo password is gone from the docs; `request_changes` deferral and the approved-requirement deletion limitation are documented |
+| Background jobs | `Jobs.authorize` re-checks the submitter before extraction, before generation and before saving; principal propagation remains Milestone 3 |
+
+| Check (isolated `requirements_studio_test_` databases, mocked provider, no paid calls) | Actual result |
+| --- | --- |
+| RBAC, migration, invitations, docs, catalog, isolation, accounts, auth, schema, federated, workflow, run together | 145 passed |
+| Migration and docs files re-run after a final wording change | 10 passed |
+| Ruff | Passed |
+
+Not run: the full regression suite, the browser smoke test and `scripts/check.ps1`. The live `requirements_agent` database (schema 7) has not been migrated.
+
 ## Role-based enterprise architecture, Milestone 1 (15 December 2026)
 
 Authorization foundation. Schema version 8 (additive). Nine roles, 73 registered permissions, memberships at organization, portfolio and project scope, centralized fail-closed guards on every API route, delegation rules, audit, an explicit idempotent migration and the first-Super-User bootstrap. See [RBAC_ARCHITECTURE.md](RBAC_ARCHITECTURE.md), [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md), [ROLE_WORKFLOW_SPECIFICATION.md](ROLE_WORKFLOW_SPECIFICATION.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) and [DATABASE_OPERATIONS.md](DATABASE_OPERATIONS.md#role-based-access-migration).

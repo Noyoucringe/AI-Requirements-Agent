@@ -250,6 +250,8 @@ AUTH_REGISTRATION_ALLOWLIST=
 AUTH_MIGRATION_OWNER_EMAIL=
 ```
 
+`AUTH_INVITATIONS_BYPASS_ALLOWLIST` (default `false`) is the onboarding policy for invitations: only when it is `true` does a still-valid invitation let an address register although the allowlist excludes it. A valid invitation is one whose issuer is still active and still authorized for exactly that grant.
+
 `AUTH_REGISTRATION_ALLOWLIST` is an optional comma-separated list of addresses or domains for
 controlled internal testing; empty means no allowlist. Registration is **not** restricted to any
 one company domain, so Gmail and Google Workspace accounts both work when policy allows them.

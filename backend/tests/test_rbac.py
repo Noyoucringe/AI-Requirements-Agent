@@ -5,12 +5,12 @@ sessions and a local inference fixture. No real account, workspace or model prov
 """
 
 import pytest
-from fastapi.routing import APIRoute
 
 from backend.app import access
 from backend.app.rbac import permissions as p
 
-from .rbac_world import analyze, context, email, open_world, populate
+from . import route_audit
+from .rbac_world import analyze, context, email, open_world, populate, settings
 
 pytestmark = pytest.mark.explicit_scope
 
@@ -351,25 +351,100 @@ def test_listings_and_counts_respect_scope(world):
 # 18 ----------------------------------------------------------------------------------------
 
 
+# Endpoints that declare no RBAC guard on purpose. Everything else must carry one.
+#
+# PUBLIC: reachable without a session (the middleware's own allow-list). They authenticate a caller
+# or report liveness; none returns workspace data.
+PUBLIC_ENDPOINTS = {
+    "GET /api/health",
+    "GET /api/auth/session",
+    "POST /api/auth/login",
+    "POST /api/auth/federated",
+}
+# SESSION ONLY: the middleware requires a valid session and CSRF token, and the handler acts only
+# on the caller's own account and sign-in methods. They never touch a project, portfolio or another
+# person, so there is no resource scope to authorize.
+SESSION_ONLY_ENDPOINTS = {
+    "GET /api/auth/identities",
+    "POST /api/auth/identities",
+    "POST /api/auth/identities/{provider}/unlink",
+    "POST /api/auth/logout",
+}
+
+
 def test_every_api_route_declares_an_authorization_guard(world):
-    """A route added without a guard fails here, so no endpoint can quietly be left open."""
+    """Walks every included router, so a route added without a guard fails here."""
+    from backend.app import auth
+
     app = world.client.app
-    public = ("/api/auth/", "/api/health")
-    unguarded = []
+    seen = route_audit.describe(app)
+    assert len(seen) > 55, "the walk found too few routes; included routers are probably not expanded"
+    assert {path for path in (r.split(" ", 1)[1] for r in PUBLIC_ENDPOINTS)} == set(auth.PUBLIC)
+    assert route_audit.unguarded(app) == sorted(PUBLIC_ENDPOINTS | SESSION_ONLY_ENDPOINTS)
+    # The routers that used to be skipped are covered, and the legacy-association route is guarded.
+    by_route = dict(seen)
+    assert by_route["GET /api/access/users"] == "member"
+    assert by_route["POST /api/organization/portfolios"] == "portfolios.create"
+    assert by_route["GET /api/catalog/migration"] == "organization.manage_structure"
+    assert by_route["POST /api/requirements/{rid}/revision"] == "project:requirements.edit"
 
-    def calls(dependant):
-        for dep in dependant.dependencies:
-            yield dep.call
-            yield from calls(dep)
 
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not route.path.startswith("/api"):
-            continue
-        if route.path.startswith(public) and not route.path.startswith("/api/health/database"):
-            continue
-        if not any(getattr(call, "guarded", False) for call in calls(route.dependant)):
-            unguarded.append(f"{sorted(route.methods)} {route.path}")
-    assert unguarded == [], unguarded
+def test_the_route_audit_detects_an_unguarded_route():
+    """The audit itself is tested: nested and included routers, router-level and route-level guards."""
+    from fastapi import APIRouter, Depends, FastAPI
+
+    from backend.app.access import Authorize
+
+    inner = APIRouter(prefix="/inner")
+
+    @inner.get("/open")
+    async def open_route():
+        return {}
+
+    @inner.get("/closed", dependencies=[Depends(Authorize("projects.read"))])
+    async def closed_route():
+        return {}
+
+    outer = APIRouter(prefix="/api/outer")
+    outer.include_router(inner)
+
+    @outer.get("/direct")
+    async def direct_route():
+        return {}
+
+    guarded = APIRouter(prefix="/api/guarded", dependencies=[Depends(Authorize())])
+
+    @guarded.get("/anything")
+    async def anything():
+        return {}
+
+    app = FastAPI()
+    app.include_router(outer)
+    app.include_router(guarded)
+    assert route_audit.unguarded(app) == ["GET /api/outer/direct", "GET /api/outer/inner/open"]
+    assert dict(route_audit.describe(app))["GET /api/outer/inner/closed"] == "projects.read"
+    assert dict(route_audit.describe(app))["GET /api/guarded/anything"] == "signed-in"
+
+    # The real application: a route added without a guard is reported, whichever router it joins.
+    from backend.app.main import make_app
+
+    real = make_app(settings("http://127.0.0.1:1/v1"))
+    before = route_audit.unguarded(real)
+    stray = APIRouter(prefix="/api/stray")
+
+    @stray.post("/open")
+    async def stray_open():
+        return {}
+
+    real.include_router(stray)
+    assert route_audit.unguarded(real) == sorted([*before, "POST /api/stray/open"])
+
+
+def test_legacy_association_data_needs_organization_administration(world):
+    """Ordinary membership must not reveal legacy project identifiers."""
+    for key in ("ba", "po", "qcoe", "mem", "outsider", "ou"):
+        assert world.user(key).get("/api/catalog/migration").status_code == 403, key
+    assert world.user("su").get("/api/catalog/migration").status_code == 200
 
 
 def test_hidden_frontend_actions_are_not_the_only_barrier(world):
@@ -395,3 +470,105 @@ def test_unknown_roles_and_permissions_grant_nothing():
         access.Authorize("made.up")
     with pytest.raises(RuntimeError):
         access.ProjectAccess("made.up")
+
+
+# Milestone 1.1: administrative authority, assignable roles and delegable permissions come from
+# the same membership --------------------------------------------------------------------------
+
+
+def _who(*grants):
+    from backend.app.rbac.principal import Grant, Principal
+
+    return Principal(
+        "ACC-actor", "actor@example.test", "Actor", "O", "active",
+        tuple(Grant(f"M{i}", role, st, sid, "O", p.effective(role, st, (), ())) for i, (role, st, sid) in enumerate(grants)),
+    )
+
+
+def test_delegation_never_pairs_authority_from_one_membership_with_another_s_capabilities():
+    from backend.app.rbac import service
+    from backend.app.rbac.principal import ResourceScope
+
+    scope = ResourceScope("O", portfolio_id="A")
+    owner = ("portfolio_owner", "portfolio", "A")
+    view_only = ("organization_user", "organization", "O")
+    delegating = ("organization_user", "portfolio", "A")
+
+    def check(grants, role, permissions=()):
+        return service.check_admin(_who(*grants), "create", role, scope, permissions=permissions)
+
+    # Negative: the reproduced escalation. A view-only organization membership adds nothing.
+    assert check([owner], "portfolio_owner")
+    assert check([owner, view_only], "portfolio_owner")
+    assert check([owner, view_only], "business_analyst", ["requirements.approve"])
+    assert check([view_only], "business_analyst")
+    # Positive: what each membership legitimately allows, alone or alongside another.
+    assert check([owner], "business_analyst", ["requirements.review"]) is None
+    assert check([owner, view_only], "business_analyst", ["requirements.review"]) is None
+    assert check([owner], "qcoe_leader") is None
+    # The delegating membership may name a Portfolio Owner and delegate content it does not exercise.
+    assert check([delegating], "portfolio_owner") is None
+    assert check([delegating], "business_analyst", ["requirements.approve"]) is None
+    assert check([delegating, owner], "portfolio_owner") is None
+    # Authority at another portfolio does not carry over.
+    assert service.check_admin(
+        _who(("portfolio_owner", "portfolio", "B")), "create", "business_analyst", scope
+    )
+
+
+def test_the_roles_listing_only_marks_roles_the_caller_can_really_assign(world):
+    world.grant("po", "organization_user", "organization", world.org)
+    flagged = {r["role_id"] for r in world.user("po").get("/api/access/roles").json() if r["assignable"]}
+    assert "portfolio_owner" not in flagged and "organization_user" not in flagged
+    assert "business_analyst" in flagged
+    ou = {r["role_id"] for r in world.user("ou").get("/api/access/roles").json() if r["assignable"]}
+    assert "portfolio_owner" in ou and "organization_super_user" not in ou
+
+
+def test_a_portfolio_owner_with_a_view_only_organization_membership_gains_nothing(world):
+    world.grant("po", "organization_user", "organization", world.org)
+    po = world.user("po")
+    created = po.post(
+        "/api/access/users", json=grant_body("outsider", "portfolio_owner", "portfolio", world.ids["A"])
+    )
+    assert created.status_code == 403, created.text
+    approve = po.post(
+        "/api/access/users",
+        json=grant_body("outsider", "business_analyst", "project", world.ids["PA1"], permissions=["requirements.approve"]),
+    )
+    assert approve.status_code == 403, approve.text
+    assert world.find("memberships", {"account_id": world.account_id("outsider")}) == []
+    # What the portfolio membership itself allows still works.
+    allowed = po.post(
+        "/api/access/users", json=grant_body("outsider", "reviewer", "project", world.ids["PA1"], permissions=["requirements.review"])
+    )
+    assert allowed.status_code == 201, allowed.text
+
+
+def test_content_permissions_are_delegated_without_being_exercised(world):
+    """An Organization User holds no requirement permission, yet may grant one inside its scope."""
+    ou = world.user("ou")
+    pid = world.ids["PA1"]
+    granted = ou.post(
+        "/api/access/users",
+        json=grant_body("outsider", "reviewer", "project", pid, permissions=["actions.approve", "requirements.approve"]),
+    )
+    assert granted.status_code == 201, granted.text
+    # The grantee then holds exactly that, and the grantor still cannot approve anything.
+    me = world.user("outsider").get("/api/access/me").json()
+    perms = next(x for x in me["capabilities"]["projects"] if x["project_id"] == pid)["permissions"]
+    assert "requirements.approve" in perms and "actions.approve" in perms
+    ou_me = ou.get("/api/access/me").json()
+    assert all("requirements.approve" not in x["permissions"] for x in ou_me["capabilities"]["projects"])
+    # Outside the grantor's scope it still fails.
+    assert ou.post(
+        "/api/access/users", json=grant_body("qe", "reviewer", "project", world.ids["PB1"], permissions=["requirements.approve"])
+    ).status_code in DENIED
+
+
+def test_a_reviewer_has_no_decision_permission_unless_granted():
+    assert "actions.approve" not in p.preset(p.REVIEWER, p.PROJECT)
+    assert not {"requirements.approve", "requirements.reject", "requirements.request_changes"} & p.preset(p.REVIEWER, p.PROJECT)
+    # A Portfolio Owner may delegate the decision permission inside its own portfolio.
+    assert "actions.approve" in p.ROLES[p.PORTFOLIO_OWNER].delegable
+    assert p.PORTFOLIO_OWNER not in p.ROLES[p.PORTFOLIO_OWNER].assignable

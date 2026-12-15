@@ -10,6 +10,7 @@ from .access import Authorize, authorize_project, restrict_projects, visible_pro
 from .db import now, uid
 from .models import Problem, Short, Strict
 from .rbac import ResourceScope, audit
+from .rbac import service as rbac_service
 
 Kind = Literal["projects", "features", "releases"]
 KEYS = {"projects": "project_id", "features": "feature_id", "releases": "release_id"}
@@ -192,8 +193,10 @@ async def migrate(db, org_id):
 router = APIRouter(prefix="/api/catalog")
 
 
-@router.get("/migration")
+@router.get("/migration", dependencies=[Depends(Authorize("organization.manage_structure"))])
 async def migration_status(request: Request):
+    """Legacy-association results. They name projects, features and releases across the whole
+    organization, so only someone who administers the organization may read them."""
     return request.app.state.migration
 
 
@@ -302,6 +305,16 @@ async def update(kind: Kind, identifier: str, body: Metadata, request: Request, 
     return await save(store.db, kind, body, store.org_id, who, identifier, request_id=_request_id(request))
 
 
+# Valid project lifecycle moves. Setup is where a project starts and it is left once: an active or
+# archived project never returns to setup, because setup is when a project is still being defined
+# and holds no generated work. Archiving is reversible by reactivating.
+LIFECYCLE_TRANSITIONS = {
+    "setup": ("active", "archived"),
+    "active": ("archived",),
+    "archived": ("active",),
+}
+
+
 class Activation(Strict):
     status: Literal["active", "archived", "setup"]
 
@@ -315,8 +328,8 @@ async def set_lifecycle(identifier: str, body: Activation, request: Request, who
     before = project.get("lifecycle_status", "active")
     if before == body.status:
         return {"project_id": identifier, "lifecycle_status": before}
-    if before == "archived" and body.status == "setup":
-        raise Problem("An archived project is reactivated, not returned to setup.", 409)
+    if body.status not in LIFECYCLE_TRANSITIONS.get(before, ()):
+        raise Problem(f"A {before} project cannot move to {body.status}.", 409)
     await db.projects.update_one(
         {"project_id": identifier}, {"$set": {"lifecycle_status": body.status, "updated_at": now()}}
     )
@@ -405,6 +418,9 @@ async def delete_catalog_entry(
             {"$set": {"status": "removed", "current": False, "removed_at": now(), "updated_at": now()}},
         )
         await db.workflow_actions.delete_many({"project_id": identifier})
+        await rbac_service.invalidate_for_scope(
+            db, store.org_id, "project", identifier, "The invited project was deleted."
+        )
     await audit.record(
         db, who, f"{kind.removesuffix('s')}.delete", resource_type=kind.removesuffix("s"), resource_id=identifier,
         portfolio_id=rscope.portfolio_id, project_id=project["project_id"], before={"name": row["name"]},

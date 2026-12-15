@@ -316,7 +316,9 @@ def map_legacy_access(cfg, *super_users):
         try:
             db = client[cfg.mongodb_database]
             org = (await db.organizations.find_one({}))["organization_id"]
-            return await migration.apply(db, org, super_users=super_users)
+            # A test administrator works across every project, so it asks for organization-wide content
+            # explicitly, exactly as an operator would with --grant-content.
+            return await migration.apply(db, org, super_users=super_users, grant_content=super_users)
         finally:
             await client.close()
 

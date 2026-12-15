@@ -154,11 +154,15 @@ async def set_preferences(body: Preference, request: Request):
 async def roles(request: Request):
     """The role catalogue, marking the roles the caller's own roles may assign."""
     who = principal_of(request)
-    assignable = set(p.ROLES[p.SUPER_USER].assignable) if who.trusted else set()
-    for grant in who.grants:
-        definition = p.role(grant.role_id)
-        if definition:
-            assignable |= definition.assignable
+    # A role is assignable only through a membership that also holds that role family's create
+    # permission, the same rule check_admin enforces. This is advisory: the server decides again.
+    assignable = {
+        role_id
+        for grant in who.grants
+        if p.role(grant.role_id)
+        for role_id in p.role(grant.role_id).assignable
+        if p.family_permission(role_id, "create") in grant.permissions
+    }
     return [
         {
             "role_id": r.role_id,
@@ -260,6 +264,25 @@ async def remove(membership_id: str, request: Request):
         store.db, principal_of(request), store.organization, membership_id, "remove_access",
         request_id=request_id(request),
     )
+
+
+@router.post("/invitations/redeem", dependencies=[Depends(Authorize())])
+async def redeem_own_invitations(request: Request):
+    """Redeem invitations addressed to the signed-in account's own verified email.
+
+    The address comes from the server-side account, never from the request. An invitation is
+    re-validated first (issuer still authorized, scope and role intact); one that fails is marked
+    invalid. Accounts whose address no provider has verified redeem nothing."""
+    who = principal_of(request)
+    store = request.app.state.store
+    account = await store.db.accounts.find_one({"account_id": who.account_id}) if who.kind == "account" else None
+    if not account:
+        raise Problem("Sign in with an account to redeem an invitation.", 403)
+    if not service.verified_identity(account):
+        raise Problem("Link a verified identity for this email address before redeeming an invitation.", 403)
+    created = await service.redeem_invitations(store.db, account, who.organization_id)
+    return {"redeemed": [{"membership_id": m["membership_id"], "role_id": m["role_id"],
+                          "scope_type": m["scope_type"], "scope_id": m["scope_id"]} for m in created]}
 
 
 @router.delete("/invitations/{invitation_id}", dependencies=[Depends(Authorize(member=True))])

@@ -36,7 +36,7 @@ ACTIONS = ["extracted", "revised", "approved", "rejected", "pending", "reevaluat
 # permission presets live in code (backend.app.rbac.permissions) and are mirrored in `roles`.
 SCOPE_TYPES = ["organization", "portfolio", "project"]
 MEMBERSHIP_STATUS = ["active", "revoked", "removed"]
-INVITATION_STATUS = ["pending", "redeemed", "cancelled"]
+INVITATION_STATUS = ["pending", "redeemed", "cancelled", "invalid"]
 STRUCTURE_STATUS = ["active", "inactive"]
 PORTFOLIO_STATUS = ["setup", "active", "archived"]
 PROJECT_LIFECYCLE = ["setup", "active", "archived"]
@@ -425,6 +425,8 @@ VALIDATORS = {
         expires_at=DATE,
         redeemed_at=OPT_DATE,
         redeemed_by=OPT_S,
+        invalid_reason=OPT_S,
+        invalidated_at=OPT_DATE,
     ),
     "workflow_actions": doc(
         [

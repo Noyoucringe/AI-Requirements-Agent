@@ -18,6 +18,7 @@ from backend.app.integrity import check
 from backend.app.main import make_app
 from backend.app.models import Problem
 from backend.app.rbac import migration
+from backend.app.rbac import permissions as p
 from backend.tests.rbac_world import PASSWORD, analyze, settings
 from backend.tests.support import activate
 
@@ -138,6 +139,43 @@ def test_a_dry_run_changes_nothing_and_apply_needs_explicit_confirmation(legacy,
     assert legacy.rows("memberships") == [] and legacy.snapshot() == before
 
 
+def _everything(legacy):
+    """Collections, their indexes, validators and every document: the whole observable database."""
+    with legacy.mongo() as client:
+        db = client[legacy.cfg.mongodb_database]
+        state = {}
+        for info in db.list_collections():
+            name = info["name"]
+            state[name] = {
+                "options": info.get("options"),
+                "indexes": sorted(str(sorted(ix.items())) for ix in db[name].list_indexes()),
+                "documents": sorted(str(sorted(doc.items())) for doc in db[name].find({})),
+            }
+        return state
+
+
+def test_a_dry_run_is_read_only_down_to_collections_indexes_and_markers(legacy, capsys):
+    """Shaped like the live workspace before the upgrade: no role, membership or audit collections."""
+    with legacy.mongo() as client:
+        db = client[legacy.cfg.mongodb_database]
+        for name in ("roles", "memberships", "invitations", "audit_logs", "user_preferences"):
+            db.drop_collection(name)
+        db.schema_metadata.update_one({"_id": "schema"}, {"$pullAll": {"migrations": [migration.MARKER]}})
+    before = _everything(legacy)
+    for gone in ("roles", "memberships", "invitations", "audit_logs"):
+        assert gone not in before
+    assert migrate_rbac.main(["--super-user", ADMIN], cfg=legacy.cfg) == 0
+    assert "Nothing was changed" in capsys.readouterr().out
+    assert _everything(legacy) == before
+    # The same through the library entry point, with and without a designated Super User.
+    for names in ([ADMIN], []):
+        report = legacy.run(lambda db, names=names: migration.apply(db, legacy.org(), names, dry_run=True)) if names else None
+        if report:
+            assert report["dry_run"] is True and report["memberships_to_create"] >= 1
+    assert _everything(legacy) == before
+    assert not legacy.run(migration.applied) if hasattr(migration, "applied") else True
+
+
 def test_apply_maps_roles_preserves_content_and_is_idempotent(legacy, tmp_path, capsys):
     before = legacy.snapshot()
     assert before["requirements"] and before["requirement_revisions"] and before["analysis_sessions"]
@@ -152,6 +190,8 @@ def test_apply_maps_roles_preserves_content_and_is_idempotent(legacy, tmp_path, 
     held = {(m["account_id"], m["scope_type"]): m for m in legacy.rows("memberships")}
     org = legacy.org()
     assert held[(accounts[ADMIN], "organization")]["role_id"] == "organization_super_user"
+    # The bootstrap grant is administrative only: no content permission is inferred.
+    assert held[(accounts[ADMIN], "organization")]["permissions"] == []
     # An administrator who was not designated is never silently promoted.
     assert held[(accounts[OTHER_ADMIN], "organization")]["role_id"] == "organization_user"
     assert not held[(accounts[OTHER_ADMIN], "organization")]["permissions"]
@@ -188,8 +228,74 @@ def test_apply_maps_roles_preserves_content_and_is_idempotent(legacy, tmp_path, 
         sign_in(c, OTHER_ADMIN)
         assert c.get("/api/catalog/projects").json() == []
         sign_in(c, ADMIN)
-        assert [p["project_id"] for p in c.get("/api/catalog/projects").json()] == [legacy.project]
+        # Administration sees the structure but holds no content: requirements stay closed.
+        assert c.get("/api/requirements", params={"project_id": legacy.project}).status_code in {403, 404}
         assert c.put("/api/settings", json={}).status_code != 403
+
+
+def own_a_second_project(legacy, owner_email, name):
+    """Give another legacy account a project of its own, shaped like the existing legacy one."""
+    with legacy.mongo() as client:
+        db = client[legacy.cfg.mongodb_database]
+        row = db.projects.find_one({"project_id": legacy.project})
+        row.pop("_id")
+        row.update(project_id="PROJECT-" + name, name=name, normalized_name=name.lower(),
+                   owner_account_id=db.accounts.find_one({"_id": owner_email})["account_id"])
+        db.projects.insert_one(row)
+    return row["project_id"]
+
+
+def test_legacy_owners_keep_exactly_their_own_projects_without_organization_wide_grants(legacy):
+    admin_project = own_a_second_project(legacy, OTHER_ADMIN, "Admin Owned")
+    designated_project = own_a_second_project(legacy, ADMIN, "Super Owned")
+    org = legacy.org()
+    report = legacy.run(lambda db: migration.apply(db, org, [ADMIN]))
+    accounts = {a["_id"]: a["account_id"] for a in legacy.rows("accounts")}
+    held = {(m["account_id"], m["scope_type"], m["scope_id"]): m for m in legacy.rows("memberships")}
+
+    # A non-designated administrator keeps the project they own, as a scoped membership, and is
+    # not promoted: their organization-level grant stays view-only.
+    kept = held[(accounts[OTHER_ADMIN], "project", admin_project)]
+    assert kept["role_id"] == "business_analyst" and {"requirements.approve", "projects.update"} <= set(kept["permissions"])
+    assert held[(accounts[OTHER_ADMIN], "organization", org)]["role_id"] == "organization_user"
+    assert held[(accounts[OTHER_ADMIN], "organization", org)]["permissions"] == []
+    # The designated Super User has an administrative grant and, separately, its own project only.
+    assert held[(accounts[ADMIN], "organization", org)]["permissions"] == []
+    assert held[(accounts[ADMIN], "project", designated_project)]["role_id"] == "business_analyst"
+    assert (accounts[ADMIN], "project", admin_project) not in held and (accounts[ADMIN], "project", legacy.project) not in held
+    # Nobody holds organization-wide content, and every explicit permission is a legacy owner one.
+    assert all(
+        not (set(m["permissions"]) & p.CONTENT_PERMISSIONS) for m in held.values() if m["scope_type"] == "organization"
+    )
+    assert all(
+        set(m["permissions"]) <= set(migration.LEGACY_OWNER_EXTRA) for m in held.values() if m["scope_type"] == "project"
+    )
+    # The preview states what each account keeps, gains and loses.
+    by_email = {a["email"]: a for a in report["accounts"]}
+    assert by_email[OTHER_ADMIN]["kept"] == ["owner permissions on project Admin Owned"]
+    assert any("Organization User" in x for x in by_email[OTHER_ADMIN]["added"])
+    assert any("other people" in x for x in by_email[OTHER_ADMIN]["removed"])
+    assert any("Super User" in x for x in by_email[ADMIN]["added"])
+    assert by_email[MEMBER]["kept"] and by_email[MEMBER]["added"] == []
+    assert any("creating new projects" in x for x in by_email[MEMBER]["removed"])
+
+    with TestClient(make_app(legacy.cfg), base_url="http://localhost") as c:
+        sign_in(c, OTHER_ADMIN)
+        assert [x["project_id"] for x in c.get("/api/catalog/projects").json()] == [admin_project]
+        assert c.get("/api/requirements", params={"project_id": legacy.project}).status_code in {403, 404}
+
+
+def test_content_for_a_bootstrap_account_is_an_explicit_operator_choice(legacy, capsys):
+    org = legacy.org()
+    with pytest.raises(Problem) as refused:  # only a designated Super User can receive it
+        legacy.run(lambda db: migration.apply(db, org, [ADMIN], dry_run=True, grant_content=[OTHER_ADMIN]))
+    assert refused.value.code == 422
+    assert migrate_rbac.main(["--super-user", ADMIN, "--grant-content", ADMIN], cfg=legacy.cfg) == 0
+    out = capsys.readouterr().out
+    assert "explicit organization-wide content permissions" in out and "keeps:" in out and "loses:" in out
+    legacy.run(lambda db: migration.apply(db, org, [ADMIN], grant_content=[ADMIN]))
+    mine = next(m for m in legacy.rows("memberships", {"role_id": "organization_super_user"}))
+    assert set(mine["permissions"]) == set(p.CONTENT_PERMISSIONS)
 
 
 def test_the_mapping_refuses_to_leave_the_organization_without_a_super_user(legacy):

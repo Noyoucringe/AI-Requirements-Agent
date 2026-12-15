@@ -135,6 +135,10 @@ class Settings(BaseSettings):
     # optional comma-separated list of addresses or domains for controlled internal testing.
     auth_google_self_registration_enabled: bool = False
     auth_registration_allowlist: str = Field("", max_length=4000)
+    # Onboarding policy: whether a pending invitation that is still valid (issuer active and still
+    # authorized, scope and role intact) lets an address register although it is not on the
+    # allowlist. Off by default, so an invitation alone never widens who may self-register.
+    auth_invitations_bypass_allowlist: bool = False
     # Email of the existing administrator that owns projects created before ownership existed.
     # Left empty, the single administrator is used; with several, projects stay unowned.
     auth_migration_owner_email: str = Field("", max_length=254)

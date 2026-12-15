@@ -105,12 +105,12 @@ Content actions by role (presets; an administrator may add or remove individual 
 | Submit for review | yes | no | no | no | no | no | no |
 | Review requirements and add comments | no | no | no | yes | no | yes | yes |
 | Approve, reject, request changes (direct) | grant only | grant only | grant only | grant only | grant only | grant only | grant only |
-| Approve an assigned action | no | no | no | yes | no | no | yes |
+| Approve an assigned action | no | no | no | grant only | no | no | yes |
 | Generate and edit test scenarios and cases | no | yes | yes | no | no | no | no |
 | Review test design | no | no | yes | yes | no | yes | yes |
 | Read coverage, traceability, quality, reports | yes | yes | yes | yes | yes | yes | yes |
 
-"grant only" means no preset contains the permission: it comes from an explicit grant or from the migration of a legacy project owner. The exact content is in the generated matrix.
+"grant only" means no preset contains the permission: it comes from an explicit grant or from the migration of a legacy project owner. A Reviewer in particular reviews assigned artifacts but decides only after an administrator explicitly grants decision permissions (provisional policy, Milestone 1.1). The exact content is in the generated matrix.
 
 ## 6. Resource scopes of each page
 
@@ -147,7 +147,7 @@ pending ──approve──► approved (frozen; new version needed to change)
    └──reject──► rejected
 ```
 
-Approved content is immutable. Two paths decide a requirement: a **direct** decision by someone holding the decision permission, and an **assigned** decision by a Reviewer or Portfolio Owner on an open action assigned to them at the current version. The assigned path, a stale-version guard and the My Actions queue arrive with Milestone 3; Milestone 1 enforces the permission on every existing decision route.
+Approved content is immutable. Two paths decide a requirement: a **direct** decision by someone holding the decision permission, and an **assigned** decision by a Portfolio Owner, or by a Reviewer who was explicitly granted `actions.approve`, on an open action assigned to them at the current version. The assigned path, a stale-version guard and the My Actions queue arrive with Milestone 3; Milestone 1 enforces the permission on every existing decision route.
 
 ### Access lifecycle
 
@@ -165,7 +165,7 @@ These are shown in the prototype with sample data or a toast. They must not be t
 
 | Prototype behaviour | Reality |
 |---|---|
-| Login with any email and the password `Demo@123`, and a role drop-down that chooses the workspace | Simulation. Identity comes from the existing authentication; the workspace is derived from real memberships. No demo credentials exist anywhere in this product. |
+| A demonstration sign-in that accepts any email and a fixed password, and a role drop-down that chooses the workspace | Simulation. Identity comes from the existing authentication; the workspace is derived from real memberships. No demo credentials exist anywhere in this product. |
 | Hard-coded users, requirements, actions, dashboard counts and percentages | Sample data. Every figure is computed from the database for the caller's scope. |
 | "Create organization user" button on the Organization User dashboard | Insecure handler: it contradicts `canOrgUsers: false` and is refused with a message. Not implemented for that role. |
 | "Delete ... and remove their demo access" | Deletes from an array. Replaced by remove-access, which keeps the record. |
@@ -181,7 +181,7 @@ These are shown in the prototype with sample data or a toast. They must not be t
 | 2 | The prototype never says where an Organization User's reach comes from. | An Org User holds the role at organization scope (view only) plus a membership per portfolio or project the Super User assigns. |
 | 3 | The brief says the QCoE Leader is created by the organization administrator, with no scope. | A QCoE Leader is bound to specific projects. It holds no organization or portfolio authority, and is not an administrator. |
 | 4 | Portfolio Owner "creates portfolio users" and allocates project access; the prototype does not say whether this includes other Portfolio Owners. | No. Creating a Portfolio Owner needs `portfolios.assign_owner`, which only the Super User holds. A Portfolio Owner may add QCoE Leaders and project roles in their own portfolio. |
-| 5 | Super User and Org User have no requirement permissions in the prototype. | They hold none by default; they administer access and structure. The legacy migration gives the one designated Super User explicit content permissions, to preserve what the existing administrator could do. |
+| 5 | Super User and Org User have no requirement permissions in the prototype. | They hold none by default; they administer access and structure, and may delegate grantable content permissions inside their scope without exercising them. The legacy migration gives the designated Super User no content permissions either; project ownership is preserved separately as a project-scoped membership, and organization-wide content needs the explicit `--grant-content` choice. |
 | 6 | Permissions of QE Lead, Reviewer and Project Member are not defined by the prototype. | Conservative presets, pending business confirmation (see the matrix). |
 | 7 | Who may approve is not stated beyond "Review approvals" and the assigned-action table. | Approval needs an explicit decision permission or an assigned action. The QCoE Leader has review but not approve. |
 | 8 | "Delete" appears for users. | Access is removed, not erased, so history and audit stay intact. |
@@ -197,3 +197,14 @@ These are shown in the prototype with sample data or a toast. They must not be t
 | 2 | Role-specific shell and navigation, user management, organization structure, portfolios and projects, role dashboards, My Profile & Access. |
 | 3 | Discovery & Intake, the Requirements Register, candidate promotion, review assignments and governed decisions, audit of decisions, and RAG authorization. |
 | 4, 5 | Test design, coverage, traceability, quality snapshot, Ask Your Project, reports and integrations. Nothing in Milestones 1 to 3 depends on them. |
+
+## 11. Provisional business rules in force
+
+Accepted as provisional and enforced by the registry and tests; each is revisited when the business confirms.
+
+* QE Lead manages and reviews project test-design activities. Reviewer reviews assigned artifacts and needs explicit decision permissions. Project Member is read-only by default.
+* Organization User cannot administer organization-level users but performs delegated portfolio and project administration within assigned scope.
+* Portfolio Owner cannot create another Portfolio Owner by default.
+* Organization Super User has full administrative permissions; content permissions are granted separately.
+* Administrative delegation and content operation are separate. A delegator may grant a grantable content permission it does not exercise, but only from one authorized membership and only within its own resource scope; nobody changes their own access.
+* `requirements.request_changes` is deferred until its review workflow exists.

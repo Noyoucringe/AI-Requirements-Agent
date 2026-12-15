@@ -319,12 +319,8 @@ def make_router(cfg):
         return request.app.state.verifier
 
     async def invited(db, email, org_id):
-        return bool(
-            await db.invitations.find_one(
-                {"organization_id": org_id, "email": email, "status": "pending", "expires_at": {"$gt": datetime.now(UTC)}},
-                {"_id": 1},
-            )
-        )
+        """A still-valid invitation counts only when the onboarding policy lets it bypass the allowlist."""
+        return cfg.auth_invitations_bypass_allowlist and await rbac_service.valid_invitation_exists(db, email, org_id)
 
     def allowed_to_register(email):
         """An optional allowlist for controlled internal testing. Empty means no allowlist."""

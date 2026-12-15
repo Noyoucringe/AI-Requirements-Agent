@@ -1,17 +1,21 @@
 """Additive, idempotent migration from the administrator/member model to memberships.
 
-Nothing is deleted and no existing value is replaced. The mapping is deliberately conservative:
+Nothing is deleted and no existing value is replaced. The mapping never broadens access, and it
+keeps two things apart:
 
-* A legacy administrator becomes an Organization Super User **only** when named explicitly by the
-  operator (``--super-user`` / the bootstrap list). Every other legacy administrator becomes an
+* **Administrative bootstrap.** A legacy administrator becomes an Organization Super User **only**
+  when named explicitly by the operator (``--super-user``). That membership carries administrative
+  authority and no content permissions. Every other legacy administrator becomes an
   organization-level Organization User (view-only) and is reported for review.
-* A designated Super User also receives explicit, visible content permissions equal to what the
-  administrator could already do, so the people who work in the application today keep working.
-  They are ordinary explicit grants: another Super User can restrict them.
-* A legacy member becomes a Business Analyst with explicit legacy permissions on each project
-  they own, which is exactly the access they had. Nothing broader.
-* Projects without a portfolio stay in a clearly identified legacy/unassigned scope
-  (``portfolio_id`` null, ``legacy_unassigned`` true). No portfolio or customer is invented.
+* **Legacy content access.** Anyone, administrator or member, who owns a project keeps exactly what
+  an owner could do there through an explicitly scoped Business Analyst membership on that project
+  (``LEGACY_OWNER_EXTRA``). Nothing organization-wide is inferred from ownership.
+
+Content permissions at organization scope are never granted automatically. An operator who needs a
+bootstrap account to work in everybody's projects states it explicitly with ``--grant-content``,
+which adds visible, restrictable explicit content permissions to that account's Super User
+membership. Projects without a portfolio stay in a clearly identified legacy/unassigned scope
+(``portfolio_id`` null, ``legacy_unassigned`` true). No portfolio or customer is invented.
 """
 
 from datetime import UTC, datetime
@@ -79,14 +83,50 @@ def _row(account, organization_id, scope_type, scope_id, role_id, permissions, s
     }
 
 
-async def plan(db, organization_id, super_users=()):
+def _describe(account, designated, with_content, owned, rows):
+    """What this account keeps, gains and loses, in words an operator can check."""
+    legacy = account.get("role") or "administrator"
+    email = account["_id"]
+    kept = [f"owner permissions on project {name}" for name in owned]
+    added, removed = [], []
+    if email in designated:
+        added.append("Organization Super User (administration of users, portfolios, projects and settings)")
+        if with_content:
+            added.append("explicit organization-wide content permissions (requested with --grant-content)")
+        else:
+            removed.append("content access to projects owned by other people (grant it explicitly if needed)")
+    elif legacy == "administrator":
+        added.append("Organization User (view-only; delegated administration only once granted)")
+        removed.append("administration of users and settings (hold it through an explicit Super User)")
+        removed.append("content access to projects owned by other people")
+        removed.append("creating new projects on their own authority (now needs a portfolio-level grant)")
+    else:
+        removed.append("creating new projects on their own authority (now needs a portfolio-level grant)")
+    return {
+        "email": email,
+        "legacy_role": legacy,
+        "memberships": [
+            {"role_id": r["role_id"], "scope_type": r["scope_type"], "scope_id": r["scope_id"],
+             "explicit_permissions": len(r["permissions"])}
+            for r in rows if r["account_id"] == account["account_id"]
+        ],
+        "kept": kept,
+        "added": added,
+        "removed": removed,
+    }
+
+
+async def plan(db, organization_id, super_users=(), grant_content=()):
     """What the migration would do. Reads only."""
     designated = {e.strip().lower() for e in super_users if e and e.strip()}
+    with_content = {e.strip().lower() for e in grant_content if e and e.strip()}
     accounts = await db.accounts.find({}).to_list()
     by_email = {a["_id"]: a for a in accounts}
     missing = sorted(designated - set(by_email))
     if missing:
         raise Problem("Designated Super User account does not exist: " + ", ".join(missing), 422)
+    if with_content - designated:
+        raise Problem("--grant-content applies only to an account also named with --super-user.", 422)
     for account in accounts:
         if not account.get("account_id"):
             raise Problem("An account has no stable identifier. Start the application once, then retry.", 409)
@@ -108,31 +148,37 @@ async def plan(db, organization_id, super_users=()):
         email = account["_id"]
         if email in designated:
             add(_row(account, organization_id, p.ORGANIZATION, organization_id, p.SUPER_USER,
-                     p.CONTENT_PERMISSIONS, "bootstrap", "migration"))
+                     p.CONTENT_PERMISSIONS if email in with_content else (), "bootstrap", "migration"))
             notes["super_users"].append(email)
         elif role == "administrator":
             add(_row(account, organization_id, p.ORGANIZATION, organization_id, p.ORG_USER, (), "migration", "migration"))
             notes["administrators_to_review"].append(email)
+    owned = {}
     async for project in db.projects.find({"organization_id": organization_id}):
         owner = project.get("owner_account_id")
         holder = next((a for a in accounts if a.get("account_id") == owner), None) if owner else None
         if holder is None:
             notes["unowned_projects"].append(project["project_id"])
             continue
-        if holder["_id"] in designated or (holder.get("role") or "administrator") == "administrator":
-            # Administrators work through their organization-level grants.
-            continue
+        # Ownership is legacy content access, kept apart from any administrative grant above.
         add(_row(holder, organization_id, p.PROJECT, project["project_id"], p.BUSINESS_ANALYST,
                  LEGACY_OWNER_EXTRA, "migration", "migration"))
-        notes["members_mapped"].append(holder["_id"])
+        owned.setdefault(holder["_id"], []).append(project.get("name") or project["project_id"])
+        if (holder.get("role") or "administrator") != "administrator" and holder["_id"] not in designated:
+            notes["members_mapped"].append(holder["_id"])
     notes["members_mapped"] = sorted(set(notes["members_mapped"]))
+    notes["accounts"] = [
+        _describe(a, designated, a["_id"] in with_content, sorted(owned.get(a["_id"], [])), rows) for a in accounts
+    ]
     return rows, notes
 
 
-async def apply(db, organization_id, super_users=(), dry_run=False):
-    """Apply the mapping. Idempotent: a second run creates nothing new."""
-    await seed_roles(db)
-    rows, notes = await plan(db, organization_id, super_users)
+async def apply(db, organization_id, super_users=(), dry_run=False, grant_content=()):
+    """Apply the mapping. Idempotent: a second run creates nothing new.
+
+    A dry run performs only reads: nothing is seeded, created, indexed or marked before the
+    ``dry_run`` return below. Every mutation sits after it."""
+    rows, notes = await plan(db, organization_id, super_users, grant_content)
     # Refuse before writing anything: a refusal must leave the database exactly as it was.
     if await db.accounts.estimated_document_count():
         held = await db.memberships.count_documents(
@@ -148,10 +194,12 @@ async def apply(db, organization_id, super_users=(), dry_run=False):
         "administrators_to_review": notes["administrators_to_review"],
         "members_mapped": notes["members_mapped"],
         "unowned_projects": len(notes["unowned_projects"]),
+        "accounts": notes["accounts"],
         "dry_run": dry_run,
     }
     if dry_run:
         return report
+    await seed_roles(db)
     created = 0
     for row in rows:
         try:
@@ -191,7 +239,7 @@ async def apply(db, organization_id, super_users=(), dry_run=False):
         {"_id": "schema"},
         {
             "$addToSet": {"migrations": MARKER},
-            "$set": {"rbac_applied_at": now(), "rbac_report": {k: v for k, v in report.items() if k != "dry_run"}},
+            "$set": {"rbac_applied_at": now(), "rbac_report": {k: v for k, v in report.items() if k not in ("dry_run", "accounts")}},
         },
         upsert=True,
     )

@@ -14,6 +14,7 @@ from .evaluation import assess, related_for, retrieved, unavailable
 from .models import Problem
 from .processors import extract
 from .rag import Retriever
+from .rbac.principal import ResourceScope, resolve
 
 log = logging.getLogger("requirements_studio.jobs")
 
@@ -168,10 +169,40 @@ class Jobs:
                 shutil.rmtree(self.base / sid, ignore_errors=True)
                 self.queue.task_done()
 
+    async def authorize(self, session):
+        """Re-check that whoever submitted this analysis may still generate in its project.
+
+        Submission was authorized when the request arrived, but a queued job can outlive that
+        decision: the account may since have been deactivated or its membership revoked or
+        narrowed. The check rebuilds the submitter's principal from current memberships, exactly as
+        a request would, and refuses with a failure that cleans the analysis up. It runs before any
+        work, before the (paid) generation calls, and before results are persisted.
+
+        This is deliberately minimal: the job still carries only the submitter's identifier, not a
+        propagated principal, and an analysis already past its last check finishes. See
+        docs/RBAC_ARCHITECTURE.md ("Background jobs")."""
+        db, cfg = self.store.db, self.store.cfg
+        submitter = session.get("created_by")
+        if not submitter:
+            if cfg.auth_required:
+                raise Problem("Access was withdrawn: the submitting account is not recorded.")
+            return  # single-user local mode records no submitter, as before
+        account = await db.accounts.find_one({"account_id": submitter})
+        project = await db.projects.find_one(
+            {"project_id": session.get("project_id"), "organization_id": self.store.org_id}, {"portfolio_id": 1}
+        )
+        if account is None or project is None:
+            raise Problem("Access was withdrawn: the submitting account or project no longer exists.")
+        who = await resolve(db, account, self.store.org_id)
+        scope = ResourceScope(self.store.org_id, project.get("portfolio_id"), session["project_id"])
+        if not who.active or not who.allows("discovery.generate", scope):
+            raise Problem("Access was withdrawn: the submitting account may no longer generate in this project.")
+
     async def run(self, sid):
         db = self.store.db
         session = await db.analysis_sessions.find_one({"session_id": sid})
         cfg = self.store.cfg
+        await self.authorize(session)
         prefs = session["configuration"]
         clock = perf_counter()
         # The analysis keeps the provider configuration captured when it was submitted, so a
@@ -211,6 +242,7 @@ class Jobs:
                 # Retrieval only adds context, so its failure never costs the analysis.
                 log.warning("retrieval indexing failed: %s", type(exc).__name__)
         hybrid = corpus is not None and corpus.metrics["mode"] == "hybrid"
+        await self.authorize(session)  # before any model call is made on the submitter's behalf
         try:
             summary, rows = await analyze(
                 self.provider, target, segments, sources, target.chunk_characters, stage, usage,
@@ -279,6 +311,7 @@ class Jobs:
             missed = sum(1 for row in evaluations if row["evaluation_status"] != "evaluated")
             if missed:
                 usage.incomplete.append(f"{missed} requirements were not evaluated. " + usage.budget.exhausted)
+        await self.authorize(session)  # before anything is persisted for the submitter
         await stage("Saving requirements")
         for number, ((content, refs), evaluation) in enumerate(zip(rows, evaluations, strict=True), 1):
             await self.store.add(

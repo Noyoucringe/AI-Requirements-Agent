@@ -311,7 +311,7 @@ Effective permissions are computed on every request: the preset of the role at t
 
 ### invitations
 
-A pending access grant for an email that has no account yet: `invitation_id`, `email`, `role_id`, `scope_type`, `scope_id`, `permissions`, `status`, `issued_by`, `expires_at` (14 days). No secret and no email are involved. It is redeemed at Google self-registration when the verified email matches, producing a membership with `source: invitation`.
+A pending access grant for an email that has no account yet: `invitation_id`, `email`, `role_id`, `scope_type`, `scope_id`, `permissions`, `status` (`pending`, `redeemed`, `cancelled` or `invalid`), `issued_by`, `expires_at` (14 days) and, when it failed validation, `invalid_reason` and `invalidated_at`. No secret and no email are involved. It is redeemed by an active account whose address a linked identity provider verified, at Google registration or through `POST /api/access/invitations/redeem`, producing a membership with `source: invitation`. It is re-validated against the issuer's current authority and the scope each time; a failing invitation becomes `invalid`, never `redeemed`. See [RBAC_ARCHITECTURE.md](RBAC_ARCHITECTURE.md#10-invitations-and-registration).
 
 ### workflow_actions
 

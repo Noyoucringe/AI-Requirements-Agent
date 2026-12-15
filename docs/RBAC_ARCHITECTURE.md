@@ -60,7 +60,7 @@ The scope chain is project → portfolio → organization. `ResourceScope(organi
 | Business Analyst | project | nobody | discovery, requirement authoring |
 | Quality Engineer | project | nobody | test design |
 | QE Lead | project | nobody | test design and review |
-| Reviewer | project | nobody | review and assigned approvals |
+| Reviewer | project | nobody | read and review; decision rights (`actions.approve`, requirement decisions) only when granted explicitly |
 | Project Member | project | nobody | read only |
 
 The Super User and Organization User administer; they hold no requirement permissions unless explicitly granted. This is deliberate: administering people and deciding requirements are different authorities.
@@ -69,14 +69,24 @@ An individual membership may carry `permissions` (extra **content** permissions)
 
 ## 6. Delegation
 
+Administrative delegation (who may manage whose access) and content operation (who may read, author or decide requirements) are separate authorities. A Super User or an authorized Organization User may hand out a **grantable content permission** without ever exercising it; holding it personally is not required. Everything below is evaluated from **one qualifying membership**.
+
 `rbac/service.check_admin` is one pure function that every grant, change, revoke, restore and removal passes through. In order:
 
 1. The actor must hold the family permission for the target role at the target scope: `organization_users.*` for Super User and Organization User, `portfolio_users.*` for Portfolio Owner and QCoE Leader, `project_users.*` for project roles.
 2. **No self-modification.** An actor may not create, change, revoke or remove their own membership.
 3. The Organization Super User role is never assignable through the API.
-4. The target role must be in the actor's `assignable` set. A Portfolio Owner cannot assign Organization User or Portfolio Owner.
-5. Every explicit permission must be in the actor's `delegable` set, and be a content permission. Nobody can hand out more than they may delegate, and nobody delegates what they do not hold.
+4. The target role must be in the `assignable` set of a **qualifying membership**. A Portfolio Owner cannot assign Organization User or Portfolio Owner.
+5. Every explicit permission must be a content permission in the `delegable` set of a qualifying membership.
 6. The scope type must be one the role may be held at, and the scope must exist in the organization.
+
+A *qualifying membership* is an active membership that applies at the target scope (the scope itself or one of its ancestors) **and itself holds the family permission** from step 1 (`qualifying_grants`). `assignable_roles` and `delegable_permissions` read only those memberships. Permissions held through one membership are never paired with the delegation capabilities of another, so a Portfolio Owner who also holds a view-only Organization User membership cannot create another Portfolio Owner or hand out approval rights that the portfolio membership alone does not allow (Milestone 1.1; reproduced by `test_delegation_never_pairs_authority_from_one_membership_with_another_s_capabilities`).
+
+Provisional policy, enforced by the registry:
+
+* Portfolio Owners cannot create another Portfolio Owner by default.
+* A Reviewer preset contains no decision permission; `actions.approve` and the requirement decision permissions are granted explicitly, within the delegator's `delegable` set. Assigned-review authority is validated again when Milestone 3 adds workflow actions.
+* `GET /api/access/roles` marks a role assignable only through the same qualifying membership, so the screen never offers more than the server accepts.
 
 Changes are guarded by the membership's current `status` and `updated_at`, so two administrators racing cannot silently overwrite each other. Every administrative event, allowed or refused, is audited.
 
@@ -87,11 +97,15 @@ Reading, authoring and deciding are separate permissions.
 * **Direct decision**: `requirements.approve`, `requirements.reject` or `requirements.request_changes` on the project. No role preset contains them; they come from an explicit grant or from the migration of a legacy project owner.
 * **Assigned decision** (Milestone 3): `requirements.review` plus `actions.approve` plus an open workflow action assigned to the caller **for the current version** of the requirement. A decision on a stale version, a duplicate decision, or a decision without an assignment is refused.
 * Approved content is immutable. A later change creates a new version that returns to pending review. This is enforced by the existing guarded single-document update and is covered by tests.
+* `requirements.request_changes` is registered and migrated for legacy owners, but **deferred**: nothing enforces or consumes it until the review workflow that needs it exists. The decision API accepts only approve and reject.
+* Existing limitation, unchanged: a holder of `requirements.delete` (migrated legacy owners, or an explicit grant) can delete a requirement even after approval, and deleting a project deletes its approved requirements with it. Historical behaviour is deliberately not altered here; restricting deletion of approved requirements is a business decision for a later release.
 * The decision route first requires `requirements.read` (so an unreadable project is 404), then the specific decision permission (403).
 
 ## 8. Project lifecycle
 
 A project is `setup`, `active` or `archived`. New projects start in `setup`. Generating requirements needs an `active` project (409 otherwise), and moving a project between states needs `projects.activate`. Existing projects are `active`. This prevents extraction against a project nobody has confirmed.
+
+Valid moves (`catalog.LIFECYCLE_TRANSITIONS`): `setup` → `active` or `archived`; `active` → `archived`; `archived` → `active`. Nothing returns to `setup`, which is where a project is still being defined; any other move is refused with 409. A portfolio's primary-owner pointer follows its Portfolio Owner membership: revoking or removing that membership, or deactivating the account, clears it, and restoring re-links it only while the portfolio has no owner. Access never comes from the pointer.
 
 ## 9. Audit
 
@@ -99,11 +113,23 @@ A project is `setup`, `active` or `archived`. New projects start in `setup`. Gen
 
 ## 10. Invitations and registration
 
-Granting access to an email with no account creates an **invitation**: a pending row with an expiry (14 days) and no secret. No email is sent. When that person signs in with Google and registers (self-registration must be enabled), the verified email is matched, and the memberships are created and audited. A live invitation also lets the address through the registration allowlist. An existing account receives the membership immediately. Password accounts are created by the operator (`backend.account`).
+Granting access to an email with no account creates an **invitation**: a pending row with an expiry (14 days) and no secret. No email is sent.
 
-## 11. RAG and background work (Milestone 3)
+An invitation is a pre-authorization and is **re-validated from current state** whenever it could take effect (`service.invitation_problem`): the issuer must still be an active account, the role must still exist at that scope type, the scope must still exist in the organization, and the issuer's current memberships must still allow exactly that grant under `check_admin` (assignable role, delegable permissions, qualifying membership). An invitation that fails is marked `invalid` with a reason; it is never marked `redeemed`, and no membership results.
 
-Retrieval will receive the caller's authorized project set and filter by `project_id` (and artifact visibility) **before** any similarity search, so a query can never rank, return or cite a chunk from a project the caller cannot read. Background analysis jobs carry the submitting principal's trusted context and revalidate it before the queue runs and again before results are written, so revoked access stops a queued job. Until then, retrieval is already scoped by the project the analysis belongs to, and the analysis route requires `discovery.generate` on that project.
+* **Invalidation.** Revoking or removing an issuer's membership, changing its permissions, or deactivating the account re-checks that person's pending invitations at once. Deleting a project invalidates invitations to it. Restoring the issuer does not revive an invitation already marked invalid.
+* **Who may redeem.** Only an active account whose address was verified by a linked identity provider (`verified_identity`: `email_verified` plus a linked identity carrying that exact email). The address comes from the server-side account, never from a request. Two paths: first Google registration, and `POST /api/access/invitations/redeem` for an existing signed-in account. A password account an operator typed an address for is not verified by the person and redeems nothing.
+* **Allowlist.** Registration still requires `AUTH_GOOGLE_SELF_REGISTRATION_ENABLED`. An invitation lets an address past `AUTH_REGISTRATION_ALLOWLIST` only when the onboarding policy `AUTH_INVITATIONS_BYPASS_ALLOWLIST=true` says so (default off), and only while the invitation is still valid.
+
+An existing account receives a membership immediately instead. Password accounts are created by the operator (`backend.account`).
+
+## 11. RAG and background work
+
+Retrieval receives the caller's authorized project set and filters by `project_id` (and artifact visibility) **before** any similarity search, so a query can never rank, return or cite a chunk from a project the caller cannot read (Milestone 3).
+
+**Minimal mitigation (Milestone 1.1).** Submission authorization alone is not trusted after revocation. The worker's `Jobs.authorize` rebuilds the submitter's principal from current memberships, as a request would, and requires `discovery.generate` on the analysis's project. It runs at three points: before extraction starts, before the paid generation calls begin, and before results are persisted. If access was withdrawn (account deactivated, membership revoked or narrowed, project gone) the analysis fails with a clear message and the usual cleanup, and no requirements are saved.
+
+**Remaining limitation (Milestone 3).** The job still carries only the submitter's account identifier, not a propagated principal. An analysis that has passed its last check finishes, a model call already in flight is not interrupted, and extraction output stored before a late revocation (sources and segments) is cleaned up by the failure path rather than prevented. Principal propagation and a check between generation batches remain Milestone 3 work. Until then the generation workflow should not be treated as revocation-proof inside a single run.
 
 ## 12. API surface added
 
@@ -112,6 +138,8 @@ Retrieval will receive the caller's authorized project set and filter by `projec
 | `GET /api/access/me`, `PUT /api/access/preferences` | signed in |
 | `PUT /api/access/workspace`, `GET /api/access/roles`, `GET /api/access/permissions`, `GET /api/access/users` | any membership; results are scope-filtered |
 | `POST /api/access/users`, `PUT/DELETE /api/access/memberships/{id}`, `POST …/revoke`, `POST …/restore`, `DELETE /api/access/invitations/{id}` | `check_admin` (family permission, delegation rules) |
+| `POST /api/access/invitations/redeem` | signed in; the caller's own verified address only |
+| `GET /api/catalog/migration` | `organization.manage_structure` (it names legacy projects across the organization) |
 | `POST /api/access/accounts/{id}/deactivate`, `…/activate` | `organization_users.revoke`, `organization_users.restore` |
 | `GET /api/access/audit` | `audit.read` within reach |
 | `GET /api/organization/structure`, clients, business units | membership; `organization.manage_structure` to change |
@@ -123,8 +151,19 @@ Retrieval will receive the caller's authorized project set and filter by `projec
 ## 13. Limitations
 
 * The audit log is not database-immutable.
-* Invitations are redeemed only through Google self-registration, and no email is sent.
+* Invitations are redeemed through Google registration or by an existing account with a verified linked identity, and no email is sent.
 * Project counts in catalog listings are aggregate metadata.
 * QE Lead, Reviewer and Project Member presets are conservative defaults pending business approval.
-* A legacy member keeps rights over the projects they owned, but can no longer create projects on their own authority.
+* A legacy owner keeps rights over the projects they owned, but can no longer create projects on their own authority.
+* A designated Super User holds no content permissions after migration unless the operator passes `--grant-content`; a bootstrap account that must work in everyone's projects needs that, or an explicit grant from another administrator.
+* Background jobs are revalidated at three points but do not carry a propagated principal (section 11).
 * Authorization versioning (`authorization_version`) is reserved; because permissions are resolved per request it is not needed for correctness today.
+
+## 14. Route authorization audit
+
+`backend/tests/route_audit.py` walks every registered route, expanding included and nested routers (this FastAPI version wraps them, so `app.routes` alone shows only the routes declared in `main.py`), counts guards declared on the route, its router and at include time, and `test_every_api_route_declares_an_authorization_guard` compares the unguarded set with two documented lists:
+
+* **Public** (the middleware's own allow-list, reachable without a session): `GET /api/health`, `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/federated`.
+* **Session only** (a valid session and CSRF token are required, and the handler acts on the caller's own account and sign-in methods only): `GET/POST /api/auth/identities`, `POST /api/auth/identities/{provider}/unlink`, `POST /api/auth/logout`.
+
+A new route outside both lists without a guard fails the test, and `test_the_route_audit_detects_an_unguarded_route` proves the audit reports a stray route on the real application.

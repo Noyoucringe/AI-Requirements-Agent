@@ -273,7 +273,8 @@ _REVIEWER = _READ_ONLY_WORK | _pick(
     "test_cases.review",
     "project_ask.use",
     "actions.review",
-    "actions.approve",
+    # Deciding an assigned action is never part of the Reviewer preset: it is granted explicitly
+    # per membership (provisional policy: "Reviewers must receive explicit decision permissions").
 )
 _MEMBER = _READ_ONLY_WORK
 _QCOE = _READ_ONLY_WORK | _pick(
@@ -299,7 +300,7 @@ _PORTFOLIO_OWNER_PROJECT = _READ_ONLY_WORK | _pick(
     "audit.read",
 ) | _PROJECT_USERS_ADMIN
 
-_PRESET_UNION = _BA | _QE_LEAD | _REVIEWER | _MEMBER | _QCOE | _pick("actions.assign")
+_PRESET_UNION = _BA | _QE_LEAD | _REVIEWER | _MEMBER | _QCOE | _pick("actions.assign", "actions.approve")
 
 _define(
     Role(

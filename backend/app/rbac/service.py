@@ -23,7 +23,7 @@ from pymongo.errors import DuplicateKeyError
 from ..models import Problem
 from . import audit
 from . import permissions as p
-from .principal import ACTIVE, ResourceScope
+from .principal import ACTIVE, ResourceScope, resolve
 
 INVITATION_DAYS = 14
 OPERATIONS = ("read", "create", "update_permissions", "revoke", "restore", "remove_access")
@@ -64,27 +64,36 @@ async def scope_name(db, scope_type, scope_id, organization):
     return (row or {}).get("name", scope_id)
 
 
-def assignable_roles(actor, scope):
-    """Role identifiers the actor may assign at this scope."""
+def qualifying_grants(actor, scope, needed):
+    """The actor's memberships that apply at ``scope`` **and themselves hold** ``needed``.
+
+    Administrative authority, assignable roles and delegable permissions are always taken from the
+    same membership. A permission held through one membership is never paired with the delegation
+    capabilities of another, so holding an extra view-only membership cannot widen what a person
+    may administer.
+    """
+    return tuple(grant for grant in actor.grants_at(scope) if needed in grant.permissions)
+
+
+def assignable_roles(actor, scope, needed):
+    """Role identifiers the actor may assign at this scope through a membership holding ``needed``."""
     roles = set()
-    for grant in actor.grants_at(scope):
+    for grant in qualifying_grants(actor, scope, needed):
         definition = p.role(grant.role_id)
         if definition:
             roles |= definition.assignable
-    if actor.kind == "local_operator":
-        roles |= p.ROLES[p.SUPER_USER].assignable
     return roles
 
 
-def delegable_permissions(actor, scope):
-    """Explicit content permissions the actor may include in a grant at this scope."""
+def delegable_permissions(actor, scope, needed):
+    """Explicit content permissions the actor may include in a grant at this scope, taken only
+    from memberships that hold ``needed``. Holding them personally is not required: delegating a
+    content permission and exercising it are separate authorities."""
     found = set()
-    for grant in actor.grants_at(scope):
+    for grant in qualifying_grants(actor, scope, needed):
         definition = p.role(grant.role_id)
         if definition:
             found |= definition.delegable
-    if actor.kind == "local_operator":
-        found |= p.CONTENT_PERMISSIONS
     return found
 
 
@@ -118,10 +127,10 @@ def check_admin(actor, operation, role_id, scope, *, target_account_id=None, per
         return "You cannot change your own access."
     if role_id == p.SUPER_USER:
         return "The Organization Super User role is assigned only through the server bootstrap."
-    if role_id not in assignable_roles(actor, scope):
+    if role_id not in assignable_roles(actor, scope, needed):
         return "Your role cannot manage access of that role."
     extra = set(permissions)
-    if extra and not extra <= delegable_permissions(actor, scope):
+    if extra and not extra <= delegable_permissions(actor, scope, needed):
         return "You cannot grant permissions beyond your own delegation boundary."
     return None
 
@@ -254,13 +263,117 @@ async def _invite(db, actor, organization_id, email, name, definition, scope_typ
     return {"kind": "invitation", "id": row["invitation_id"], "pending": True}
 
 
+def verified_identity(account):
+    """True when the account's address was verified by an identity provider it has linked.
+
+    An address typed by an operator is not verified by the person. Redemption needs the person
+    to have proven control of the invited address: a linked provider identity carrying that exact
+    email, on an account whose address is marked verified."""
+    if not account or account.get("email_verified") is not True:
+        return False
+    return any((i.get("email") or "").lower() == account["_id"] for i in account.get("identities") or ())
+
+
+async def invitation_problem(db, inv, organization_id):
+    """Why a pending invitation can no longer be redeemed, or None when it still can.
+
+    Evaluated from current state every time, never from what was true when it was issued: the
+    issuer must still be an active account that holds the administration permission at the scope,
+    and the role and every explicit permission must still be inside what that issuer may assign
+    and delegate there, through one qualifying membership (the same ``check_admin`` rules a live
+    grant faces). The scope must still exist inside the organization."""
+    if inv.get("status") != "pending":
+        return "The invitation is no longer pending."
+    expires = inv["expires_at"]
+    if (expires if expires.tzinfo else expires.replace(tzinfo=UTC)) <= now():
+        return "The invitation has expired."
+    definition = p.role(inv.get("role_id"))
+    if definition is None or inv.get("scope_type") not in definition.scope_types:
+        return "The invited role no longer exists at that scope type."
+    scope = await scope_of(db, organization_id, inv["scope_type"], inv["scope_id"])
+    if scope is None:
+        return "The invited scope no longer exists."
+    issuer = await db.accounts.find_one({"account_id": inv.get("issued_by")}) if inv.get("issued_by") else None
+    if issuer is None:
+        # A server-side or local-operator issuer has no account whose authority can be checked.
+        return "The issuer is not an account whose authority can be checked."
+    if (issuer.get("status") or ACTIVE) != ACTIVE:
+        return "The issuer's account is no longer active."
+    permissions, restricted = inv.get("permissions") or [], inv.get("restricted_permissions") or []
+    try:
+        validate_target(inv["role_id"], inv["scope_type"], permissions, restricted)
+    except Problem as exc:
+        return exc.message
+    authority = await resolve(db, issuer, organization_id)
+    return check_admin(authority, "create", inv["role_id"], scope, permissions=permissions, restricted=restricted)
+
+
+async def _invalidate(db, inv, reason, organization_id):
+    result = await db.invitations.update_one(
+        {"invitation_id": inv["invitation_id"], "status": "pending"},
+        {"$set": {"status": "invalid", "invalid_reason": reason[:240], "invalidated_at": now()}},
+    )
+    if result.modified_count:
+        scope = await scope_of(db, organization_id, inv["scope_type"], inv["scope_id"])
+        await audit.record(
+            db, _SystemActor(organization_id), "access.invitation_invalidated", resource_type="invitation",
+            resource_id=inv["invitation_id"], outcome="denied", detail=reason, after={"email": inv["email"]},
+            **(_scope_ids(scope) if scope else {}),
+        )
+    return bool(result.modified_count)
+
+
+async def valid_invitation_exists(db, email, organization_id):
+    """Whether this address holds an invitation that could still be redeemed right now."""
+    async for inv in db.invitations.find(
+        {"organization_id": organization_id, "email": email, "status": "pending", "expires_at": {"$gt": now()}}
+    ):
+        if await invitation_problem(db, inv, organization_id) is None:
+            return True
+    return False
+
+
+async def invalidate_issued_by(db, organization_id, account_id):
+    """Re-check every pending invitation an account issued, after its authority may have changed.
+    Returns the number invalidated."""
+    count = 0
+    async for inv in db.invitations.find(
+        {"organization_id": organization_id, "issued_by": account_id, "status": "pending"}
+    ):
+        problem = await invitation_problem(db, inv, organization_id)
+        if problem and await _invalidate(db, inv, problem, organization_id):
+            count += 1
+    return count
+
+
+async def invalidate_for_scope(db, organization_id, scope_type, scope_id, reason):
+    """Invalidate pending invitations to a scope that is going away."""
+    count = 0
+    async for inv in db.invitations.find(
+        {"organization_id": organization_id, "scope_type": scope_type, "scope_id": scope_id, "status": "pending"}
+    ):
+        if await _invalidate(db, inv, reason, organization_id):
+            count += 1
+    return count
+
+
 async def redeem_invitations(db, account, organization_id):
-    """Turn pending, unexpired invitations for this verified address into memberships."""
+    """Turn pending invitations for this account's verified address into memberships.
+
+    Only an active account whose address a linked identity provider verified may redeem. Each
+    invitation is re-validated first (issuer, delegation, role, scope); one that fails is marked
+    ``invalid`` with the reason, never ``redeemed``. Returns the memberships created."""
     created = []
+    if (account.get("status") or ACTIVE) != ACTIVE or not account.get("account_id") or not verified_identity(account):
+        return created
     async for inv in db.invitations.find(
         {"organization_id": organization_id, "email": account["_id"], "status": "pending", "expires_at": {"$gt": now()}}
     ):
-        # Claim first so two concurrent registrations cannot both redeem one invitation.
+        problem = await invitation_problem(db, inv, organization_id)
+        if problem:
+            await _invalidate(db, inv, problem, organization_id)
+            continue
+        # Claim first so two concurrent redemptions cannot both succeed.
         claimed = await db.invitations.find_one_and_update(
             {"invitation_id": inv["invitation_id"], "status": "pending"},
             {"$set": {"status": "redeemed", "redeemed_at": now(), "redeemed_by": account["account_id"]}},
@@ -268,8 +381,6 @@ async def redeem_invitations(db, account, organization_id):
         if not claimed:
             continue
         scope = await scope_of(db, organization_id, inv["scope_type"], inv["scope_id"])
-        if scope is None or p.role(inv["role_id"]) is None:
-            continue
         t = now()
         row = {
             "membership_id": "MEM-" + uuid4().hex,
@@ -290,6 +401,12 @@ async def redeem_invitations(db, account, organization_id):
         try:
             await db.memberships.insert_one(dict(row))
         except DuplicateKeyError:
+            # Nothing was granted, so it must not read as redeemed.
+            await db.invitations.update_one(
+                {"invitation_id": inv["invitation_id"]},
+                {"$set": {"status": "invalid", "invalid_reason": "The account already has access at that scope.",
+                          "invalidated_at": now()}, "$unset": {"redeemed_at": "", "redeemed_by": ""}},
+            )
             continue
         created.append(row)
         await audit.record(
@@ -383,11 +500,36 @@ async def change_access(db, actor, organization, membership_id, operation, *, pe
     if result is None:
         raise Problem("This access record changed. Reload and try again.", 409)
     await _bump(db, row["account_id"])
+    # The person's authority may have changed: invitations they issued are re-checked at once.
+    await invalidate_issued_by(db, organization_id, row["account_id"])
+    await _sync_portfolio_owner(db, row, result)
     await audit.record(
         db, actor, f"access.{operation}", resource_type="membership", resource_id=membership_id,
         before=row, after=result, request_id=request_id, scope=scope, **_scope_ids(scope),
     )
     return {"id": membership_id, "status": result["status"]}
+
+
+async def _sync_portfolio_owner(db, before, after):
+    """Keep a portfolio's primary-owner link consistent with the Portfolio Owner membership.
+
+    The link is a convenience pointer, never an authority; access comes only from memberships.
+    When the owner's membership stops being active or current, the pointer is cleared so the
+    portfolio shows no owner rather than a person who can no longer act as one. Restoring the
+    membership re-links it only while the portfolio still has no owner."""
+    if before.get("role_id") != p.PORTFOLIO_OWNER or before.get("scope_type") != p.PORTFOLIO:
+        return
+    portfolio_id, account_id = before["scope_id"], before["account_id"]
+    if after.get("status") == "active" and after.get("current", True):
+        await db.portfolios.update_one(
+            {"portfolio_id": portfolio_id, "owner_account_id": None},
+            {"$set": {"owner_account_id": account_id, "updated_at": now()}},
+        )
+    else:
+        await db.portfolios.update_one(
+            {"portfolio_id": portfolio_id, "owner_account_id": account_id},
+            {"$set": {"owner_account_id": None, "updated_at": now()}},
+        )
 
 
 async def _denied(db, actor, row, scope, operation, reason, request_id):
@@ -458,6 +600,20 @@ async def set_account_active(db, actor, organization, account_id, active, reques
     )
     if not active:
         await db.auth_sessions.delete_many({"email": account["_id"]})
+        await invalidate_issued_by(db, organization_id, account_id)
+        await db.portfolios.update_many(
+            {"organization_id": organization_id, "owner_account_id": account_id},
+            {"$set": {"owner_account_id": None, "updated_at": now()}},
+        )
+    else:
+        async for m in db.memberships.find(
+            {"account_id": account_id, "organization_id": organization_id, "role_id": p.PORTFOLIO_OWNER,
+             "scope_type": p.PORTFOLIO, "status": "active", "current": True}
+        ):
+            await db.portfolios.update_one(
+                {"portfolio_id": m["scope_id"], "owner_account_id": None},
+                {"$set": {"owner_account_id": account_id, "updated_at": now()}},
+            )
     await audit.record(
         db, actor, "account.activate" if active else "account.deactivate", resource_type="account",
         resource_id=account_id, before={"status": account.get("status") or ACTIVE}, after={"status": status},
