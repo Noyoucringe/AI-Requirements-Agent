@@ -49,6 +49,10 @@ export function useNotifications(enabled: boolean, accountId: string) {
     },
     { enabled, key: accountId, onError: (e) => setError(errorMessage(e)) },
   );
+  // Seed what is already there at once, so the first poll cannot mistake an existing row for news.
+  useEffect(() => {
+    if (enabled) refresh();
+  }, [enabled, accountId]); // eslint-disable-line react-hooks/exhaustive-deps
   return { list, error, fresh, dismiss: () => setFresh(null), refresh };
 }
 

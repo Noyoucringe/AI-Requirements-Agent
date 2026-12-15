@@ -159,7 +159,9 @@ describe("notifications", () => {
     let i = 0;
     vi.stubGlobal("fetch", vi.fn(async () => reply(answers[Math.min(i++, answers.length - 1)])));
     render(<Host answers={answers} />);
-    await act(() => vi.advanceTimersByTimeAsync(3000));
+    // What is there when the page opens is fetched at once and never announced.
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByTestId("unread").textContent).toBe("1");
     expect(screen.queryByRole("status")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(3000));
     expect(screen.queryByRole("status")).toBeNull();

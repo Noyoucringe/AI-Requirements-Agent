@@ -4,10 +4,15 @@ The application offers one workspace per supported role: Organization Super User
 
 ## How a workspace is chosen
 
-1. After sign-in the client calls `GET /api/access/me`. The answer lists the person's active memberships, `workspaces` (one entry per role held, in the fixed role order) and `workspace_role` (the remembered or first workspace).
-2. The client opens that workspace. A person with several roles gets a switcher that lists only the roles they hold. `PUT /api/access/workspace` with `role_id` remembers the choice and refuses a role the person does not hold.
-3. The address carries `#/<role>/<page>`. It is a request only: an address naming a workspace the person does not hold, or a page whose permission is missing or that is locked for the role, returns to the person's own workspace home with a notice.
-4. An account with no memberships sees an explanation, not a workspace. A local operator with authentication disabled keeps the original navigation.
+1. After sign-in the client calls `GET /api/access/me`. The answer carries `access.state` (`pending_role`, `awaiting_assignment`, `active`, `revoked`, `suspended` or `inconsistent`), the person's one `primary_role` and `workspaces`.
+2. Only `active` opens a workspace. Every other state shows the "Awaiting role assignment" page (or the matching message), with no navigation and no data. That page polls `GET /api/access/me` about every 3 seconds, backs off on failures, and moves into the workspace by itself when the state becomes `active`, announcing it once.
+3. **There is no role switching.** Each account holds one approved role (many resource memberships under it are allowed). The header shows the role as a label; the dropdown and `PUT /api/access/workspace` are removed, and the server ignores any stored preference for a role. A person who needs a different role is changed by an administrator.
+4. The address carries `#/<role>/<page>`. It is a request only: an address naming a workspace the person does not hold, or a page whose permission is missing, returns to the person's own workspace home with a notice. A pending person typing any address still sees the waiting page.
+5. A local operator with authentication disabled keeps the original navigation.
+
+### Onboarding
+
+A person who signs in with Google for the first time gets an account with no role. The Super User sees a persistent notification (bell, unread badge and, once, a toast), opens **Pending users** (or the notification's Assign Role) and picks one of seven roles (never Super User) and the real portfolios or projects it applies to. Assigning is a recoverable sequence (claim, memberships, finalize) that grants nothing until every record exists. The Super User's Projects page shows administrative metadata only; it does not expose requirement content.
 
 ## Where things live
 

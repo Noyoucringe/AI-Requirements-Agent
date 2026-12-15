@@ -113,6 +113,7 @@ export function PendingUsers({
           <div className="row gap-sm">
             <select
               className="select"
+              style={{ minWidth: 210 }}
               aria-label="Filter"
               value={view}
               onChange={(e) => {

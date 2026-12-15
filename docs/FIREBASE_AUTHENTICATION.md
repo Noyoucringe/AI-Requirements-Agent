@@ -213,6 +213,10 @@ availability gating, the token exchange, silent popup cancellation, sanitized re
 Live end-to-end verification needs an operator's browser and a real Google account; it cannot be
 automated here.
 
+## Using a forwarded HTTPS address for a demonstration
+
+Firebase refuses sign-in from a domain it does not know. Before a colleague signs in through the forwarded address, add its **hostname only** (for example `abc123-5173.inc1.devtunnels.ms`, no `https://`, no path, no wildcard) in Firebase Console, Authentication, Settings, Authorized domains. Keep `localhost`. Remove the hostname when the demonstration ends. The service-account credential stays in the root `.env` or the server environment, never in the repository and never in the client. See [DEMO_OPERATIONS.md](DEMO_OPERATIONS.md).
+
 ## Troubleshooting
 
 | Symptom | Cause |

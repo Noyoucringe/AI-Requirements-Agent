@@ -124,21 +124,23 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
     );
   if (!me && access.error && auth.enforced)
     return (
-      <main className="pending">
-        <div className="pending-card">
-          <Note tone="bad" role="alert">
-            Your access could not be loaded: {access.error}
-          </Note>
-          <div className="row gap-sm pending-actions">
-            <button className="btn" onClick={access.reload}>
-              Retry
-            </button>
-            <button className="btn ghost" onClick={onSignOut}>
-              Sign out
-            </button>
+      <div className="app">
+        <main className="pending">
+          <div className="pending-card">
+            <Note tone="bad" role="alert">
+              Your access could not be loaded: {access.error}
+            </Note>
+            <div className="row gap-sm pending-actions">
+              <button className="btn" onClick={access.reload}>
+                Retry
+              </button>
+              <button className="btn ghost" onClick={onSignOut}>
+                Sign out
+              </button>
+            </div>
           </div>
-        </div>
-      </main>
+        </main>
+      </div>
     );
   if (!me && access.loading && auth.enforced)
     return (

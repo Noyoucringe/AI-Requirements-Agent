@@ -190,6 +190,10 @@ Grant the first Super User without migrating (for example on a new database), th
 
 The account must exist in the configured organization. The command is the only way to create a Super User; the API cannot.
 
+### Transition to exclusive, administrator-assigned roles (schema 10)
+
+`python -m backend.migrate_onboarding --super-user EMAIL` is a read-only preview: schema version, document counts, each account's roles after the change, the memberships it would retire and any project that would need an operational Business Analyst. Applying (`--apply --confirm DATABASE --backup-dir DIR --super-user EMAIL`, application stopped) writes a verified backup, brings the schema to version 10, retires the designated Super User's other memberships (status `removed`, `current` false, reason recorded; the rows stay so history and ownership references resolve), records each account's primary role and writes one audit event per change. It never deletes a document, never transfers ownership, never creates or promotes an account, and a second run changes nothing. Afterwards compare the printed counts: only `audit_logs` (and the new `notifications`) may differ.
+
 ### Reset behaviour
 
 `python -m backend.reset_workspace` still clears workspace content. It now also marks project-scope memberships removed and clears `workflow_actions`; it keeps organization and portfolio access, the organization structure, roles, invitations and the audit log. After a reset the Super User signs in, creates projects and assigns people again.

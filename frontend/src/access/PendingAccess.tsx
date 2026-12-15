@@ -71,6 +71,7 @@ export function PendingAccess({
   const support = state === "pending_role" ? TEXT.support : "An administrator has been notified and will update your access.";
 
   return (
+    <div className={"app" + (localStorage.getItem("studio-theme") === "dark" ? " dark" : "")}>
     <main className="pending" aria-labelledby="pending-title">
       <div className="pending-card">
         <Logo surface="light" height={30} className="pending-logo" />
@@ -115,5 +116,6 @@ export function PendingAccess({
         <p className="meta">This page checks automatically. You do not need to sign in again.</p>
       </div>
     </main>
+    </div>
   );
 }

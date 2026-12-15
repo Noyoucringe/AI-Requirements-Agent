@@ -108,7 +108,7 @@ try {
   const dialog = admin.getByRole("alertdialog", { name: "Assign role" });
   await dialog.waitFor();
   const roles = await dialog.getByLabel("Role").locator("option").allInnerTexts();
-  assert.deepEqual(roles, ["Organization User", "Portfolio Owner", "QCoE Leader", "Business Analyst", "Quality Engineer", "Reviewer", "Project Member"]);
+  assert.deepEqual(roles, ["Organization User", "Portfolio Owner", "QCoE Leader / Client / Stakeholder", "Business Analyst", "Quality Engineer", "Reviewer", "Project Member"]);
   note("The Assign Role dialog opened for the colleague with exactly seven roles and no Super User: " + roles.join(", "));
   assert.ok((await dialog.innerText()).includes("colleague@example.test"));
   await dialog.getByLabel("Role").selectOption({ label: "Business Analyst" });

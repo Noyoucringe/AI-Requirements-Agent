@@ -20,6 +20,10 @@ A request is allowed only if **every** link holds. The code lives in `backend/ap
 | Audit | `rbac/audit.py` | Append-only event writer and the scope-filtered reader |
 | Mapping | `rbac/migration.py`, `backend/migrate_rbac.py` | Existing accounts to memberships |
 
+### One role per account
+
+An account holds one approved role. `Principal.resolve` uses only that role's grants; if the account somehow holds several and none is recorded as primary, a Super User dominates and any other combination resolves to no grants and the state `inconsistent` (fail closed, shown as a problem to an administrator). Roles are assigned only by an administrator through `POST /api/access/accounts/{id}/assign-role`, which cannot assign Super User and is limited to what the actor may delegate. Nobody can assign or change their own role. The designated Super User is bootstrapped server-side; no client code names an email address for authorization.
+
 ## 2. Fail closed
 
 * A request with no principal is **401**. There is no code path in which a missing caller is treated as an administrator. The old module-level "administrator unless a caller is set" default no longer exists.
