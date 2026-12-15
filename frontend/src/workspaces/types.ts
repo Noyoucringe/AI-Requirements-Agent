@@ -16,6 +16,7 @@ export type ActionDef = {
 export type AdminView =
   | { kind: "people"; family: "organization_users" | "portfolio_users" | "project_users" }
   | { kind: "audit" }
+  | { kind: "pending" }
   | { kind: "structure" }
   | { kind: "testdesign"; panel: "scenarios" | "cases" | "coverage" | "trace" | "ac" | "submit" | "review" | "tests" };
 
@@ -46,6 +47,9 @@ export type DashboardProps = {
   catalogLoading: boolean;
   held: Set<string>;
   go: (key: string) => void;
+  /** An account a notification asked the administrator to assign a role to. */
+  assignFor?: string;
+  clearAssign?: () => void;
 };
 
 export type WorkspaceDef = {

@@ -1,10 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+/// <reference types="vite/client" />
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { holdsAny, permissionsOf, type AccessMe, type Membership } from "./access/model";
 import { authorizedWorkspaces, pageAllowed, parseHash, resolveRoute, toHash, visiblePages } from "./access/route";
 import { WorkspacePage } from "./layouts/WorkspacePage";
 import { WorkspaceSidebar } from "./layouts/WorkspaceSidebar";
-import { WorkspaceSwitcher } from "./layouts/WorkspaceSwitcher";
 import { WORKSPACES, workspaceFor } from "./workspaces/registry";
 
 const ROLES = [
@@ -36,6 +36,7 @@ function me(memberships: Membership[], chosen?: string): AccessMe {
     trusted: null,
     pending_access: false,
     migration_required: false,
+    access: { state: "active", message: "" },
     memberships,
     personas: [],
     workspaces: roles.map((r) => ({ role_id: r, label: workspaceFor(r)!.label })),
@@ -147,24 +148,11 @@ describe("navigation and switching", () => {
     expect(screen.getByRole("button", { name: /Requirements register/ })).toBeTruthy();
   });
 
-  it("switches only between held workspaces", () => {
-    const choose = vi.fn();
-    const { rerender } = render(
-      <WorkspaceSwitcher
-        workspaces={[
-          { role_id: "business_analyst", label: "Business Analyst" },
-          { role_id: "reviewer", label: "Reviewer" },
-        ]}
-        current="business_analyst"
-        onChoose={choose}
-      />,
-    );
-    const select = screen.getByLabelText("Switch workspace");
-    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Business Analyst", "Reviewer"]);
-    fireEvent.change(select, { target: { value: "reviewer" } });
-    expect(choose).toHaveBeenCalledWith("reviewer");
-    rerender(<WorkspaceSwitcher workspaces={[{ role_id: "reviewer", label: "Reviewer" }]} current="reviewer" onChoose={choose} />);
-    expect(screen.queryByLabelText("Switch workspace")).toBeNull();
+  it("has no role switcher anywhere: an account has one workspace", () => {
+    const layouts = Object.keys(import.meta.glob("./layouts/*.tsx"));
+    expect(layouts.some((f) => /switch/i.test(f))).toBe(false);
+    const access = Object.keys(import.meta.glob("./access/*.ts"));
+    expect(access.some((f) => /switch/i.test(f))).toBe(false);
   });
 });
 

@@ -6,7 +6,7 @@ import { isBuilt } from "../access/route";
 import type { DashboardProps, PageDef } from "../workspaces/types";
 
 export type Tone = "ok" | "warn" | "bad" | "";
-export type Stat = { icon: LucideIcon; label: string; value: string | number; sub?: string; tone?: Tone };
+export type Stat = { icon: LucideIcon; label: string; value: string | number; sub?: string; tone?: Tone; onOpen?: () => void };
 
 /** The figure when the active role may read it, otherwise a dash. A withheld figure is never zero. */
 export const figure = (allowed: boolean, value: number | string | undefined | null): string | number =>
@@ -16,16 +16,28 @@ export const figure = (allowed: boolean, value: number | string | undefined | nu
 export function StatGrid({ stats, label }: { stats: Stat[]; label: string }) {
   return (
     <section className="stat-grid" data-n={stats.length} aria-label={label}>
-      {stats.map(({ icon: Icon, label: name, value, sub, tone }) => (
-        <div className={"stat" + (tone ? " " + tone : "")} key={name}>
-          <span className="stat-l">
-            <Icon aria-hidden />
-            {name}
-          </span>
-          <span className={"stat-v tnum" + (value === "–" ? " na" : "")}>{value}</span>
-          {sub && <span className="stat-s">{sub}</span>}
-        </div>
-      ))}
+      {stats.map(({ icon: Icon, label: name, value, sub, tone, onOpen }) => {
+        const body = (
+          <>
+            <span className="stat-l">
+              <Icon aria-hidden />
+              {name}
+            </span>
+            <span className={"stat-v tnum" + (value === "–" ? " na" : "")}>{value}</span>
+            {sub && <span className="stat-s">{sub}</span>}
+          </>
+        );
+        const cls = "stat" + (tone ? " " + tone : "");
+        return onOpen ? (
+          <button type="button" className={cls + " stat-link"} key={name} onClick={onOpen} aria-label={`${name}: ${value}. Open`}>
+            {body}
+          </button>
+        ) : (
+          <div className={cls} key={name}>
+            {body}
+          </div>
+        );
+      })}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import { AccessPeople } from "../admin/AccessPeople";
 import { AuditTrail } from "../admin/AuditTrail";
+import { PendingUsers } from "../admin/PendingUsers";
 import { OrganizationStructure } from "../admin/OrganizationStructure";
 import { TestDesign } from "../testdesign/TestDesign";
 import { LockedPage, PlannedPage } from "../components/shared/PlannedPage";
@@ -25,6 +26,15 @@ export function WorkspacePage({
   const v = page.view;
   if (v?.kind === "people")
     return <AccessPeople family={v.family} me={dashboard.me} title={page.title ?? page.label} description={page.purpose} />;
+  if (v?.kind === "pending")
+    return (
+      <PendingUsers
+        me={dashboard.me}
+        assignFor={dashboard.assignFor}
+        clearAssign={dashboard.clearAssign}
+        openStructure={() => dashboard.go("portfolios")}
+      />
+    );
   if (v?.kind === "audit") return <AuditTrail title={page.title ?? page.label} description={page.purpose} />;
   if (v?.kind === "structure") return <OrganizationStructure title={page.title ?? page.label} />;
   if (v?.kind === "testdesign") return <TestDesign me={dashboard.me} panel={v.panel} held={held} />;

@@ -1,7 +1,6 @@
 import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Bell,
   ChevronDown,
   ChevronsLeft,
   ChevronsRight,
@@ -31,13 +30,14 @@ import {
   type Page,
   type Prefs,
 } from "./api";
-import { permissionsOf, projectIdsForRole, rememberWorkspace, useAccessMe } from "./access/model";
+import { permissionsOf, projectIdsForRole, useAccessMe, type AccessMe } from "./access/model";
+import { PendingAccess } from "./access/PendingAccess";
+import { ArrivalToast, NotificationBell, useNotifications, type NotificationRow } from "./notifications/Notifications";
 import { ACCOUNT_KEY, forgetPreviousAccount } from "./access/session";
 import { parseHash, resolveRoute, toHash, type Route } from "./access/route";
 import { Logo, LogoMark } from "./Brand";
 import { WorkspacePage } from "./layouts/WorkspacePage";
 import { WorkspaceSidebar } from "./layouts/WorkspaceSidebar";
-import { WorkspaceSwitcher } from "./layouts/WorkspaceSwitcher";
 import { ControlCenter } from "./ControlCenter";
 import { Generate } from "./Generate";
 import { Help } from "./Help";
@@ -48,7 +48,7 @@ import { emptyContext, Projects, useCatalog, type Context } from "./Projects";
 import { Review } from "./Review";
 import { Settings } from "./Settings";
 import { AccountSecurity } from "./AccountSecurity";
-import { Confirm, Note } from "./ui";
+import { Confirm, Note, Toast } from "./ui";
 import "./qcoe.css";
 import "./styles.css";
 
@@ -97,9 +97,82 @@ function initials(name: string) {
   );
 }
 
+/**
+ * Decide what an account may see before any workspace exists. Only an approved role with a
+ * workspace gets past here; a new account sees the waiting page, and an account whose access
+ * cannot be read at all sees an error, never a guess.
+ */
 function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) {
-  const [legacyPage, setPage] = useState<Page>("control");
   const access = useAccessMe();
+  const me = access.me;
+  const [granted, setGranted] = useState("");
+  const blocked = !!me?.access && me.access.state !== "active";
+  if (blocked && me)
+    return (
+      <>
+        <PendingAccess
+          me={me}
+          onSignOut={onSignOut}
+          onStatus={(next) => {
+            const opened = next.access?.state === "active" && next.workspaces.length > 0;
+            access.apply(next);
+            if (opened) setGranted("Your access has been granted. Opening your workspace.");
+          }}
+        />
+        {granted && <Toast message={granted} onDone={() => setGranted("")} />}
+      </>
+    );
+  if (!me && access.error && auth.enforced)
+    return (
+      <main className="pending">
+        <div className="pending-card">
+          <Note tone="bad" role="alert">
+            Your access could not be loaded: {access.error}
+          </Note>
+          <div className="row gap-sm pending-actions">
+            <button className="btn" onClick={access.reload}>
+              Retry
+            </button>
+            <button className="btn ghost" onClick={onSignOut}>
+              Sign out
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  if (!me && access.loading && auth.enforced)
+    return (
+      <div className="app">
+        <div className="boot" role="status">
+          Loading your access…
+        </div>
+      </div>
+    );
+  return (
+    <AppShell
+      auth={auth}
+      onSignOut={onSignOut}
+      access={access}
+      notice={granted}
+      clearNotice={() => setGranted("")}
+    />
+  );
+}
+
+function AppShell({
+  auth,
+  onSignOut,
+  access,
+  notice,
+  clearNotice,
+}: {
+  auth: AuthState;
+  onSignOut: () => void;
+  access: { me: AccessMe | null; error: string; loading: boolean; reload: () => void };
+  notice: string;
+  clearNotice: () => void;
+}) {
+  const [legacyPage, setPage] = useState<Page>("control");
   const me = access.me;
   // Workspaces come from the server's answer; a role named in the address is only a request.
   const workspaceMode = !!me && me.workspaces.length > 0;
@@ -146,6 +219,10 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
     setSid("");
     setCtx(emptyContext);
   }, [mine]);
+  const [assignFor, setAssignFor] = useState("");
+  const canAssign = held.has("organization_users.create");
+  const notifications = useNotifications(canAssign && !!mine, mine ?? "");
+  const notifier = { enabled: canAssign, ...notifications };
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [warn, setWarn] = useState("");
   const [busyGenerate, setBusyGenerate] = useState(false);
@@ -201,13 +278,6 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
     setNavOpen(false);
     setMenu(false);
     window.scrollTo({ top: 0 });
-  }
-  function chooseWorkspace(role: string) {
-    const next: Route = { role, page: "dash" };
-    window.history.pushState(null, "", toHash(next));
-    setRoute(next);
-    setSid("");
-    void rememberWorkspace(role);
   }
   function go(next: Page) {
     if (resolved) {
@@ -338,18 +408,24 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
               </span>
             ))}
           </nav>
-          {me && me.workspaces.length > 0 && resolved && (
-            <WorkspaceSwitcher workspaces={me.workspaces} current={resolved.role} onChoose={chooseWorkspace} />
-          )}
+          {resolved && <span className="meta workspace-label" aria-label="Workspace">{resolved.def.label}</span>}
           {project && (
             <span className="ctx-chip hide-sm" title="Current workspace context">
               <FolderTree aria-hidden />
               {[project.name, feature?.name, release?.name].filter(Boolean).join(" · ")}
             </span>
           )}
-          <button className="iconbtn" aria-label="Notifications are coming soon" title="Notifications · coming soon" disabled>
-            <Bell />
-          </button>
+          {notifier.enabled ? (
+            <NotificationBell
+              list={notifier.list}
+              error={notifier.error}
+              onChanged={notifier.refresh}
+              onAssign={(n: NotificationRow) => {
+                setAssignFor(n.target_account_id);
+                openWorkspacePage("pending");
+              }}
+            />
+          ) : null}
           <button
             className="iconbtn"
             aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
@@ -438,6 +514,8 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
                 catalogError,
                 catalogLoading,
                 go: openWorkspacePage,
+                assignFor,
+                clearAssign: () => setAssignFor(""),
               }}
             />
           )}
@@ -456,6 +534,7 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           )}
           {page === "projects" && (
             <Projects
+              content={!resolved || held.has("requirements.read")}
               selected={ctx.project_id}
               onSelect={(id) => setContext(id === ctx.project_id ? ctx : { ...emptyContext, project_id: id })}
               onRemoved={(kind, id) =>
@@ -524,6 +603,18 @@ function Shell({ auth, onSignOut }: { auth: AuthState; onSignOut: () => void }) 
           {page !== "workspace" && <Previews page={page} />}
         </main>
       </div>
+      {notice && <Toast message={notice} onDone={clearNotice} />}
+      {notifier.enabled && notifications.fresh && (
+        <ArrivalToast
+          row={notifications.fresh}
+          onClose={notifications.dismiss}
+          onOpen={() => {
+            setAssignFor(notifications.fresh!.target_account_id);
+            notifications.dismiss();
+            openWorkspacePage("pending");
+          }}
+        />
+      )}
       {leaving && (
         <Confirm
           title="Sign out?"

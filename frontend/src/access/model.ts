@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage, json } from "../api";
+import { api, errorMessage } from "../api";
 
 export type RoleId =
   | "organization_super_user"
@@ -28,6 +28,14 @@ export type ProjectCapability = {
   unassigned: boolean;
   permissions: string[];
 };
+/** Where an account stands. Authentication alone grants nothing: only "active" opens a workspace. */
+export type AccessState =
+  | "pending_role"
+  | "awaiting_assignment"
+  | "active"
+  | "revoked"
+  | "suspended"
+  | "inconsistent";
 export type PortfolioCapability = { portfolio_id: string; name: string; status: string; permissions: string[] };
 
 /** The answer of GET /api/access/me. Every field is the server's; nothing here grants access. */
@@ -37,6 +45,8 @@ export type AccessMe = {
   trusted: string | null;
   pending_access: boolean;
   migration_required: boolean;
+  /** The server's own reading of the account. Absent only from an older server. */
+  access?: { state: AccessState; message: string };
   memberships: Membership[];
   personas: string[];
   workspaces: { role_id: string; label: string }[];
@@ -82,14 +92,7 @@ export function useAccessMe() {
       .finally(() => setLoading(false));
   }, []);
   useEffect(load, [load]);
-  return { me, error, loading, reload: load };
-}
-
-/** Remember the workspace choice. The server validates it against the roles actually held. */
-export function rememberWorkspace(role: string) {
-  return api("/access/workspace", json({ role_id: role }, "PUT")).catch(
-    () => undefined,
-  );
+  return { me, error, loading, reload: load, apply: setMe };
 }
 
 /**

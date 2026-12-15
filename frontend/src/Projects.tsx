@@ -665,7 +665,10 @@ export function Projects({
   onRemoved,
   onGenerate,
   onReview,
+  content = true,
 }: {
+  /** False for an administrator without content access: metadata and lifecycle only. */
+  content?: boolean;
   selected: string;
   onSelect: (id: string) => void;
   /** A feature or release was deleted; pages must stop using it as their context. */
@@ -702,7 +705,7 @@ export function Projects({
     <>
       <PageHeader
         title="Projects"
-        description="Projects own their features and releases. Select one to manage its metadata and requirements."
+        description={content ? "Projects own their features and releases. Select one to manage its metadata and requirements." : "Project metadata and lifecycle. Requirement content is available only to people assigned to a project."}
         actions={
           <button
             className="btn primary"
@@ -732,8 +735,8 @@ export function Projects({
             <select className="select" aria-label="Sort projects" value={order} onChange={(e) => setOrder(e.target.value)}>
               <option value="name">Sort: Name</option>
               <option value="updated">Sort: Recently updated</option>
-              <option value="pending">Sort: Most pending</option>
-              <option value="total">Sort: Most requirements</option>
+              {content && <option value="pending">Sort: Most pending</option>}
+              {content && <option value="total">Sort: Most requirements</option>}
             </select>
           </div>
         }
@@ -751,9 +754,9 @@ export function Projects({
                 <th>Project</th>
                 <th className="num">Features</th>
                 <th className="num">Releases</th>
-                <th className="num">Requirements</th>
-                <th className="num">Approved</th>
-                <th className="num">Pending</th>
+                {content && <th className="num">Requirements</th>}
+                {content && <th className="num">Approved</th>}
+                {content && <th className="num">Pending</th>}
                 <th>
                   <span className="sr-only">Actions</span>
                 </th>
@@ -770,15 +773,17 @@ export function Projects({
                   </td>
                   <td className="num tnum">{p.counts?.features ?? 0}</td>
                   <td className="num tnum">{p.counts?.releases ?? 0}</td>
-                  <td className="num tnum">{figure(p.counts?.total)}</td>
-                  <td className="num tnum">{figure(p.counts?.approved)}</td>
-                  <td className="num tnum">{figure(p.counts?.pending)}</td>
+                  {content && <td className="num tnum">{figure(p.counts?.total)}</td>}
+                  {content && <td className="num tnum">{figure(p.counts?.approved)}</td>}
+                  {content && <td className="num tnum">{figure(p.counts?.pending)}</td>}
                   <td className="num nowrap">
                     <div className="row" style={{ justifyContent: "flex-end" }}>
-                      <button className="btn sm ghost" onClick={() => onGenerate({ ...emptyContext, project_id: p.project_id })}>
-                        <WandSparkles aria-hidden />
-                        Generate
-                      </button>
+                      {content && (
+                        <button className="btn sm ghost" onClick={() => onGenerate({ ...emptyContext, project_id: p.project_id })}>
+                          <WandSparkles aria-hidden />
+                          Generate
+                        </button>
+                      )}
                       <button
                         className="btn sm danger"
                         aria-label={"Delete " + p.name}
@@ -834,13 +839,15 @@ export function Projects({
               <Pencil aria-hidden />
               Edit project
             </button>
-            <button className="btn sm primary" onClick={() => onGenerate(base)}>
-              <WandSparkles aria-hidden />
-              Generate
-            </button>
+            {content && (
+              <button className="btn sm primary" onClick={() => onGenerate(base)}>
+                <WandSparkles aria-hidden />
+                Generate
+              </button>
+            )}
           </div>
           <div className="tabs" role="tablist" style={{ padding: "0 12px" }}>
-            {tabs.map((t) => (
+            {tabs.filter((t) => content || !["requirements", "history"].includes(t.id)).map((t) => (
               <button
                 key={t.id}
                 role="tab"
@@ -856,14 +863,14 @@ export function Projects({
           <div className="panel-b stack-v" role="tabpanel">
             {tab === "overview" && (
               <>
-                <Counts counts={project.counts} />
+                {content && <Counts counts={project.counts} />}
                 <div className="lower">
                   <Panel title="Features" description={features.length + (features.length === 1 ? " feature" : " features")} bodyClass="">
                     <ul className="mini-list">
                       {features.map((f) => (
                         <li key={f.feature_id}>
                           <span className="grow">{f.name}</span>
-                          <span className="meta">{figure(f.counts?.total)} req.</span>
+                          {content && <span className="meta">{figure(f.counts?.total)} req.</span>}
                         </li>
                       ))}
                       {!features.length && <li className="meta">No features yet</li>}
@@ -874,7 +881,7 @@ export function Projects({
                       {releases.map((r) => (
                         <li key={r.release_id}>
                           <span className="grow">{r.name}</span>
-                          <span className="meta">{figure(r.counts?.total)} req.</span>
+                          {content && <span className="meta">{figure(r.counts?.total)} req.</span>}
                         </li>
                       ))}
                       {!releases.length && <li className="meta">No releases yet</li>}
@@ -882,10 +889,14 @@ export function Projects({
                   </Panel>
                 </div>
                 <dl className="kv">
-                  <dt>Completed analyses</dt>
-                  <dd>{figure(project.counts?.analyses)}</dd>
-                  <dt>Failed analyses</dt>
-                  <dd>{figure(project.counts?.failed)}</dd>
+                  {content && (
+                    <>
+                      <dt>Completed analyses</dt>
+                      <dd>{figure(project.counts?.analyses)}</dd>
+                      <dt>Failed analyses</dt>
+                      <dd>{figure(project.counts?.failed)}</dd>
+                    </>
+                  )}
                   <dt>Created</dt>
                   <dd>{shortDate(project.created_at)}</dd>
                 </dl>
@@ -925,8 +936,8 @@ export function Projects({
                 }
               />
             )}
-            {tab === "requirements" && <ProjectRequirements project={selected} onReview={(s) => onReview(base, s)} />}
-            {tab === "history" && <ProjectAnalyses project={selected} onReview={(s) => onReview(base, s)} />}
+            {content && tab === "requirements" && <ProjectRequirements project={selected} onReview={(s) => onReview(base, s)} />}
+            {content && tab === "history" && <ProjectAnalyses project={selected} onReview={(s) => onReview(base, s)} />}
             {tabs.find((t) => t.id === tab)?.soon && (
               <Empty icon={Folder} title={tabs.find((t) => t.id === tab)!.label + " · planned capability"}>
                 This project area is planned and not available in this release. No content is shown

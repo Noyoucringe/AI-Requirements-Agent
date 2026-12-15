@@ -5,6 +5,7 @@ import { sumCount } from "../components/shared/figures";
 import type { DashboardProps } from "../workspaces/types";
 import { loadPeople, loadTestFigures, share, type PeopleSummary, type TestFigures } from "./data";
 import { figure, RowList, StatGrid, useAsync, WorkTiles, type Row, type Stat } from "./parts";
+import { usePendingCount } from "../admin/PendingUsers";
 
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -93,7 +94,18 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
   const canProjects = held.has("projects.read");
   const unassigned = capsFor(props).filter((p) => !p.portfolio_id);
   const peopleValue = people.data ? people.data.people : "–";
+  const canAssign = held.has("organization_users.create");
+  const waiting = usePendingCount(canAssign, me.account.account_id ?? "");
   const stats: Stat[] = [
+    ...(canAssign
+      ? [
+          {
+            icon: UserPlus, label: "Pending users", value: waiting.count ? waiting.count.pending : "–",
+            sub: waiting.error ? "Could not be loaded" : waiting.count ? (waiting.count.pending ? "Awaiting a role" : "Nobody is waiting") : "Loading",
+            tone: (waiting.count?.pending ? "warn" : undefined) as Stat["tone"], onOpen: () => props.go("pending"),
+          },
+        ]
+      : []),
     {
       icon: Users, label: "Organization users", value: peopleValue,
       sub: people.data ? `${people.data.invited} invited · ${people.data.revoked} revoked` : canPeople ? unavailable(people) : "Not available to this role",
@@ -105,7 +117,11 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
       sub: unassigned.length ? "Assign them to a portfolio" : "All assigned", tone: unassigned.length ? "warn" : "ok",
     },
   ];
-  const rows: Row[] = unassigned.map((p) => ({ key: p.project_id, text: p.name, tag: "No portfolio", tone: "warn" }));
+  const rows: Row[] = [
+    ...(waiting.count?.pending ? [{ key: "pending-users", text: "New users are waiting for a role", tag: String(waiting.count.pending), tone: "warn" as const }] : []),
+    ...(waiting.count?.waiting ? [{ key: "awaiting-workspace", text: "Users have a role but no workspace yet", tag: String(waiting.count.waiting), tone: "warn" as const }] : []),
+    ...unassigned.map((p) => ({ key: p.project_id, text: p.name, tag: "No portfolio", tone: "warn" as const })),
+  ];
   return (
     <Frame
       props={props}

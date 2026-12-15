@@ -548,3 +548,35 @@ a{color:var(--accent-text)}a:hover{color:var(--accent-strong)}
 .rows li svg{width:14px;height:14px;color:var(--muted);flex:none}
 .stack-v{display:flex;flex-direction:column}.gap-md{gap:16px}
 @media (max-width:1100px){.dash-split{grid-template-columns:minmax(0,1fr)}}
+
+/* Onboarding: waiting page, notifications and role assignment */
+.pending{min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg,#f6f8fa)}
+.pending-card{width:min(520px,100%);background:var(--surface,#fff);border:1px solid var(--border,#d8dee4);border-radius:12px;padding:32px 28px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;box-shadow:var(--shadow-pop,0 8px 24px rgba(20,33,43,.12))}
+.pending-logo{margin-bottom:4px}
+.pending-icon{display:grid;place-items:center;width:56px;height:56px;border-radius:50%;background:var(--warn-bg,#fff4d6);color:var(--warn,#9a6700)}
+.pending-icon svg{width:28px;height:28px}
+.pending-card h1{font-size:22px;margin:4px 0 0}
+.pending-msg{font-size:15px;font-weight:500;margin:0}
+.pending-who{display:grid;gap:8px;width:100%;margin:8px 0;padding:12px 14px;border:1px solid var(--border,#d8dee4);border-radius:8px;text-align:left}
+.pending-who div{display:flex;justify-content:space-between;gap:12px}
+.pending-who dt{color:var(--muted,#57606a);font-size:12.5px}
+.pending-who dd{margin:0;font-weight:500;overflow-wrap:anywhere;text-align:right}
+.pending-actions{justify-content:center;flex-wrap:wrap}
+.bell{position:relative}
+.badge-count{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#C62828;color:#fff;font-size:10.5px;font-weight:600;line-height:16px;text-align:center}
+.popover.notif{width:min(380px,92vw);padding:10px}
+.notif-h{padding:2px 4px 8px;border-bottom:1px solid var(--border)}
+.notif-empty{padding:12px 4px}
+.notif-list{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto}
+.notif-list li{display:flex;gap:10px;padding:10px 4px;border-bottom:1px solid var(--border)}
+.notif-list li.unread{background:var(--surface-2)}
+.toast.arrival{bottom:80px}
+.stat-link{text-align:left;cursor:pointer;font:inherit;color:inherit}
+.stat-link:hover,.stat-link:focus-visible{outline:2px solid var(--accent,#2f6fed);outline-offset:1px}
+.pick{list-style:none;margin:0;padding:0;max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px}
+.pick li label{display:flex;gap:8px;align-items:center;padding:8px 10px;cursor:pointer}
+.pick li label .meta{margin-left:auto}
+.summary{padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.summary p{margin:4px 0}
+.pager{padding:10px 12px;justify-content:flex-end;align-items:center}
+.workspace-label{white-space:nowrap}
