@@ -6,7 +6,6 @@ import {
   ClipboardCheck,
   FileText,
   History,
-  ListChecks,
   Info,
   LockKeyhole,
   Pencil,
@@ -1449,7 +1448,6 @@ export function RequirementDetail({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [drawer, setDrawer] = useState<"" | "rewrite" | "history" | "delete">("");
-  const [upgrading, setUpgrading] = useState(false);
   // Every request names the project that owns the requirement.
   const at = (suffix = "") =>
     inProject("/requirements/" + item.requirement_id + suffix, item.project_id);
@@ -1541,12 +1539,6 @@ export function RequirementDetail({
                     <Pencil aria-hidden />
                     Rewrite
                   </button>
-                  {item.template && !item.sections && (
-                    <button type="button" className="btn" disabled={!!busy} onClick={() => setUpgrading(true)}>
-                      <ListChecks aria-hidden />
-                      Upgrade to template 2.0
-                    </button>
-                  )}
                   <button
                     type="button"
                     className="btn"
@@ -1620,15 +1612,7 @@ export function RequirementDetail({
                 template={item.template}
                 onHistory={() => setDrawer("history")}
               />
-              {item.sections ? (
-                <SectionsView sections={item.sections} />
-              ) : (
-                <p className="meta">
-                  Sections 6 to 12 of the standard template (rules, exception scenarios, NFRs, data and
-                  permissions, risks, QA notes, sign-off record) exist only on a requirement upgraded to
-                  template 2.0. This one is version 1.0 and is unchanged.
-                </p>
-              )}
+              {item.sections && <SectionsView sections={item.sections} />}
               <section className="dsec">
                 <h3 className="dsec-h">Authoring and quality checklist</h3>
                 <AuthoringChecklist path={at("/checklist")} key={item.version} />
@@ -1674,25 +1658,6 @@ export function RequirementDetail({
           <QualityBox item={item} />
         </aside>
       </div>
-      {upgrading && (
-        <Confirm
-          title="Upgrade to template 2.0"
-          confirm="Upgrade"
-          busy={busy === "upgrade"}
-          onClose={() => setUpgrading(false)}
-          onConfirm={() =>
-            void run("upgrade", async () => {
-              await api(at("/upgrade"), json(guard));
-              setUpgrading(false);
-              onChanged?.();
-            })
-          }
-        >
-          This adds the sections 6 to 12 of the standard template, all blank, as v{item.version + 1}. The
-          existing content is carried over unchanged, nothing is filled in for you, and the requirement
-          returns to pending review with its alignment score cleared until it is reevaluated.
-        </Confirm>
-      )}
       {drawer === "rewrite" && (
         <RewriteDrawer
           item={item}

@@ -230,7 +230,7 @@ def authoring_checklist(content, covered=None):
                                "No functional behaviour is recorded."))
     if extra is None:
         for key in ("rules", "boundaries", "nfrs", "data", "questions", "reviewed"):
-            put(key, "unknown", "This requirement has not been upgraded to template 2.0, so this section does not exist.")
+            put(key, "unknown", "This requirement is template version 1.0, so this section does not exist.")
         put("paths", "unknown", "Exception scenarios live in template 2.0 and this requirement has none.")
     else:
         put("paths", *verdict(bool(criteria) and bool(extra["exceptions"]),
