@@ -580,3 +580,17 @@ a{color:var(--accent-text)}a:hover{color:var(--accent-strong)}
 .summary p{margin:4px 0}
 .pager{padding:10px 12px;justify-content:flex-end;align-items:center}
 .workspace-label{white-space:nowrap}
+
+/* Portfolio board */
+.pf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:16px}
+.pf-card{margin:0}
+.pf-drop{min-height:72px;padding:12px;border:1px dashed transparent;border-radius:8px;transition:background .12s,border-color .12s}
+.pf-drop.over{background:var(--accent-soft);border-color:var(--accent)}
+.pf-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.pf-chip{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);min-width:0}
+.pf-chip[draggable=true]{cursor:grab}
+.pf-chip[draggable=true]:active{cursor:grabbing}
+.pf-chip[aria-busy=true]{opacity:.65}
+.pf-grip{width:16px;height:16px;color:var(--muted);flex:none}
+.pf-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pf-impact{margin:6px 0;padding-left:18px}

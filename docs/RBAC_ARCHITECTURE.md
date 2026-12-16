@@ -147,7 +147,8 @@ Retrieval receives the caller's authorized project set and filters by `project_i
 | `GET /api/access/audit` | `audit.read` within reach |
 | `GET /api/organization/structure`, clients, business units | membership; `organization.manage_structure` to change |
 | `GET/POST/PUT /api/organization/portfolios`, `POST …/owner` | `portfolios.create`, `portfolios.update`, `portfolios.assign_owner` |
-| `POST /api/catalog/projects/{id}/lifecycle`, `…/portfolio` | `projects.activate`, `projects.update` |
+| `POST /api/catalog/projects/{id}/lifecycle` | `projects.activate` |
+| `GET/POST /api/catalog/projects/{id}/portfolio-move` and `…/portfolio` | `projects.update` on the project and `projects.create` where it is going (see below) |
 | Settings, health and workspace routes | `settings.manage` for changes; any membership to read |
 | Existing analysis and requirement routes | `ProjectAccess(permission)` per operation (read, generate, edit, rewrite, reevaluate, delete, decide) |
 
@@ -171,3 +172,10 @@ Retrieval receives the caller's authorized project set and filters by `project_i
 * **Session only** (a valid session and CSRF token are required, and the handler acts on the caller's own account and sign-in methods only): `GET/POST /api/auth/identities`, `POST /api/auth/identities/{provider}/unlink`, `POST /api/auth/logout`.
 
 A new route outside both lists without a guard fails the test, and `test_the_route_audit_detects_an_unguarded_route` proves the audit reports a stray route on the real application.
+
+## Moving a project between portfolios
+
+`POST /api/catalog/projects/{id}/portfolio` takes `portfolio_id` (null means unassigned) and a required `expected_portfolio_id`, the portfolio the caller last saw the project in. The caller needs `projects.update` where the project is and `projects.create` at the destination; a destination the caller cannot read is refused as invalid without confirming that it exists, a project the caller cannot see is a 404, and moving to unassigned is an organization-level act. The write is one conditional update on the expected portfolio, so two people moving the same project cannot overwrite each other (the loser gets a 409 and nothing changes). Repeating a move that already happened returns `changed: false` and writes no second audit entry. Each real move writes `project.assign_portfolio` with the actor, project, and `before`/`after` portfolio.
+
+A move edits no ownership, requirement, revision, evidence or membership. What it changes is **which portfolio-level memberships apply** to the project, because a portfolio membership reaches every project inside that portfolio: those of the portfolio it leaves stop applying and those of the portfolio it joins start. Memberships granted directly on the project follow it. `GET …/portfolio-move?target=` returns exactly that (people and roles, or only a count when the caller may not read that portfolio's users) without changing anything, and the board shows it in the confirmation dialog.
+

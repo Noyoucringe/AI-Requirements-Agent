@@ -1,5 +1,5 @@
 import {
-  Building2, CheckCircle2, ClipboardList, FileCheck2, FileSearch, GitBranch, GitCompare, History as HistoryIcon,
+  Building2, CheckCircle2, ClipboardList, FileCheck2, FileSearch, GitBranch, GitCompare, History as HistoryIcon, Layers,
   LayoutDashboard, ListChecks, Network, ScrollText, ShieldCheck, Sparkles, TestTube2, User, UserCheck, UserCog, Users,
 } from "lucide-react";
 import { OrganizationControlCenter } from "../../dashboards/roles";
@@ -25,6 +25,7 @@ export const organizationSuperUser: WorkspaceDef = {
   pages: [
     { key: "dash", label: "Control Center", group: "Overview", icon: LayoutDashboard, purpose: "Organization overview.", actions: [] },
     { key: "structure", label: "Organization structure", group: "Overview", icon: Network, view: { kind: "structure" }, anyOf: ["organization.read", "organization.manage_structure"], purpose: "Customers, business units and portfolios as one hierarchy.", actions: [] },
+    { key: "board", label: "Portfolio board", group: "Administration", icon: Layers, view: { kind: "portfolios" }, anyOf: ["portfolios.read"], purpose: "Create portfolios and move projects into them.", actions: [] },
     { key: "pending", label: "Pending users", group: "Administration", icon: UserCheck, view: { kind: "pending" }, anyOf: ["organization_users.create"], purpose: "New sign-ins waiting for a role.", actions: [] },
     { key: "users", label: "Users and roles", group: "Administration", icon: Users, view: { kind: "people", family: "organization_users" }, anyOf: ["organization_users.read"], purpose: "Invite people, assign roles, change permissions and review access.", actions: [] },
     { key: "portfolios", label: "Portfolios and projects", group: "Administration", icon: ClipboardList, native: "projects", anyOf: ["portfolios.read", "projects.read"], purpose: "Portfolios, owners, projects and their lifecycle.", actions: [] },

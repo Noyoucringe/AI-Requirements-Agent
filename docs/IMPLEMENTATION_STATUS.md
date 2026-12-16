@@ -1,5 +1,11 @@
 # Implementation status
 
+## Portfolio board: create portfolios and move projects (16 December 2026)
+
+Implemented: a Portfolio board (create portfolio with optional customer, business unit and owner; Unassigned tray; drag and drop or Move button between the tray and portfolios), a hardened `POST /api/catalog/projects/{id}/portfolio` (mandatory `expected_portfolio_id`, one conditional update, 409 on a stale view, idempotent with no second audit entry, audit with before/after) and `GET …/portfolio-move` (read-only preview of whose portfolio-level access starts or ends). Ownership, requirements, revisions, evidence and memberships are untouched. No schema change; nothing needs applying to the live database. The running app must be restarted to serve it, and the client rebuilt (`npm run build`).
+
+Verified on isolated databases: 10 backend tests (permissions, cross-scope refusal, nothing else changes, audit, idempotence, stale view, unassign, preview), 10 frontend tests (render, empty states, gating, drag and drop, Move menu, refusal, owner failure), ruff, tsc, eslint, build, and one Edge session with real mouse drag and drop, the keyboard path, unassign, creation and a narrow viewport. Not verified: the live database; touch hardware (HTML5 drag does not fire on touch, which is why Move exists); Portfolio Owners cannot unassign a project, and the board is not in their workspace.
+
 ## Organization Super User: every permission, only working controls (16 December 2026)
 
 **Authority.** The Organization Super User role now holds all 73 registered permissions (administrative and working) at organization scope, so it can do everything every other role can do in every portfolio and project. Every other role's preset is unchanged, one primary role per account still holds, and the Super User still cannot be assigned through onboarding. Consequence to be aware of: this one account can both author and approve requirements, so there is no separation of duties for it. No data changed; permissions resolve from the role preset and the `roles` catalogue is reseeded at startup.

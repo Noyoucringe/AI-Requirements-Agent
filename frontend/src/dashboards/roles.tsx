@@ -115,6 +115,7 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
     {
       icon: Network, label: "Projects without a portfolio", value: figure(canProjects && !catalogLoading, unassigned.length),
       sub: unassigned.length ? "Assign them to a portfolio" : "All assigned", tone: unassigned.length ? "warn" : "ok",
+      onOpen: !delegated && unassigned.length ? () => props.go("board") : undefined,
     },
   ];
   const rows: Row[] = [
@@ -151,6 +152,7 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
                   : [
                       { page: "pending", icon: UserPlus, title: "Pending users", text: "Assign a role to people who just signed in." },
                       { page: "users", icon: Users, title: "Users and roles", text: "Add people, assign roles, revoke access." },
+                      { page: "board", icon: Layers, title: "Portfolio board", text: "Create portfolios and drag projects into them." },
                       { page: "portfolios", icon: Layers, title: "Portfolios and projects", text: "Portfolios, owners, projects and their lifecycle." },
                       { page: "structure", icon: Building2, title: "Organization structure", text: "Customers, business units and portfolios." },
                       { page: "security", icon: ScrollText, title: "Security and audit", text: "Review access and administrative activity." },

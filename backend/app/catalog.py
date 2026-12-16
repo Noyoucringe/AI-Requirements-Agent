@@ -362,30 +362,100 @@ async def set_lifecycle(identifier: str, body: Activation, request: Request, who
 
 
 class PortfolioAssignment(Strict):
+    """Where the project goes, and where the caller last saw it.
+
+    ``expected_portfolio_id`` is required (null means "unassigned") so that two people moving the
+    same project cannot overwrite each other: the move applies only if the project is still where
+    the caller saw it."""
+
     portfolio_id: str | None
+    expected_portfolio_id: str | None
+
+
+async def portfolio_label(db, org_id, portfolio_id):
+    if portfolio_id is None:
+        return None
+    row = await db.portfolios.find_one({"portfolio_id": portfolio_id, "organization_id": org_id}, {"portfolio_id": 1, "name": 1})
+    return {"portfolio_id": portfolio_id, "name": (row or {}).get("name", portfolio_id)}
+
+
+async def portfolio_access(db, who, org_id, portfolio_id):
+    """People whose access to every project in a portfolio comes from a portfolio-level membership.
+
+    Project-scoped memberships are never part of this: they follow the project wherever it is.
+    Names are shown only to a caller who may read that portfolio's users; others get a count."""
+    if portfolio_id is None:
+        return {"count": 0, "people": []}
+    rows = await db.memberships.find(
+        {"organization_id": org_id, "scope_type": "portfolio", "scope_id": portfolio_id, "current": True, "status": "active"},
+        {"_id": 0, "account_id": 1, "role_id": 1},
+    ).to_list()
+    result = {"count": len({r["account_id"] for r in rows}), "people": []}
+    if who.allows("portfolio_users.read", ResourceScope(org_id, portfolio_id)):
+        names = {
+            a["account_id"]: a
+            async for a in db.accounts.find({"account_id": {"$in": [r["account_id"] for r in rows]}}, {"account_id": 1, "name": 1})
+        }
+        result["people"] = sorted(
+            ({"name": (names.get(r["account_id"]) or {}).get("name") or "Unnamed account", "role_id": r["role_id"]} for r in rows),
+            key=lambda x: (x["name"].casefold(), x["role_id"]),
+        )
+    return result
+
+
+@router.get("/projects/{identifier}/portfolio-move")
+async def preview_portfolio_move(identifier: str, request: Request, target: str | None = None, who=Depends(Authorize())):
+    """What moving the project would change, before anyone confirms. Changes nothing.
+
+    Moving never edits memberships. It does change which portfolio-level memberships apply to the
+    project: those of the portfolio it leaves stop applying and those of the portfolio it joins start."""
+    store = request.app.state.store
+    db = store.db
+    project, _ = await authorize_project(db, who, identifier, "projects.update")
+    target = target or None
+    await creation_scope(db, who, store.org_id, target)
+    current = project.get("portfolio_id")
+    return {
+        "project_id": identifier,
+        "from": await portfolio_label(db, store.org_id, current),
+        "to": await portfolio_label(db, store.org_id, target),
+        "changed": current != target,
+        "access_ends": await portfolio_access(db, who, store.org_id, current) if current != target else {"count": 0, "people": []},
+        "access_begins": await portfolio_access(db, who, store.org_id, target) if current != target else {"count": 0, "people": []},
+    }
 
 
 @router.post("/projects/{identifier}/portfolio")
 async def assign_portfolio(identifier: str, body: PortfolioAssignment, request: Request, who=Depends(Authorize())):
-    """Move a project (typically a legacy/unassigned one) into a portfolio.
+    """Move a project into a portfolio, between portfolios, or back to unassigned.
 
     The caller needs ``projects.update`` where the project is now and ``projects.create`` where it
-    is going, so nobody can push a project into a portfolio they cannot administer."""
+    is going, so nobody can push a project into a portfolio they cannot administer, or move one
+    they cannot see. The change is one conditional update on the portfolio the caller expected,
+    so it is atomic and race-safe; repeating a move that already happened changes nothing and
+    writes no audit entry. Ownership, requirements, revisions, evidence and memberships are untouched."""
     store = request.app.state.store
     db = store.db
     project, scope = await authorize_project(db, who, identifier, "projects.update")
     target = await creation_scope(db, who, store.org_id, body.portfolio_id)
-    await db.projects.update_one(
-        {"project_id": identifier},
+    current = project.get("portfolio_id")
+    if current == body.portfolio_id:
+        return {"project_id": identifier, "portfolio_id": current, "previous_portfolio_id": current, "changed": False}
+    if current != body.expected_portfolio_id:
+        raise Problem("This project was moved by someone else. Refresh and try again.", 409)
+    result = await db.projects.update_one(
+        {"project_id": identifier, "organization_id": store.org_id, "portfolio_id": body.expected_portfolio_id},
         {"$set": {"portfolio_id": body.portfolio_id, "legacy_unassigned": body.portfolio_id is None, "updated_at": now()}},
     )
+    if not result.matched_count:
+        raise Problem("This project was moved by someone else. Refresh and try again.", 409)
     await audit.record(
         db, who, "project.assign_portfolio", resource_type="project", resource_id=identifier,
         portfolio_id=body.portfolio_id, project_id=identifier,
-        before={"portfolio_id": project.get("portfolio_id")}, after={"portfolio_id": body.portfolio_id},
+        before={"portfolio_id": current}, after={"portfolio_id": body.portfolio_id},
         request_id=_request_id(request), scope=target,
     )
-    return {"project_id": identifier, "portfolio_id": body.portfolio_id}
+    return {"project_id": identifier, "portfolio_id": body.portfolio_id, "previous_portfolio_id": current, "changed": True}
 
 
 class DeleteConfirmation(Strict):

@@ -18,6 +18,7 @@ export type AdminView =
   | { kind: "audit" }
   | { kind: "pending" }
   | { kind: "structure" }
+  | { kind: "portfolios" }
   | { kind: "testdesign"; panel: "scenarios" | "cases" | "coverage" | "trace" | "ac" | "submit" | "review" | "tests" };
 
 export type PageDef = {

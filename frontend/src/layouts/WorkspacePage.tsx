@@ -2,6 +2,7 @@ import { AccessPeople } from "../admin/AccessPeople";
 import { AuditTrail } from "../admin/AuditTrail";
 import { PendingUsers } from "../admin/PendingUsers";
 import { OrganizationStructure } from "../admin/OrganizationStructure";
+import { PortfolioBoard } from "../admin/PortfolioBoard";
 import { TestDesign } from "../testdesign/TestDesign";
 import { LockedPage, PlannedPage } from "../components/shared/PlannedPage";
 import type { DashboardProps, PageDef, WorkspaceDef } from "../workspaces/types";
@@ -37,6 +38,7 @@ export function WorkspacePage({
     );
   if (v?.kind === "audit") return <AuditTrail title={page.title ?? page.label} description={page.purpose} />;
   if (v?.kind === "structure") return <OrganizationStructure title={page.title ?? page.label} />;
+  if (v?.kind === "portfolios") return <PortfolioBoard title={page.title ?? page.label} />;
   if (v?.kind === "testdesign") return <TestDesign me={dashboard.me} panel={v.panel} held={held} />;
   return <PlannedPage page={page} held={held} role={def.label} />;
 }
