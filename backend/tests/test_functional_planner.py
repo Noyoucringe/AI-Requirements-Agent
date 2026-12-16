@@ -121,7 +121,11 @@ def test_an_answer_outside_the_registry_is_asked_again_once_then_blocked(provide
     state["plan"] = [wrong, MATCH]
     result, usage = make_plan(settings(url))
     assert result["plan"]["scenario"]["scenario_id"] == "onboarding" and usage.budget.requests == 2
-    assert "previous_answer_problem" in state["plan_requests"][1]
+    # The retry says which value was wrong and which ones exist, so the model can correct itself.
+    told = state["plan_requests"][1]["previous_answer_problem"]
+    assert "ONB-AC10" in told and "onboarding" in told
+    for invented in wrong["scenario_ids"] + wrong.get("criterion_ids", []):
+        assert invented in told
 
     state["plan"], state["plan_requests"] = wrong, []
     result, _ = make_plan(settings(url))

@@ -123,6 +123,17 @@ def reference_criteria(instruction, requirements, limit=REFERENCE_LIMIT):
     return [rows[index] for score, index in ranked[:limit] if score > 0]
 
 
+def correction(invented, catalogue):
+    """What to tell the model about an answer that named things which are not registered."""
+    criteria = [c.criterion_id for scenario in catalogue.values() for c in scenario.criteria]
+    problem = f"Not registered: {', '.join(invented)}." if invented else "A match needs exactly one scenario_id."
+    return (
+        f"{problem} Copy identifiers exactly. scenario_id must be one of: {', '.join(catalogue)}. "
+        f"criterion_id must be one of: {', '.join(criteria)}. If no listed value covers part of the "
+        "instruction, decide unsupported and name that part."
+    )
+
+
 class Planner:
     def __init__(self, provider, cfg):
         self.provider, self.cfg = provider, cfg
@@ -212,14 +223,12 @@ class Planner:
                 question=f"Which of these should run first: {titles}?",
             ) | {"retry": False}
         known = chosen and chosen[0] in catalogue
-        criteria = {c.criterion_id for c in catalogue[chosen[0]].criteria} if known else set()
-        if not known or set(answer.criterion_ids) - criteria:
+        criteria = [c.criterion_id for c in catalogue[chosen[0]].criteria] if known else []
+        invented = [key for key in chosen if key not in catalogue]
+        invented += [key for key in answer.criterion_ids if known and key not in criteria]
+        if not known or invented:
             if state["attempts"] < ATTEMPTS:
-                return {
-                    "retry": True,
-                    "correction": "Use only scenario_id and criterion_id values that appear in scenarios, "
-                    "with exactly one scenario_id for a match.",
-                }
+                return {"retry": True, "correction": correction(invented, catalogue)}
             return blocked(
                 INVALID_RESPONSE,
                 "The planning model did not choose from the registered scenarios and criteria.",
