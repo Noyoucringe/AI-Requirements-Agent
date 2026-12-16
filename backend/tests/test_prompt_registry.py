@@ -20,7 +20,8 @@ from .test_template import analyze
 def test_registered_prompt_contracts():
     expected = {"extract": ("Extraction",), "rewrite": ("Rewrite",), "groups": ("Groups",),
                 "summary": ("SessionSummary",), "evaluate": ("Assessments", "Combined"),
-                "plan_tests": ("PlanMatch",)}
+                "plan_tests": ("PlanMatch",),
+                "investigate_failure": ("Investigation",)}
     # Pin the release fingerprints so silent wording changes require a registry review.
     release = {
         "extract": "a8cd94bedddcf74cf135178b92fffafc7cfdbd0ff8b19d8fa39e8cd49c5fedfa",
@@ -29,10 +30,12 @@ def test_registered_prompt_contracts():
         "rewrite": "f609f624ca3a20ca401031c87d660912fd888d4430e93fa1331c85865b67a48f",
         "evaluate": "2c409f65292172634ccbf5fa5b09e281ba22d6725b15117402e466352ca2ae64",
         "plan_tests": "518d5c7513f465f73f3eb0fd6858c6ada619a81a13e6b61355abef8f90562803",
+        "investigate_failure": "62331671d7e67828536f03f7d95fe20f8de515e5be1304cca6b76bb549e9e11b",
     }
     assert {k: v.schemas for k, v in REGISTRY.items()} == expected
     for key, spec in REGISTRY.items():
-        assert spec.version == {"summary": "2.0", "extract": "3.3", "rewrite": "3.1", "evaluate": "3.2", "plan_tests": "1.1"}.get(key, "3.0")
+        assert spec.version == {"summary": "2.0", "extract": "3.3", "rewrite": "3.1", "evaluate": "3.2", "plan_tests": "1.1",
+                                "investigate_failure": "1.0"}.get(key, "3.0")
         assert content_hash(key) == sha256(prompt(key).encode()).hexdigest() == release[key]
         assert "untrusted data" in prompt(key)
     with pytest.raises(ValueError, match="Unknown prompt"):

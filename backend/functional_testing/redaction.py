@@ -21,6 +21,8 @@ PATTERNS = (
     (re.compile(r"(mongodb(?:\+srv)?://)[^/@\s]+@"), r"\1" + MASK + "@"),
     (re.compile(r"(qcoe_session=)(?!\[)[^;\s\"'\\,]+"), r"\1" + MASK),
     (re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}"), r"\1" + MASK),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), MASK),  # a signed token
+    (re.compile(r"\b(?:sk|gsk)[-_][A-Za-z0-9_-]{16,}"), MASK),  # a model provider's key
 )
 
 

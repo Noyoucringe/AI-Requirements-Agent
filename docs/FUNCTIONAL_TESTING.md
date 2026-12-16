@@ -42,14 +42,37 @@ Frames come from the browser's screencast as JPEG, at most 960 pixels wide and u
 
 If the window is closed or the browser crashes, the run is **Blocked**, not Failed. Moving your own mouse does nothing to the test's mouse, but clicking or typing in the test window can change its result.
 
+## Diagnostics
+
+Each run records what the browser's developer tools show, tied to the step in progress:
+
+| Panel | Records | From |
+|---|---|---|
+| Network | The application's own requests: method, path, status, time to the headers and to the end, and a refusal's one-line `detail` | Chrome DevTools Protocol, `Network` |
+| Console | Console errors and warnings, uncaught exceptions | DevTools `Runtime` and `Log` |
+| Elements | After each step: headings, dialogs, messages, buttons, fields (filled or not) and table rows | a script run in the page |
+| Failure analysis | Suspected causes | below |
+
+No header, cookie, request body, query string or field value is read, and events pass the same redaction as logs. Requests to other origins, and errors raised by scripts from elsewhere, are left out. A run keeps at most 1500 events, of which 600 successful requests.
+
+| Class | Meaning |
+|---|---|
+| Expected | A refusal the scenario requires (declared in `scenarios.py` by step, method, path and status), a 401 before sign-in, a missing optional picture, a cancelled request |
+| Unexpected | Any other failure: an undeclared 4xx, a 5xx, an uncaught exception, a logged error, a request still unfinished after 3 s when a step failed |
+| Warning | A console warning |
+
+Requests of 3 s or more are marked slow. **The class never changes a result**: assertions and database checks alone decide it.
+
+**Failure analysis.** For a failed run, fixed rules list what the evidence shows: a required refusal that was allowed, a server error, a script error, a failed request. A person with `run` may then ask to **Investigate with the model**, once per run. A LangGraph graph (`investigator.py`: collect → ask → verify) sends the failed steps, up to 40 notable events and the screen outlines to the workspace's provider and model, and drops any suggestion that cites no event that was sent. It has the same per-request limits and allowances as planning, is recorded in `llm_requests` (kind `functional_test_analysis`) and is audited. An answer that could not be had is not kept, so it can be asked again. Every cause is shown as suspected, not established. The prompt is `backend/app/prompts/investigate_failure.txt`.
+
 ## PDF report
 
-**Download PDF report** appears on a finished run. The report is written when the run ends, whatever the outcome, from the stored records: summary, coverage counts, each step with its expected and actual result, failure analysis, screenshots and conclusion. It never states a cause the run did not establish, and no accuracy or coverage percentage.
+**Download PDF report** appears on a finished run. The report is written when the run ends, whatever the outcome, from the stored records: summary, coverage counts, each step with its expected and actual result, failure analysis, screenshots and conclusion, with no accuracy or coverage percentage. The full report lists the unexpected diagnostic events, and causes only as suspected: those found by rule and, if the run was investigated, the model's (the report is then rebuilt).
 
 | Caller | Gets |
 |---|---|
 | `functional_tests.read` on the run's scope | The full report |
-| `functional_tests.report` only (QCoE Leader) | A summary: outcome, criteria, step statuses and reviews. No instruction, requester, error text, log or screenshot |
+| `functional_tests.report` only (QCoE Leader) | A summary: outcome, criteria, step statuses and reviews. No instruction, requester, error text, log, screenshot, diagnostic event or suspected cause |
 
 At most 16 screenshots and 15 MB. Reports are stored in `.studio/functional-reports/` for `FUNCTIONAL_TESTS_REPORT_DAYS` (180), so they keep their screenshots after the evidence is removed. A report rebuilt after that, or after a new review once the evidence is gone, has no screenshots.
 
@@ -75,11 +98,11 @@ Limits per plan, on top of `LLM_SPEND_ALLOWANCE_USD`:
 
 ### Spending
 
-Each plan is held against two cumulative allowances, both reserved at the worst case before a request is sent and settled after it:
+Each plan and each failure investigation is held against two cumulative allowances, both reserved at the worst case before a request is sent and settled after it:
 
 | Allowance | Ledger (`spend_ledger`) | Default |
 |---|---|---|
-| `FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD`, all planning together | `functional_test_planning` | 1.00 |
+| `FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD`, all planning and investigation together | `functional_test_planning` | 1.00 |
 | `LLM_SPEND_ALLOWANCE_USD`, the whole application | `application` | unset |
 
 Once either does not cover the next request, no request is sent and the plan is Blocked. Changing an allowance starts a new count. A model with no configured price cannot be held to an allowance, so it is refused; local providers are free. Costs are estimates from `backend/app/pricing.json`, not a provider's invoice.
@@ -96,8 +119,8 @@ A plan lasts 30 minutes, runs once, and is refused if the scenario or its script
 
 | Permission | Allows | Preset roles |
 |---|---|---|
-| `functional_tests.run` | Plan, run and stop | Super User, Quality Engineer |
-| `functional_tests.read` | Runs, history and evidence | Super User, Quality Engineer, Reviewer |
+| `functional_tests.run` | Plan, run, stop and investigate a failure | Super User, Quality Engineer |
+| `functional_tests.read` | Runs, history, evidence and diagnostics | Super User, Quality Engineer, Reviewer |
 | `functional_tests.review` | Record a review | Super User, Reviewer |
 | `functional_tests.report` | The quality report only: outcomes, criteria and reviews | Super User, QCoE Leader |
 
@@ -108,7 +131,7 @@ No other role holds any of them unless an administrator grants it on a membershi
 - The project decides who may ask for and see a run. The run itself never reads or changes that project's data.
 - One run at a time per organization; another request gets 409.
 - The worker checks the requester's permission again before starting.
-- Planning, starting, stopping and reviewing are audited (`functional_test.planned`, `.requested`, `.stopped`, `.reviewed`).
+- Planning, starting, stopping, reviewing, investigating and report downloads are audited (`functional_test.planned`, `.requested`, `.stopped`, `.reviewed`, `.analyzed`, `.report_downloaded`).
 
 ## API
 
@@ -126,6 +149,8 @@ No other role holds any of them unless an administrator grants it on a membershi
 | `GET …/runs/{run_id}/evidence/{name}` | `read` on the run's scope; only files in the run's manifest |
 | `GET …/runs/{run_id}/live`, `…/live/frame` | `read` on the run's scope; the frame only while it runs |
 | `GET …/runs/{run_id}/report.pdf` | `read` (full) or `report` (summary) on the run's scope; finished runs |
+| `GET …/runs/{run_id}/diagnostics` | `read` on the run's scope |
+| `POST …/runs/{run_id}/analysis` | `run` on the run's scope; a failed run not yet investigated |
 
 `POST` needs the usual CSRF header.
 
@@ -154,7 +179,7 @@ Evidence is in `.studio/functional-tests/<run_id>/`: screenshots (every particip
 npx playwright show-trace path\to\trace-colleague.zip
 ```
 
-**Retention.** Screenshots, traces and logs are deleted after `FUNCTIONAL_TESTS_EVIDENCE_DAYS` (30), or once `FUNCTIONAL_TESTS_EVIDENCE_RUNS` (100) newer finished runs have evidence. Failed runs are kept for `FUNCTIONAL_TESTS_FAILED_EVIDENCE_DAYS` (90) instead. The run record, verdicts, steps and reviews are kept, and the report says the files were removed. The limit is applied when the worker starts and after each run; it covers only runs recorded in the configured results database.
+**Retention.** Screenshots, traces and logs are deleted after `FUNCTIONAL_TESTS_EVIDENCE_DAYS` (30), or once `FUNCTIONAL_TESTS_EVIDENCE_RUNS` (100) newer finished runs have evidence. Failed runs are kept for `FUNCTIONAL_TESTS_FAILED_EVIDENCE_DAYS` (90) instead. Diagnostic events are removed with the files. The run record, verdicts, steps and reviews are kept, and the report says the files were removed. The limit is applied when the worker starts and after each run; it covers only runs recorded in the configured results database.
 
 **Interrupted runs.** If the process running a test dies, the browser script and the test application end by themselves when their input closes. At the next start the run is closed as Blocked, its test database and uploads are removed, and its traces and logs are deleted because they were never cleaned of credentials. Screenshots are kept.
 
@@ -173,17 +198,19 @@ Each run gets its own application and database, seeded with the Super User, one 
 | `test_design` | A Quality Engineer writes, edits and submits a scenario and case; only a Reviewer approves, scenario first; coverage counts it. | Engineer granted approval |
 | `role_restrictions` | All eight roles: workspace entries, visible projects and server refusals, against a list written in the script. | Project Member granted editing |
 
-The faults are permissions granted or withheld in the throwaway copy through `execute(options=…)`, which only tests can set: the API accepts no such field.
+The faults are permissions granted or withheld in the throwaway copy, or requests made to fail (`faults`), through `execute(options=…)`, which only tests can set: the API accepts no such field.
 
 Scripts are in `frontend/tests/functional/`; `harness.mjs` holds what they share (step reports, evidence, traces, stop handling) and blocks the browser from any origin but the test application. Read screen content with a retrying `expect`, not a one-off read.
 
 ## Adding a scenario
 
-Write a script that uses `harness.mjs` (`run`, `join`, `step`, `shot`, `note`). Add a `Scenario` in `scenarios.py` with its people, requirements, steps, expected behaviour, acceptance criteria and a verify function, and add a fault to `backend/tests/test_functional_scenarios.py` that proves it can fail. The selector and the planner offer it from then on. Claim in a criterion only what a named step or check looks at.
+Write a script that uses `harness.mjs` (`run`, `join`, `step`, `shot`, `note`). Add a `Scenario` in `scenarios.py` with its people, requirements, steps, expected behaviour, acceptance criteria, the refusals it expects and a verify function, and add a fault to `backend/tests/test_functional_scenarios.py` that proves it can fail. The selector and the planner offer it from then on. Claim in a criterion only what a named step or check looks at.
 
 ## Not built yet
 
-- A model-written summary of results, or a cause for a failure.
+- A model-written summary of results, or an established cause for a failure.
+- Diagnostics from inside the server: only what the browser saw, plus `application.log`.
+- Telling apart two requests that differ only in their query string, such as which project was read: query strings are never recorded.
 - Watching a window from another computer: the visible mode opens it on the server's desktop.
 - A record of each assertion: progress and reports record each step's outcome.
 - Retention of plan and run records; only evidence files are removed.

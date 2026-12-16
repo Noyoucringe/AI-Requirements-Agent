@@ -96,6 +96,44 @@ export type Live = {
   events: (LiveAction & { seq: number })[];
   error: string;
 };
+export type Diagnostic = {
+  seq: number;
+  kind: "network" | "console" | "exception" | "dom";
+  actor: string;
+  step_id: string | null;
+  at: string;
+  class: "ok" | "expected" | "unexpected" | "warning";
+  why: string;
+  slow: boolean;
+  method?: string;
+  path?: string;
+  status?: number;
+  duration_ms?: number;
+  detail?: string;
+  error?: string;
+  level?: string;
+  message?: string;
+  headings?: string[];
+  dialogs?: string[];
+  messages?: string[];
+  buttons?: { name: string; disabled: boolean }[];
+  fields?: { label: string; type: string; filled: boolean; invalid: boolean }[];
+  rows?: number;
+};
+export type Analysis = {
+  hypotheses: { cause: string; evidence: string[]; confidence: "low" | "medium" | "high"; next_check: string }[];
+  dropped: number;
+  unavailable: string;
+  model: string | null;
+};
+export type Diagnostics = {
+  network: Diagnostic[];
+  console: Diagnostic[];
+  elements: Diagnostic[];
+  findings: { cause: string; evidence: string[]; step_id: string | null }[];
+  analysis: Analysis | null;
+  can_analyze: boolean;
+};
 export type Counts = Record<string, number>;
 export type Report = {
   totals: Counts;

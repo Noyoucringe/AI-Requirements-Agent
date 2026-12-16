@@ -46,6 +46,7 @@ class RunStore:
         self.steps = self.db.functional_test_steps
         self.plans = self.db.functional_test_plans
         self.events = self.db.functional_test_events
+        self.diagnostics = self.db.functional_test_diagnostics
 
     def close(self):
         self.client.close()
@@ -59,6 +60,7 @@ class RunStore:
         self.steps.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
         self.plans.create_index("plan_id", unique=True)
         self.events.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
+        self.diagnostics.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
         self.plans.create_index([("organization_id", ASCENDING), ("status", ASCENDING), ("created_at", DESCENDING)])
 
     # Plans.
@@ -157,6 +159,20 @@ class RunStore:
         rows = self.events.find({"run_id": run_id}, {"_id": 0, "run_id": 0}).sort("seq", DESCENDING).limit(limit)
         return list(rows)[::-1]
 
+    def add_diagnostic(self, run_id, seq, event):
+        self.diagnostics.update_one(
+            {"run_id": run_id, "seq": seq}, {"$set": {**event, "run_id": run_id, "seq": seq}}, upsert=True
+        )
+
+    def diagnostics_of(self, run_id):
+        return list(self.diagnostics.find({"run_id": run_id}, {"_id": 0, "run_id": 0}).sort("seq", ASCENDING))
+
+    def set_analysis(self, run_id, analysis):
+        """One investigation per finished run; False when there already is one."""
+        return self.runs.update_one(
+            {"run_id": run_id, "status": {"$in": list(FINISHED)}, "analysis": None}, {"$set": {"analysis": analysis}}
+        ).modified_count == 1
+
     def finish(self, run_id, status, summary, evidence=(), checks=(), criteria=(), only=(QUEUED, RUNNING)):
         """Record the outcome once. A finished run is never rewritten."""
         assert status in FINISHED
@@ -206,6 +222,7 @@ class RunStore:
         return list(self.runs.find(query, wanted).sort("finished_at", DESCENDING))
 
     def evidence_removed(self, run_id):
+        self.diagnostics.delete_many({"run_id": run_id})
         self.runs.update_one({"run_id": run_id}, {"$set": {"evidence": [], "evidence_removed_at": now()}})
 
     def get(self, run_id, organization_id=None):
@@ -215,7 +232,7 @@ class RunStore:
     def list(self, organization_id, limit=50, project_ids=None):
         """Newest first."""
         hidden = dict.fromkeys(
-            ("_id", "active", "live", "evidence", "checks", "criteria", "scenario_snapshot", "diagnostics"), 0
+            ("_id", "active", "live", "evidence", "checks", "criteria", "scenario_snapshot", "analysis"), 0
         )
         return list(
             self.runs.find(scoped(organization_id, project_ids), hidden)

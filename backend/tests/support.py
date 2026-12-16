@@ -135,6 +135,9 @@ def endpoint():
         "plan": None,
         "plan_requests": [],
         "plan_delay": 0,
+        # Failure investigation: the reply, or None for one suspicion citing the first event sent.
+        "investigation": None,
+        "investigations": [],
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -205,6 +208,11 @@ def endpoint():
                 result = state["plan"] or {"decision": "match", "scenario_ids": ["onboarding"]}
                 if isinstance(result, list):
                     result = result.pop(0) if len(result) > 1 else result[0]
+            elif prompt.startswith("Investigate a failed functional test"):
+                state["investigations"].append(data)
+                result = state["investigation"] or {
+                    "hypotheses": [{"cause": "Suspected fault.", "evidence": [e["id"] for e in data["events"][:1]]}]
+                }
             elif prompt.startswith("Identify duplicate"):
                 result = {"groups": [], "clarification_notes": {}}
             elif prompt.startswith("Evaluate each supplied"):

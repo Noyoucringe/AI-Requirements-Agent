@@ -142,6 +142,26 @@ function serve(opts: { plan?: Plan; runs?: Run[]; history?: HistoryEntry[] } = {
           action: { actor: "reviewer", action: "click", element: 'button "Approve"', box: [100, 50, 200, 40], cursor: [150, 70], at: "2026-12-16T10:00:00Z" },
           step: { seq: 2, title: "The reviewer approves", status: "running", actor: "reviewer" }, events: [], error: "",
         });
+      if (url === "/api/functional-tests/runs/FTR-1/diagnostics") {
+        const event = { actor: "reviewer", step_id: null, at: "2026-12-16T10:00:00Z", slow: false, why: "" };
+        return Response.json({
+          network: [
+            { ...event, seq: 1, kind: "network", class: "expected", method: "GET", path: "/api/auth/session", status: 401, duration_ms: 4 },
+            { ...event, seq: 2, kind: "network", class: "unexpected", method: "POST", path: "/api/orders", status: 500, duration_ms: 12, detail: "Broken." },
+            { ...event, seq: 3, kind: "network", class: "ok", method: "GET", path: "/api/fine", status: 200, duration_ms: 3 },
+          ],
+          console: [{ ...event, seq: 4, kind: "exception", class: "unexpected", message: "TypeError: nope" }],
+          elements: [{ ...event, seq: 5, kind: "dom", class: "ok", path: "/#/orders", headings: ["h1 Orders"], messages: [], dialogs: [], buttons: [{ name: "Save", disabled: true }], fields: [], rows: 0 }],
+          findings: [{ cause: "The server failed while handling a request.", evidence: ["D2"], step_id: null }],
+          analysis: null,
+          can_analyze: true,
+        });
+      }
+      if (url.endsWith("/analysis"))
+        return Response.json(
+          { hypotheses: [{ cause: "Saving fails on the server.", evidence: ["D2"], confidence: "high", next_check: "Read the log." }], dropped: 1, unavailable: "", model: "model-a" },
+          { status: 201 },
+        );
       if (url === "/api/functional-tests/history") return Response.json(opts.history ?? []);
       if (url === "/api/functional-tests/report") return Response.json(report);
       if (url === "/api/functional-tests/runs/FTR-1") return Response.json(queue.length > 1 ? queue.shift() : queue[0]);
@@ -201,6 +221,30 @@ describe("functional testing page", () => {
     expect(screen.getByRole("link", { name: "01-done.png" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Live preview" })).toBeNull();
     expect(calls.some((c) => c.url.endsWith("/live"))).toBe(false);
+  });
+
+  it("shows what the developer tools saw and asks the model only when told to", async () => {
+    setCsrf("token");
+    const calls = serve({ history: [entry({ status: "failed" })], runs: [run({ status: "failed" })] });
+    render(<FunctionalTests me={me()} />);
+    const row = (await screen.findByText("Multi-user onboarding", { selector: "b" })).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button"));
+    const panel = await screen.findByRole("region", { name: "Diagnostics" });
+    expect(await within(panel).findByText("POST /api/orders")).toBeTruthy();
+    fireEvent.click(within(panel).getByLabelText("Only problems and slow requests"));
+    expect(within(panel).queryByText("GET /api/fine")).toBeNull();
+    expect(within(panel).queryByText("GET /api/auth/session")).toBeNull();
+    fireEvent.click(within(panel).getByRole("tab", { name: /Console/ }));
+    expect(within(panel).getByText("TypeError: nope")).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("tab", { name: "Elements" }));
+    expect(within(panel).getByText("Save (disabled)")).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("tab", { name: "Failure analysis" }));
+    expect(within(panel).getByText("The server failed while handling a request.")).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/analysis"))).toBe(false);
+    fireEvent.click(within(panel).getByRole("button", { name: "Investigate with the model" }));
+    expect(await within(panel).findByText("Saving fails on the server.")).toBeTruthy();
+    expect(within(panel).getByText(/unverified, high confidence/)).toBeTruthy();
+    expect(calls.find((c) => c.url.endsWith("/analysis"))!.csrf).toBe("token");
   });
 
   it("lets a registered scenario be chosen, sending its name and no instruction", async () => {

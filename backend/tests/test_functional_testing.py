@@ -24,7 +24,7 @@ from pymongo import MongoClient
 
 from backend.app.config import ROOT, Settings
 from backend.app.main import make_app
-from backend.functional_testing import environment, runner, service, storage
+from backend.functional_testing import environment, reports, runner, service, storage
 from backend.functional_testing.scenarios import SCENARIOS
 
 from .rbac_world import PASSWORD, World, populate, seed_accounts, settings
@@ -440,6 +440,8 @@ def test_the_run_screen_plans_runs_and_reports(provider_server, tmp_path, monkey
             assert [r["decision"] for r in runs[1]["reviews"]] == ["needs_attention"]
             for row in runs:
                 shutil.rmtree(runner.EVIDENCE_ROOT / row["run_id"], ignore_errors=True)
+                for report in reports.REPORT_ROOT.glob(f"{row['run_id']}-*"):
+                    report.unlink(missing_ok=True)
         finally:
             if server:
                 server.should_exit = True

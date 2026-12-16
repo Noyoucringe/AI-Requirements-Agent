@@ -3,6 +3,7 @@ import { api, errorMessage, json } from "../api";
 import type { AccessMe } from "../access/model";
 import { Empty, Note, PageHeader, Panel, Spinner } from "../ui";
 import { active, BASE, holds, money, scopes, type Config, type HistoryEntry, type Plan, type Report, type Review, type Run, type Scenario } from "./model";
+import { Diagnostics } from "./Diagnostics";
 import { LivePreview } from "./LivePreview";
 import { PlanPreview } from "./PlanPreview";
 import { QualityReport } from "./QualityReport";
@@ -259,7 +260,12 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
             </Panel>
           ))}
         {plan && <PlanPreview plan={plan} busy={!!busy} onRun={() => void start()} onDiscard={() => setPlan(null)} />}
-        {run && active(run.status) && run.mode !== "headless" && <LivePreview runId={run.run_id} />}
+        {run && (
+          <div className="ft-watch">
+            {active(run.status) && run.mode !== "headless" && <LivePreview runId={run.run_id} />}
+            <Diagnostics key={run.run_id} run={run} />
+          </div>
+        )}
         {run && (
           <RunReport
             run={run}

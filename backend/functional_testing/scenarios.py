@@ -118,6 +118,59 @@ class Criterion:
 
 
 @dataclass(frozen=True)
+class Refusal:
+    """A request the scenario makes, or provokes, that the application is required to refuse."""
+
+    step: str  # a step_id, or "*"
+    method: str
+    path: str  # a regular expression for the whole path
+    statuses: tuple[int, ...]
+    reason: str
+    # False where the same request is also legitimately made and answered in that step, so a success
+    # says nothing: the refusal is expected, not demanded.
+    required: bool = True
+
+
+def _probe_refusals():
+    """The role scenario's probes: refused where the role may not, stopped by a guard where it may."""
+    probes = {
+        "create_portfolio": ("POST", "/api/organization/portfolios"),
+        "change_ai_settings": ("PUT", "/api/settings"),
+        "list_pending_users": ("GET", "/api/access/pending"),
+        "edit_requirement": ("POST", "/api/requirements/[^/]+/revision"),
+        "approve_requirement": ("POST", "/api/requirements/[^/]+/decision"),
+        "write_test_scenario": ("POST", "/api/test-design/scenarios"),
+        "read_requirements": ("GET", "/api/requirements"),
+    }
+    reads = {"read_requirements", "read_other_project"}
+    may = {  # the same table as frontend/tests/functional/roles.mjs
+        "organization_super_user": set(probes) | reads,
+        "organization_user": set(),
+        "portfolio_owner": reads,
+        "qcoe_leader": {"read_requirements"},
+        "business_analyst": {"edit_requirement", "read_requirements"},
+        "quality_engineer": {"write_test_scenario", "read_requirements"},
+        "reviewer": {"read_requirements"},
+        "project_member": {"read_requirements"},
+    }
+    found = []
+    for role, allowed in may.items():
+        step = f"{role}_access"
+        for name, (method, path) in probes.items():
+            if name == "read_requirements":
+                # One path for both projects, and pages list requirements too: a success proves nothing.
+                if "read_other_project" not in allowed:
+                    found.append(Refusal(step, method, path, (403, 404), "This role may not read that project.",
+                                         required=False))
+            elif name in allowed:
+                found.append(Refusal(step, method, path, (409, 422),
+                                     "An allowed probe, stopped by validation or a stale guard.", required=False))
+            else:
+                found.append(Refusal(step, method, path, (403, 404), "This role may not do that."))
+    return tuple(found)
+
+
+@dataclass(frozen=True)
 class Scenario:
     scenario_id: str
     title: str
@@ -129,6 +182,7 @@ class Scenario:
     verify: Callable
     people: tuple = ()
     requirements: tuple = ()
+    expected: tuple[Refusal, ...] = ()
 
     @property
     def step_ids(self):
@@ -208,6 +262,13 @@ def verdicts(scenario, steps, checks):
 
 
 ONBOARDING = Scenario(
+    expected=(
+        *(Refusal("pending_account_has_no_access", "GET", f"/api/{route}", (401, 403, 404),
+                  "A pending account may read nothing.")
+          for route in ("settings", "workspace", "access/pending", "notifications", "access/audit")),
+        Refusal("pending_account_has_no_access", "PUT", "/api/access/workspace", (404, 405),
+                "Nobody may choose their own role."),
+    ),
     scenario_id="onboarding",
     title="Multi-user onboarding",
     description="A new person signs in with a (synthetic) Google identity, waits without access, the "
@@ -314,6 +375,12 @@ def verify_portfolio(db, final):
 
 
 PORTFOLIOS = Scenario(
+    expected=(
+        Refusal("analyst_cannot_manage_portfolios", "POST", "/api/organization/portfolios", (403,),
+                "A Business Analyst may not create a portfolio."),
+        Refusal("analyst_cannot_manage_portfolios", "POST", "/api/catalog/projects/[^/]+/portfolio", (403,),
+                "A Business Analyst may not move a project."),
+    ),
     scenario_id="portfolio_reassignment",
     title="Portfolio creation and project reassignment",
     description="The Super User creates a portfolio on the portfolio board and moves a project into it, "
@@ -377,6 +444,10 @@ def verify_revisions(db, final):
 
 
 REVISIONS = Scenario(
+    expected=(
+        Refusal("edit_against_old_version_is_refused", "POST", "/api/requirements/[^/]+/revision", (409,),
+                "An edit of an old version must be refused."),
+    ),
     scenario_id="requirement_revisions",
     title="Requirement creation, editing and revision history",
     description="A Business Analyst generates a requirement from text (mock inference), edits it twice and "
@@ -436,6 +507,14 @@ def verify_decisions(db, final):
 
 
 DECISIONS = Scenario(
+    expected=(
+        Refusal("analyst_cannot_decide", "POST", "/api/requirements/[^/]+/decision", (403,),
+                "A Business Analyst may not approve or reject."),
+        Refusal("approved_requirement_is_frozen", "POST", "/api/requirements/[^/]+/revision", (409,),
+                "An approved requirement may not be edited."),
+        Refusal("approved_requirement_is_frozen", "POST", "/api/requirements/[^/]+/decision", (409,),
+                "An approved requirement may not be decided again."),
+    ),
     scenario_id="requirement_decisions",
     title="Requirement approval and rejection",
     description="A Business Analyst cannot decide; a Reviewer with decision authority rejects one "
@@ -510,6 +589,12 @@ def verify_test_design(db, final):
 
 
 TEST_DESIGN = Scenario(
+    expected=(
+        Refusal("engineer_cannot_approve", "POST", "/api/test-design/(scenarios|cases)/[^/]+/decision", (403,),
+                "The author may not approve their own work."),
+        Refusal("case_waits_for_its_scenario", "POST", "/api/test-design/cases/[^/]+/decision", (409, 422),
+                "A case may not be approved before its scenario."),
+    ),
     scenario_id="test_design",
     title="Test scenario and test case management",
     description="A Quality Engineer writes a test scenario and case from an approved requirement, edits and "
@@ -591,6 +676,7 @@ ROLE_TITLES = {
 }
 
 ROLE_ACCESS = Scenario(
+    expected=_probe_refusals(),
     scenario_id="role_restrictions",
     title="Role-based access restrictions across all eight roles",
     description="One person per role signs in; their navigation is compared with a fixed list, and the "

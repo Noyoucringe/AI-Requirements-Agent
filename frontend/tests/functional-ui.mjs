@@ -103,6 +103,7 @@ try {
   await expect(live).toContainText("Browser contexts:");
   await live.scrollIntoViewIfNeeded();
   await shot("2-running");
+  await expect(region("Diagnostics")).toBeVisible();
   if (shots) await live.screenshot({ path: path.join(shots, "2-live-preview.png") });
   await finished();
   await expect(live).toHaveCount(0);
@@ -127,6 +128,19 @@ try {
   await expect(report().getByRole("link", { name: "trace-colleague.zip" })).toBeVisible();
   await screenshotLoads();
   await shot("4-failed");
+
+  // What the developer tools saw in that run, and a model's suspicion only on request.
+  const diagnostics = region("Diagnostics");
+  await expect(diagnostics.getByRole("cell", { name: /\/api\// }).first()).toBeVisible();
+  if (shots) await diagnostics.screenshot({ path: path.join(shots, "4a-network.png") });
+  await diagnostics.getByRole("tab", { name: "Elements" }).click();
+  await expect(diagnostics.getByText("Headings").first()).toBeVisible();
+  if (shots) await diagnostics.screenshot({ path: path.join(shots, "4b-elements.png") });
+  await diagnostics.getByRole("tab", { name: "Failure analysis" }).click();
+  await diagnostics.getByRole("button", { name: "Investigate with the model" }).click();
+  await expect(diagnostics).toContainText("unverified");
+  if (shots) await diagnostics.screenshot({ path: path.join(shots, "4c-analysis.png") });
+  await shot("4d-failed-with-analysis");
 
   // 8: cancellation keeps what had happened.
   await plan(onboarding);

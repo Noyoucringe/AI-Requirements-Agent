@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { chromium, expect as baseExpect } from "@playwright/test";
+import { diagnostics } from "./diagnostics.mjs";
 import { observer } from "./observe.mjs";
 
 // Anything read from the screen is asserted with a retrying expectation: a list or summary that is
@@ -25,9 +26,6 @@ const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
 const mode = ["live", "visible"].includes(process.env.STUDIO_TEST_MODE) ? process.env.STUDIO_TEST_MODE : "headless";
 const slowMo = Math.min(2000, Number(process.env.STUDIO_TEST_SLOW_MO) || 0);
 const watch = observer({ mode, folder: evidence, emit });
-const consoleErrors = [];
-const failedRequests = [];
-const keep = (list, line) => { if (list.length < 40) list.push(line.slice(0, 400)); };
 let closing = false;
 let crashed = false;
 const pages = new Map(); // actor -> page
@@ -37,6 +35,7 @@ const serverErrors = [];
 let browser = null;
 let sequence = 0;
 let current = null;
+const inspect = diagnostics({ emit, origin: new URL(url).origin, step: () => current?.step_id ?? null });
 let inProgress = null; // when the step now running started
 let stopping = false;
 const forever = () => new Promise(() => {}); // the stop handler ends the process
@@ -74,6 +73,7 @@ export async function step(step_id, title, actor, body) {
   try {
     await body(pages.get(actor));
     if (stopping) await forever();
+    if (pages.get(actor)) await inspect.snapshot(actor, pages.get(actor));
     emit({ ...current, status: "passed", duration_ms: Date.now() - started });
     emit({ event: "action", actor, action: "assert", element: title, status: "passed" });
     inProgress = null;
@@ -81,8 +81,12 @@ export async function step(step_id, title, actor, body) {
     if (stopping) await forever(); // interrupted, not failed
     if (await lost()) await giveUp();
     emit({ event: "action", actor, action: "assert", element: title, status: "failed" });
+    await inspect.flush(true);
     // Keep what every participant was looking at when it went wrong.
-    for (const who of pages.keys()) await shot(who, `failure-${step_id}-${who}`).catch(() => undefined);
+    for (const who of pages.keys()) {
+      await shot(who, `failure-${step_id}-${who}`).catch(() => undefined);
+      await inspect.snapshot(who, pages.get(who));
+    }
     emit({ ...current, status: "failed", duration_ms: Date.now() - started, error: String(error.message || error).slice(0, 1500) });
     inProgress = null;
     throw error;
@@ -99,24 +103,13 @@ export async function join(actor, viewport = { width: 1440, height: 900 }) {
   await watch.prepare(context, actor);
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
-  page.on("console", (m) => {
-    if (m.type() !== "error") return;
-    process.stderr.write(`${actor} console: ${m.text()}\n`);
-    keep(consoleErrors, `${actor}: ${m.text()}`);
-  });
-  // Only the application's own requests: anything else is blocked here and says nothing about it.
-  page.on("requestfailed", (r) => {
-    if (new URL(r.url()).origin === origin)
-      keep(failedRequests, `${actor}: ${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText}`);
-  });
-  page.on("response", (r) => {
-    if (r.status() >= 400 && new URL(r.url()).origin === origin) keep(failedRequests, `${actor}: ${r.request().method()} ${new URL(r.url()).pathname} answered ${r.status()}`);
-  });
+  page.on("console", (m) => { if (m.type() === "error") process.stderr.write(`${actor} console: ${m.text()}\n`); });
   page.on("crash", () => { crashed = true; });
   page.on("close", () => { if (!closing) crashed = true; });
   page.on("pageerror", (e) => pageErrors.push(`${actor}: ${e.message}`));
   page.on("response", (r) => { if (r.status() >= 500) serverErrors.push(`${actor}: ${r.status()} ${new URL(r.url()).pathname}`); });
   pages.set(actor, page);
+  await inspect.attach(context, actor, page);
   await watch.attach(context, actor, page);
   return page;
 }
@@ -198,9 +191,9 @@ export async function run(body) {
     if (stopping) await forever();
     watch.stop();
     closing = true;
+    await inspect.flush();
     await saveTraces();
-    emit({ event: "result", status, page_errors: pageErrors, server_errors: serverErrors,
-      console_errors: consoleErrors, failed_requests: failedRequests });
+    emit({ event: "result", status, page_errors: pageErrors, server_errors: serverErrors });
     await browser.close();
     process.stdin.destroy();
   }

@@ -10,6 +10,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import socket
 import time
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ import uvicorn
 from fastapi.staticfiles import StaticFiles
 from pydantic import SecretStr
 from pymongo import AsyncMongoClient
+from starlette.responses import JSONResponse
 
 from backend.tests.support import CANDIDATE, endpoint
 from backend.tests.test_federated import User, claims
@@ -197,6 +199,19 @@ def control_channel():
     return control
 
 
+def break_requests(app, faults):
+    """A deliberate defect for tests: matching requests fail as a broken server would."""
+    if not faults:
+        return
+
+    @app.middleware("http")
+    async def fail(request, call_next):
+        for fault in faults:
+            if request.method == fault["method"] and re.fullmatch(fault["path"], request.url.path):
+                return JSONResponse({"detail": "Injected test fault."}, status_code=fault["status"])
+        return await call_next(request)
+
+
 def main():
     database, uri = os.environ["FT_DATABASE"], os.environ["FT_MONGODB_URI"]
     if not TARGET_PATTERN.fullmatch(database):
@@ -213,6 +228,7 @@ def main():
     with endpoint() as (provider_url, provider_state):
         cfg = settings(uri, database, provider_url, port, options)
         app = make_app(cfg, verifier=SyntheticVerifier(cfg))
+        break_requests(app, options.get("faults", ()))
         app.mount("/", StaticFiles(directory=ROOT / "frontend" / "dist", html=True), name="frontend")
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)

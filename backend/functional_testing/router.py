@@ -21,7 +21,7 @@ from ..app.access import FORBIDDEN, authorize_project, principal_of, visible_pro
 from ..app.models import Problem
 from ..app.rbac import audit
 from ..app.rbac.principal import ResourceScope
-from . import environments, reports
+from . import diagnostics, environments, reports
 from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES, PREVIEW
 from .scenarios import SCENARIOS, unavailable
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED, QUEUED, READY, RUNNING, Busy
@@ -445,6 +445,49 @@ async def frame(request: Request, run_id: RunId, who=Depends(READ)):
             return Response(data, media_type="image/jpeg",
                             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     raise Problem("No preview picture is available.", 404)
+
+
+@router.get("/runs/{run_id}/diagnostics")
+async def run_diagnostics(request: Request, run_id: RunId, who=Depends(READ)):
+    """Requests, console errors, exceptions, screen outlines and what they suggest."""
+    run, scope = await owned(request, who, run_id)
+    runs = service(request).runs
+    events = await asyncio.to_thread(runs.diagnostics_of, run_id)
+    steps = await asyncio.to_thread(runs.steps_of, run_id)
+    finished = run["status"] in FINISHED
+    return {
+        "network": [e for e in events if e["kind"] == "network"],
+        "console": [e for e in events if e["kind"] in ("console", "exception")],
+        "elements": [e for e in events if e["kind"] == "dom"],
+        "findings": diagnostics.findings(run, steps, events, SCENARIOS.get(run["scenario"])) if finished else [],
+        "analysis": run.get("analysis"),
+        "can_analyze": (
+            run["status"] == FAILED and not run.get("analysis") and who.allows("functional_tests.run", scope)
+        ),
+    }
+
+
+@router.post("/runs/{run_id}/analysis", status_code=201)
+async def analyze_run(request: Request, run_id: RunId, who=Depends(RUN)):
+    """Ask the configured model for suspected causes. It can cost money, so only on request, once."""
+    run, scope = await owned(request, who, run_id)
+    if not who.allows("functional_tests.run", scope):
+        raise Problem(FORBIDDEN, 403)
+    if run["status"] != FAILED:
+        raise Problem("Only a failed run can be investigated.", 409)
+    agent = service(request)
+    if run.get("analysis") or run_id in agent.investigating:
+        raise Problem("This run has already been investigated.", 409)
+    agent.investigating.add(run_id)
+    try:
+        result = await agent.investigate(who, run)
+    finally:
+        agent.investigating.discard(run_id)
+    await record(
+        request, who, "functional_test.analyzed", scope, "functional_test_run", run_id,
+        {"requests": result["requests"], "causes": len(result["hypotheses"])},
+    )
+    return result
 
 
 @router.get("/runs/{run_id}/report.pdf")

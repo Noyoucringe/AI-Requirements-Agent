@@ -1,5 +1,11 @@
 # Implementation status
 
+## Functional testing agent: developer-tools diagnostics and failure analysis (16 December 2026, same branch, not published)
+
+Implemented: network requests with status and timing, console errors, uncaught exceptions and a screen outline per step, captured through the Chrome DevTools Protocol and tied to steps; expected refusals declared per scenario and told apart from defects; Network, Console, Elements and Failure analysis panels on the page; suspected causes by rule, and by the configured model on request through a second LangGraph graph with evidence checking, under the planning limits and allowances; both in the full PDF report. A step's verdict is unaffected.
+
+Verified with the loopback mock model and isolated databases: all six scenarios passing with no event classed unexpected; a server fault and a wrongly granted permission injected into the throwaway copy and named by the findings; a model suggestion without evidence discarded; the report-only summary free of diagnostics; capture in real Edge of a page with a 500, a request that never answers, an uncaught error, a foreign script and secrets; the panels and a failed run's PDF checked by eye. Not verified: any real model, so the quality of its suggestions is unknown; the feature enabled on the workspace database.
+
 ## Functional testing agent: watching runs and PDF reports (16 December 2026, same branch, not published)
 
 Implemented: a visible browser window mode and a live preview on the page (screencast frames, real cursor position and element, step and action, participant), secret fields blanked in the page, blocked results for a closed or crashed browser, a PDF report for every finished run with a full and a summary variant, its download endpoint and retention, longer evidence retention for failed runs. New dependencies: reportlab 4.5.1 (with pillow 13.0.0 and charset-normalizer 3.5.3) and, for tests, pypdf 6.21.4.

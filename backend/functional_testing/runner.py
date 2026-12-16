@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from queue import Empty
 
 from ..app.config import ROOT, STATE
-from . import reports
+from . import diagnostics, reports
 from .environment import EnvironmentFailed, Target, child_environment, kill_tree, lines_of, spawn, target_name
 from .environments import ISOLATED, no_desktop, unavailable
 from .redaction import Redactor
@@ -33,6 +33,7 @@ RAW = "raw"  # traces as the browser wrote them: never listed or served, always 
 STOP_GRACE_SECONDS = 20
 PREVIEW = "preview"  # the latest frame of a watched run: temporary, never evidence
 EVENTS_KEPT = 2000
+DIAGNOSTICS_KEPT = 1500
 WATCHED_TIME_FACTOR = 2  # watching slows the browser down, not what it has to do
 
 
@@ -150,7 +151,7 @@ def drive(scenario, url, folder, password, steps, record, watch, deadline, cance
             record(event)
         elif kind == "result":
             result = event
-        elif kind in ("action", "frame", "browser"):
+        elif kind in ("action", "frame", "browser", "diagnostic"):
             watch(kind, event)
         elif kind == "crashed":
             raise BrowserLost()
@@ -197,14 +198,20 @@ def judge(scenario, steps, result, checks):
     return PASSED, f"{len(steps)} steps and {len(checks)} database checks passed."
 
 
-def watcher(store, run_id, redactor):
+def watcher(store, run_id, redactor, scenario):
     """Record what the browser reports while it runs."""
-    count = 0
+    count = found = 0
 
     def watch(kind, event):
-        nonlocal count
+        nonlocal count, found
         event = redactor.data(event)
-        if kind == "frame":
+        if kind == "diagnostic":
+            if found < DIAGNOSTICS_KEPT:
+                found += 1
+                event["class"], event["why"] = diagnostics.classify(event, scenario)
+                event["slow"] = event.get("duration_ms", 0) >= diagnostics.SLOW_MS
+                store.add_diagnostic(run_id, found, event)
+        elif kind == "frame":
             store.set_live(run_id, **{key: event.get(key) for key in ("frame", "actor", "actors", "path", "viewport")})
         elif kind == "browser":
             store.describe_run(run_id, browser={"headless": bool(event.get("headless"))})
@@ -252,12 +259,9 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
         ) as target:
             result = drive(
                 scenario, target.info["url"], folder, password, steps,
-                lambda step: store.add_step(run_id, redactor.data(step)), watcher(store, run_id, redactor),
+                lambda step: store.add_step(run_id, redactor.data(step)), watcher(store, run_id, redactor, scenario),
                 started + timeout_seconds, cancel, mode, slow_mo_ms if mode != "headless" else 0,
             )
-            if result is not None:
-                kept = ("page_errors", "server_errors", "console_errors", "failed_requests")
-                store.describe_run(run_id, diagnostics=redactor.data({key: result.get(key) or [] for key in kept}))
             final = target.stop()  # the application has stopped; its database is still readable
             if result is not None and all(s["status"] == "passed" for s in steps):
                 checks = scenario.verify(target.client_database(), final)

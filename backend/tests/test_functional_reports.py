@@ -138,7 +138,7 @@ def test_every_outcome_has_a_report_with_counts_from_the_record(results, status)
             assert "Screenshot not available: 01-gone.png" in text and "1.5 s" in text
         if status == storage.FAILED:
             assert "Steps to reproduce" in text and "Expected Approve to be hidden" in text
-            assert "Likely cause Not established" in text
+            assert "Suspected causes (not established)" in text and "No model was asked to investigate" in text
         else:
             assert "Steps to reproduce" not in text
     finally:

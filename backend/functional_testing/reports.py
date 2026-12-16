@@ -37,6 +37,7 @@ from reportlab.platypus import (
 )
 
 from ..app.config import ROOT, STATE
+from . import diagnostics
 from .redaction import Redactor
 from .scenarios import SCENARIOS
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED
@@ -48,6 +49,7 @@ EVIDENCE_ROOT = STATE / "functional-tests"
 LOGO = ROOT / "frontend" / "public" / "brand" / "tf-logo-black-text-192h.png"
 MAX_PICTURES = 16
 MAX_STEPS = 200
+MAX_EVENTS = 30
 MAX_TEXT = 1500
 MAX_BYTES = 15 * 1024 * 1024
 
@@ -167,7 +169,49 @@ def _picture(writer, folder, name, caption, width_mm=160):
         writer.add(f"Screenshot not available: {Path(name).name} ({caption})", "small")
 
 
-def _render(run, steps, plan, project_name, detailed, pictures):
+def _diagnostic_sections(writer, run, steps, events):
+    """The suspected causes and the events behind them. Full report only."""
+    found = diagnostics.findings(run, steps, events, SCENARIOS.get(run["scenario"]))
+    analysis = run.get("analysis") or {}
+    writer.add("Suspected causes (not established)", "sub")
+    if not found and not analysis.get("hypotheses"):
+        writer.add("The recorded evidence points to no particular cause.")
+    for item in found:
+        cited = f" [{', '.join(item['evidence'])}]" if item["evidence"] else ""
+        writer.add(f"• Observed, by rule: {item['cause']}{cited}")
+    for item in analysis.get("hypotheses") or []:
+        writer.add(f"• Suspected by {analysis.get('model') or 'a model'}, unverified, {item['confidence']} "
+                   f"confidence: {item['cause']} [{', '.join(item['evidence'])}]"
+                   + (f" To confirm: {item['next_check']}" if item.get("next_check") else ""))
+    if not analysis:
+        writer.add("No model was asked to investigate this run.", "small")
+    elif analysis.get("unavailable"):
+        writer.add("A model investigation was requested and gave no result: " + analysis["unavailable"], "small")
+
+
+def _diagnostic_table(writer, steps, events):
+    notable = [e for e in events if e.get("class") in (diagnostics.UNEXPECTED, diagnostics.WARNING)]
+    expected = sum(1 for e in events if e.get("class") == diagnostics.EXPECTED)
+    requests = sum(1 for e in events if e["kind"] == "network")
+    writer.add("Diagnostic events", "sub")
+    writer.add(f"{requests} requests recorded. "
+               f"{len(notable)} unexpected {'error or warning' if len(notable) == 1 else 'errors or warnings'}; "
+               f"{expected} expected {'refusal or harmless failure' if expected == 1 else 'refusals or harmless failures'}"
+               ", which are not defects.")
+    if notable:
+        titles = {s["step_id"]: s["title"] for s in steps}
+        writer.story.append(Spacer(1, 4))
+        writer.table(
+            [["Id", "During", "Participant", "What happened"]]
+            + [[diagnostics.evidence_id(e), titles.get(e.get("step_id"), "Between steps"), e.get("actor", ""),
+                diagnostics.what(e)[:400]] for e in notable[:MAX_EVENTS]],
+            [12, 48, 28, 86],
+        )
+    if len(notable) > MAX_EVENTS:
+        writer.add(f"{len(notable) - MAX_EVENTS} more are in the run.", "small")
+
+
+def _render(run, steps, plan, project_name, detailed, pictures, events):
     writer = Writer()
     definition = _definition(run)
     status = run["status"]
@@ -295,14 +339,10 @@ def _render(run, steps, plan, project_name, detailed, pictures):
             for check in checks:
                 if not check["passed"]:
                     writer.add(f"Database check that did not hold: {check['check']} {check.get('detail', '')}")
-            diagnostics = run.get("diagnostics") or {}
-            for title, key in (("Page errors", "page_errors"), ("Server errors", "server_errors"),
-                               ("Browser console errors", "console_errors"),
-                               ("Failed network requests", "failed_requests")):
-                writer.add(title, "sub")
-                writer.bullets((diagnostics.get(key) or [])[:20])
-            writer.add("Likely cause", "sub")
-            writer.add("Not established. This run records what was observed; it did not investigate why.")
+            _diagnostic_sections(writer, run, steps, events)
+
+    if detailed and events:
+        _diagnostic_table(writer, planned, events)
 
     writer.heading("E. Evidence")
     if not detailed:
@@ -387,7 +427,7 @@ def _render(run, steps, plan, project_name, detailed, pictures):
     return writer
 
 
-def build(run, steps, plan=None, project_name=None, detailed=True):
+def build(run, steps, plan=None, project_name=None, detailed=True, events=()):
     """The report as PDF bytes."""
 
     def page(canvas, document):
@@ -401,7 +441,7 @@ def build(run, steps, plan=None, project_name=None, detailed=True):
         canvas.restoreState()
 
     for pictures in (True, False):
-        writer = _render(run, steps, plan, project_name, detailed, pictures)
+        writer = _render(run, steps, plan, project_name, detailed, pictures, list(events))
         out = io.BytesIO()
         SimpleDocTemplate(
             out, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
@@ -419,13 +459,14 @@ def ensure(store, run_id, project_name=None, detailed=True):
     if run is None or run["status"] not in FINISHED:
         return None
     variant = "full" if detailed else "summary"
-    target = REPORT_ROOT / f"{run_id}-{variant}-r{len(run.get('reviews') or [])}.pdf"
+    stamp = f"r{len(run.get('reviews') or [])}" + ("a" if run.get("analysis") else "")
+    target = REPORT_ROOT / f"{run_id}-{variant}-{stamp}.pdf"
     with _building:
         if target.is_file():
             return target
         plan = store.get_plan(run["plan_id"], run["organization_id"]) if run.get("plan_id") else None
         project_name = project_name or (plan or {}).get("project_name")
-        data = build(run, store.steps_of(run_id), plan, project_name, detailed)
+        data = build(run, store.steps_of(run_id), plan, project_name, detailed, store.diagnostics_of(run_id))
         REPORT_ROOT.mkdir(parents=True, exist_ok=True)
         for old in REPORT_ROOT.glob(f"{run_id}-{variant}-r*.pdf"):
             old.unlink(missing_ok=True)

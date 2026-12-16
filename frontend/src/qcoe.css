@@ -594,6 +594,8 @@ a{color:var(--accent-text)}a:hover{color:var(--accent-strong)}
 .pf-grip{width:16px;height:16px;color:var(--muted);flex:none}
 .pf-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pf-impact{margin:6px 0;padding-left:18px}
+.ft-watch{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));align-items:start}.ft-watch>*{min-width:0}
+.ft-diag{max-height:520px;overflow:auto;font-size:13px}.ft-diag td{vertical-align:top;overflow-wrap:anywhere}
 .ft-frame{position:relative;max-width:960px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface-2);line-height:0}
 .ft-frame img{display:block;width:100%;height:auto}
 .ft-box{position:absolute;border:3px solid #FFB215;border-radius:6px;pointer-events:none}

@@ -49,6 +49,14 @@ def edge_processes():
     return json.loads(out.stdout or "[]")
 
 
+def assert_no_browser_left():
+    """A browser that was closed or killed can take a moment to be gone."""
+    deadline = time.monotonic() + 15
+    while (left := edge_processes()) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert not left, left
+
+
 def after_first_step(store, action):
     """Run ``action`` once, when the first step has passed and the browser is still busy."""
     record, done = store.add_step, []
@@ -92,7 +100,7 @@ def test_visible_mode_opens_a_real_window_and_reports_what_it_does(results):  # 
         for click in clicks:  # the mouse was on what was reported as clicked
             (x, y), (left, top, width, height) = click["cursor"], click["box"]
             assert left - 2 <= x <= left + width + 2 and top - 2 <= y <= top + height + 2, click
-        assert not edge_processes(), "the browser was left running"
+        assert_no_browser_left()
     finally:
         forget(run["run_id"])
 
@@ -192,7 +200,7 @@ def test_a_lost_or_cancelled_browser_is_blocked_or_cancelled_and_nothing_is_left
             assert "closed or crashed" in final["summary"]
             assert not any(s["status"] == "failed" for s in store.steps_of(run["run_id"]))
         assert store.live(run["run_id"]) == {} and not (runner.EVIDENCE_ROOT / run["run_id"] / "preview").exists()
-        assert not edge_processes()
+        assert_no_browser_left()
     finally:
         forget(run["run_id"])
 

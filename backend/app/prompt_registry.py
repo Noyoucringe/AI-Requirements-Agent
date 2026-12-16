@@ -36,6 +36,10 @@ REGISTRY = MappingProxyType({
                               version="3.2", quality_rubric_version=QUALITY_VERSION, alignment_rubric_version=2),
     # Functional testing planner: chooses among registered scenarios and never supplies anything to run.
     "plan_tests": Specification("functional_test_planning", ("PlanMatch",), version="1.1", template_version=None),
+    # Suspected causes of a failed functional test, each tied to recorded evidence.
+    "investigate_failure": Specification(
+        "functional_test_analysis", ("Investigation",), version="1.0", template_version=None
+    ),
 })
 
 

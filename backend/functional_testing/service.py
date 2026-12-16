@@ -19,6 +19,7 @@ from .environment import drop_target
 from .environments import ENVIRONMENTS, ISOLATED
 from .reports import purge_reports, write_both
 from .runner import execute, purge_evidence, salvage
+from .scenarios import SCENARIOS
 from .storage import BLOCKED, CANCELLED, QUEUED, READY, Busy, RunStore, now
 
 log = logging.getLogger("requirements_studio.functional_testing")
@@ -27,6 +28,7 @@ PLAN_LIFETIME = timedelta(minutes=30)
 REQUIREMENTS_SEARCHED = 500
 PLANNING_LEDGER = "functional_test_planning"
 USAGE_KIND = "functional_test_plan"
+ANALYSIS_KIND = "functional_test_analysis"
 
 
 def recover(runs, mongodb_uri, organization_id):
@@ -54,7 +56,8 @@ class FunctionalTests:
         self.runs = RunStore(self.uri, self.cfg.functional_results_database)
         self.queue = asyncio.Queue()  # the store admits one unfinished run at a time
         self.cancels = {}  # run_id -> threading.Event, one per unfinished run
-        self.task = self.current = self._planner = self.ledger = None
+        self.task = self.current = self._planner = self._investigator = self.ledger = None
+        self.investigating = set()  # run_ids being investigated now
         self.closing = False
 
     async def start(self):
@@ -186,6 +189,38 @@ class FunctionalTests:
         }
         await asyncio.to_thread(self.runs.save_plan, plan)
         return plan
+
+    # Investigating a failure.
+
+    async def investigate(self, who, run):
+        """Ask the model for suspected causes of one finished run, within the planning limits."""
+        if self._investigator is None:
+            from .investigator import Investigator
+
+            self._investigator = Investigator(self.planner())
+        run_id = run["run_id"]
+        steps = await asyncio.to_thread(self.runs.steps_of, run_id)
+        events = await asyncio.to_thread(self.runs.diagnostics_of, run_id)
+        preferences = await self.app_store.prefs()
+        usage = self.planner().usage(preferences, self.ledger)
+        try:
+            result = await self._investigator.investigate(
+                run, steps, events, SCENARIOS.get(run["scenario"]), preferences=preferences, usage=usage
+            )
+        finally:
+            if usage.records:  # kept even when cancelled: a request that was sent may have been billed
+                await self.app_store.db.llm_requests.insert_many(
+                    [
+                        dict(row, kind=ANALYSIS_KIND, run_id=run_id, account_id=who.account_id,
+                             project_id=run.get("project_id"))
+                        for row in usage.records
+                    ]
+                )
+        result.update(at=now(), requested_by=who.name)
+        # A result that could not be had is not kept, so it can be asked for again.
+        if not result["unavailable"] and await asyncio.to_thread(self.runs.set_analysis, run_id, result):
+            await asyncio.to_thread(self.write_if_finished, run_id)
+        return result
 
     # Running and stopping.
 
