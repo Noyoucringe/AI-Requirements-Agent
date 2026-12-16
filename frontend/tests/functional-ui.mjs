@@ -48,7 +48,7 @@ async function plan(text) {
 
 /** Confirm the previewed plan and wait for the run to make progress. */
 async function run() {
-  await region("Plan for review").getByRole("button", { name: "Run test" }).click();
+  await region("Plan for review").getByRole("button", { name: "Start test" }).click();
   await expect(report().getByRole("button", { name: "Stop test" })).toBeVisible();
   await expect.poll(steps, { timeout: 120000 }).toBeGreaterThan(0);
 }
@@ -90,10 +90,21 @@ try {
   await expect(history()).toContainText("No tests yet");
   await shot("1-plan");
 
-  // 4-6: start, live progress, results, screenshots and traces.
+  // 4-6: start, live progress, results, screenshots and traces. The preview shows the run's browser.
+  await expect(form.getByLabel("Execution mode")).toHaveValue("live");
   await run();
+  const live = region("Live preview");
+  const frame = live.getByRole("img");
+  await expect.poll(() => frame.evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false), { timeout: 60000 }).toBe(true);
+  const first = await frame.getAttribute("src");
+  await expect.poll(() => frame.getAttribute("src"), { timeout: 60000 }).not.toBe(first);
+  await expect(live.locator(".ft-cursor")).toBeVisible({ timeout: 60000 });
+  await expect(live).toContainText("Browser contexts:");
+  await live.scrollIntoViewIfNeeded();
   await shot("2-running");
+  if (shots) await live.screenshot({ path: path.join(shots, "2-live-preview.png") });
   await finished();
+  await expect(live).toHaveCount(0);
   await expect(report()).toContainText("11 of 11 steps");
   await expect(report().getByRole("link", { name: "summary.json" })).toBeVisible();
   await screenshotLoads();
@@ -124,7 +135,7 @@ try {
   await plan("Test payment refunds");
   await expect(region("Blocked")).toContainText("Not supported");
   await expect(region("Blocked")).toContainText("payment refunds");
-  await expect(page.getByRole("button", { name: "Run test" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Start test" })).toHaveCount(0);
   await shot("6-blocked");
 
   // History shows each outcome.

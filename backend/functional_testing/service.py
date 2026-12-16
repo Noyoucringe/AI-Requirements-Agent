@@ -73,6 +73,7 @@ class FunctionalTests:
             await asyncio.to_thread(
                 purge_evidence, self.runs, self.app_store.org_id,
                 self.cfg.functional_tests_evidence_days, self.cfg.functional_tests_evidence_runs,
+                self.cfg.functional_tests_failed_evidence_days,
             )
         except Exception:
             log.exception("could not apply evidence retention")
@@ -185,7 +186,7 @@ class FunctionalTests:
 
     # Running and stopping.
 
-    async def submit(self, who, plan):
+    async def submit(self, who, plan, mode="headless"):
         run = await asyncio.to_thread(
             self.runs.create,
             who.organization_id,
@@ -195,18 +196,19 @@ class FunctionalTests:
             plan["plan_id"],
             plan["instruction"],
             plan["environment"]["environment_id"],
+            mode,
         )
         self.cancels[run["run_id"]] = threading.Event()
         self.queue.put_nowait(run["run_id"])
         return run
 
-    async def run_plan(self, who, plan):
+    async def run_plan(self, who, plan, mode="headless"):
         """Claim a ready plan and queue its run: the only way the API starts one. None when the plan
         was no longer ready."""
         if not await asyncio.to_thread(self.runs.claim_plan, plan["plan_id"]):
             return None
         try:
-            run = await self.submit(who, plan)
+            run = await self.submit(who, plan, mode)
         except Busy:
             await asyncio.to_thread(self.runs.release_plan, plan["plan_id"])
             raise
@@ -263,7 +265,8 @@ class FunctionalTests:
                     continue
                 self.current = asyncio.ensure_future(
                     asyncio.to_thread(
-                        execute, self.runs, run_id, self.uri, self.cfg.functional_tests_timeout_seconds, cancel
+                        execute, self.runs, run_id, self.uri, self.cfg.functional_tests_timeout_seconds, cancel,
+                        slow_mo_ms=self.cfg.functional_tests_slow_mo_ms,
                     )
                 )
                 await asyncio.shield(self.current)

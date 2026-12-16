@@ -143,6 +143,18 @@ class Scenario:
                 parts.append((ROOT / name).read_text(encoding="utf-8"))
         return sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
 
+    def snapshot(self):
+        """What a run was meant to do, kept with it so its report does not change with the code."""
+        return {
+            "scenario_id": self.scenario_id, "title": self.title, "expected_behaviour": self.expected_behaviour,
+            "version": self.version,
+            "steps": self.describe()["steps"],
+            "criteria": [
+                {"criterion_id": c.criterion_id, "text": c.text, "steps": list(c.steps), "checks": list(c.checks)}
+                for c in self.criteria
+            ],
+        }
+
     def describe(self):
         return {
             "scenario_id": self.scenario_id,

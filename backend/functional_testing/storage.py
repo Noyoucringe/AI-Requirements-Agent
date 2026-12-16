@@ -45,6 +45,7 @@ class RunStore:
         self.runs = self.db.functional_test_runs
         self.steps = self.db.functional_test_steps
         self.plans = self.db.functional_test_plans
+        self.events = self.db.functional_test_events
 
     def close(self):
         self.client.close()
@@ -57,6 +58,7 @@ class RunStore:
         self.runs.create_index("organization_id", name="one_active", unique=True, partialFilterExpression={"active": True})
         self.steps.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
         self.plans.create_index("plan_id", unique=True)
+        self.events.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
         self.plans.create_index([("organization_id", ASCENDING), ("status", ASCENDING), ("created_at", DESCENDING)])
 
     # Plans.
@@ -88,7 +90,7 @@ class RunStore:
     # Runs.
 
     def create(self, organization_id, scenario, requested_by, project_id=None, plan_id=None,
-               instruction="", environment=ISOLATED):
+               instruction="", environment=ISOLATED, mode="headless"):
         row = {
             "run_id": "FTR-" + uuid4().hex,
             "organization_id": organization_id,
@@ -97,6 +99,7 @@ class RunStore:
             "plan_id": plan_id,
             "scenario": scenario,
             "environment": environment,
+            "mode": mode,
             "instruction": instruction,
             "status": QUEUED,
             "active": True,
@@ -134,6 +137,26 @@ class RunStore:
     def add_step(self, run_id, step):
         self.steps.update_one({"run_id": run_id, "seq": step["seq"]}, {"$set": {**step, "run_id": run_id}}, upsert=True)
 
+    def describe_run(self, run_id, **fields):
+        """Facts about an unfinished run: how it is shown, what it set out to do, what the browser logged."""
+        self.runs.update_one({"run_id": run_id, "status": {"$in": [QUEUED, RUNNING]}}, {"$set": fields})
+
+    def set_live(self, run_id, **fields):
+        """What the running browser shows now. Removed when the run finishes."""
+        self.describe_run(run_id, **{f"live.{key}": value for key, value in fields.items()})
+
+    def live(self, run_id):
+        return (self.runs.find_one({"run_id": run_id}, {"_id": 0, "live": 1}) or {}).get("live") or {}
+
+    def add_event(self, run_id, seq, event):
+        self.events.update_one({"run_id": run_id, "seq": seq}, {"$set": {**event, "run_id": run_id, "seq": seq}},
+                               upsert=True)
+
+    def recent_events(self, run_id, limit=15):
+        """The latest actions, oldest first."""
+        rows = self.events.find({"run_id": run_id}, {"_id": 0, "run_id": 0}).sort("seq", DESCENDING).limit(limit)
+        return list(rows)[::-1]
+
     def finish(self, run_id, status, summary, evidence=(), checks=(), criteria=(), only=(QUEUED, RUNNING)):
         """Record the outcome once. A finished run is never rewritten."""
         assert status in FINISHED
@@ -144,7 +167,7 @@ class RunStore:
                     "status": status, "summary": summary[:2000], "finished_at": now(),
                     "evidence": list(evidence), "checks": list(checks), "criteria": list(criteria),
                 },
-                "$unset": {"active": ""},
+                "$unset": {"active": "", "live": ""},
             },
         ).modified_count == 1
         if finished:  # a step still marked as running never completed
@@ -179,20 +202,21 @@ class RunStore:
         """Finished runs whose evidence has not been removed, newest first."""
         query = {"organization_id": organization_id, "status": {"$in": list(FINISHED)},
                  "evidence_removed_at": {"$exists": False}}
-        return list(
-            self.runs.find(query, {"_id": 0, "run_id": 1, "finished_at": 1}).sort("finished_at", DESCENDING)
-        )
+        wanted = {"_id": 0, "run_id": 1, "status": 1, "finished_at": 1}
+        return list(self.runs.find(query, wanted).sort("finished_at", DESCENDING))
 
     def evidence_removed(self, run_id):
         self.runs.update_one({"run_id": run_id}, {"$set": {"evidence": [], "evidence_removed_at": now()}})
 
     def get(self, run_id, organization_id=None):
         query = {"run_id": run_id, **({"organization_id": organization_id} if organization_id else {})}
-        return self.runs.find_one(query, {"_id": 0, "active": 0})
+        return self.runs.find_one(query, {"_id": 0, "active": 0, "live": 0})
 
     def list(self, organization_id, limit=50, project_ids=None):
         """Newest first."""
-        hidden = {"_id": 0, "active": 0, "evidence": 0, "checks": 0, "criteria": 0}
+        hidden = dict.fromkeys(
+            ("_id", "active", "live", "evidence", "checks", "criteria", "scenario_snapshot", "diagnostics"), 0
+        )
         return list(
             self.runs.find(scoped(organization_id, project_ids), hidden)
             .sort("requested_at", DESCENDING)

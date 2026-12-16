@@ -20,6 +20,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m backend.functional_testing")
     parser.add_argument("scenario", choices=sorted(SCENARIOS))
     parser.add_argument("--timeout", type=int, default=None, help="seconds for the whole run")
+    parser.add_argument("--mode", choices=("headless", "visible"), default="headless",
+                        help="visible opens a browser window on this machine, in slow motion")
     args = parser.parse_args(argv)
     cfg = settings()
     uri = cfg.mongodb_uri.get_secret_value()
@@ -34,9 +36,17 @@ def main(argv=None):
     try:
         store.setup()
         recover(store, uri, "command-line")  # anything still open was left by a stopped run
-        purge_evidence(store, "command-line", cfg.functional_tests_evidence_days, cfg.functional_tests_evidence_runs)
-        run = store.create("command-line", args.scenario, {"account_id": None, "name": "command line"})
-        result = execute(store, run["run_id"], uri, args.timeout or cfg.functional_tests_timeout_seconds)
+        purge_evidence(
+            store, "command-line", cfg.functional_tests_evidence_days, cfg.functional_tests_evidence_runs,
+            cfg.functional_tests_failed_evidence_days,
+        )
+        run = store.create(
+            "command-line", args.scenario, {"account_id": None, "name": "command line"}, mode=args.mode
+        )
+        result = execute(
+            store, run["run_id"], uri, args.timeout or cfg.functional_tests_timeout_seconds,
+            slow_mo_ms=cfg.functional_tests_slow_mo_ms,
+        )
         for row in store.steps_of(run["run_id"]):
             print(f"  {row['status']:7} {row['title']}" + (f": {row['error']}" if row.get("error") else ""))
         for row in result["checks"]:

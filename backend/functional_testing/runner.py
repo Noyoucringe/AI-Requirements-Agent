@@ -16,7 +16,7 @@ from queue import Empty
 
 from ..app.config import ROOT, STATE
 from .environment import EnvironmentFailed, Target, child_environment, kill_tree, lines_of, spawn, target_name
-from .environments import ISOLATED, unavailable
+from .environments import ISOLATED, no_desktop, unavailable
 from .redaction import Redactor
 from .scenarios import SCENARIOS, verdicts
 from .storage import BLOCKED, CANCELLED, FAILED, PASSED, RUNNING
@@ -30,10 +30,17 @@ EVIDENCE_TYPES = {
 }
 RAW = "raw"  # traces as the browser wrote them: never listed or served, always removed
 STOP_GRACE_SECONDS = 20
+PREVIEW = "preview"  # the latest frame of a watched run: temporary, never evidence
+EVENTS_KEPT = 2000
+WATCHED_TIME_FACTOR = 2  # watching slows the browser down, not what it has to do
 
 
 class TimedOut(Exception):
     """The run used up its time."""
+
+
+class BrowserLost(Exception):
+    """The browser closed or crashed: nothing is known about the application from then on."""
 
 
 def evidence_manifest(folder):
@@ -53,20 +60,26 @@ def salvage(run_id):
     if not folder.is_dir():
         return []
     shutil.rmtree(folder / RAW, ignore_errors=True)
+    shutil.rmtree(folder / PREVIEW, ignore_errors=True)
     for path in folder.iterdir():
         if path.is_file() and path.suffix != ".png":
             path.unlink(missing_ok=True)
     return evidence_manifest(folder)
 
 
-def purge_evidence(store, organization_id, days, keep):
+def purge_evidence(store, organization_id, days, keep, failed_days=None):
     """Delete the files of finished runs that are older than ``days`` or beyond the newest ``keep``.
-    Records, verdicts and reviews stay. Returns the runs whose files were removed."""
-    cutoff = datetime.now(UTC) - timedelta(days=days)
-    removed = []
-    for position, row in enumerate(store.with_evidence(organization_id)):
-        if position < keep and row["finished_at"] >= cutoff:
-            continue
+    Failed runs are kept for ``failed_days`` instead and do not count towards ``keep``. Records,
+    verdicts and reviews stay. Returns the runs whose files were removed."""
+    removed, position = [], 0
+    for row in store.with_evidence(organization_id):
+        if failed_days and row["status"] == FAILED:
+            if row["finished_at"] >= datetime.now(UTC) - timedelta(days=failed_days):
+                continue
+        else:
+            position += 1
+            if position <= keep and row["finished_at"] >= datetime.now(UTC) - timedelta(days=days):
+                continue
         folder = EVIDENCE_ROOT / row["run_id"]
         try:
             if folder.is_dir():
@@ -111,13 +124,16 @@ def ask_to_stop(process, output, take):
         take(line)
 
 
-def drive(scenario, url, folder, password, steps, record, deadline, cancel):
+def drive(scenario, url, folder, password, steps, record, watch, deadline, cancel, mode="headless", slow_mo=0):
     """Run the browser script and return its own result. Each step is added to ``steps`` as it is
     reported, so what happened is kept even when the run is stopped."""
     node = shutil.which("node")
     if not node:
         raise EnvironmentFailed("Node.js is required to drive the browser and was not found.")
-    env = child_environment({"STUDIO_TEST_PASSWORD": password, "STUDIO_TEST_EVIDENCE": str(folder)})
+    env = child_environment({
+        "STUDIO_TEST_PASSWORD": password, "STUDIO_TEST_EVIDENCE": str(folder), "STUDIO_TEST_MODE": mode,
+        "STUDIO_TEST_SLOW_MO": str(slow_mo),
+    })
     result = None
 
     def take(line):
@@ -133,6 +149,10 @@ def drive(scenario, url, folder, password, steps, record, deadline, cancel):
             record(event)
         elif kind == "result":
             result = event
+        elif kind in ("action", "frame", "browser"):
+            watch(kind, event)
+        elif kind == "crashed":
+            raise BrowserLost()
 
     with open(folder / "browser.log", "w", encoding="utf-8") as errors:
         process = spawn([node, str(ROOT / scenario.script), url], env, errors)
@@ -176,7 +196,29 @@ def judge(scenario, steps, result, checks):
     return PASSED, f"{len(steps)} steps and {len(checks)} database checks passed."
 
 
-def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=None):
+def watcher(store, run_id, redactor):
+    """Record what the browser reports while it runs."""
+    count = 0
+
+    def watch(kind, event):
+        nonlocal count
+        event = redactor.data(event)
+        if kind == "frame":
+            store.set_live(run_id, **{key: event.get(key) for key in ("frame", "actor", "actors", "path", "viewport")})
+        elif kind == "browser":
+            store.describe_run(run_id, browser={"headless": bool(event.get("headless"))})
+            if event.get("note"):
+                store.describe_run(run_id, mode_note=event["note"])
+        elif count < EVENTS_KEPT:
+            count += 1
+            event["at"] = datetime.now(UTC).isoformat()
+            store.add_event(run_id, count, event)
+            store.set_live(run_id, action=event)
+
+    return watch
+
+
+def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=None, slow_mo_ms=0):
     """Execute a queued run. Returns its final record."""
     cancel = cancel or threading.Event()
     run = store.get(run_id)
@@ -185,7 +227,15 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
     if not store.start(run_id, database):
         return store.get(run_id)
     folder = EVIDENCE_ROOT / run_id
-    folder.mkdir(parents=True, exist_ok=True)
+    (folder / PREVIEW).mkdir(parents=True, exist_ok=True)
+    mode = run.get("mode", "headless")
+    if mode == "visible" and (reason := no_desktop()):
+        mode = "live"
+        store.describe_run(run_id, mode=mode, mode_note=reason + " The live preview is used instead.")
+    if scenario:
+        store.describe_run(run_id, scenario_snapshot=scenario.snapshot())
+    if mode != "headless":
+        timeout_seconds *= WATCHED_TIME_FACTOR
     password = secrets.token_urlsafe(24)
     redactor = Redactor(password)
     status, summary, checks, steps = BLOCKED, "The run did not finish.", [], []
@@ -201,8 +251,12 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
         ) as target:
             result = drive(
                 scenario, target.info["url"], folder, password, steps,
-                lambda step: store.add_step(run_id, redactor.data(step)), started + timeout_seconds, cancel,
+                lambda step: store.add_step(run_id, redactor.data(step)), watcher(store, run_id, redactor),
+                started + timeout_seconds, cancel, mode, slow_mo_ms if mode != "headless" else 0,
             )
+            if result is not None:
+                kept = ("page_errors", "server_errors", "console_errors", "failed_requests")
+                store.describe_run(run_id, diagnostics=redactor.data({key: result.get(key) or [] for key in kept}))
             final = target.stop()  # the application has stopped; its database is still readable
             if result is not None and all(s["status"] == "passed" for s in steps):
                 checks = scenario.verify(target.client_database(), final)
@@ -213,6 +267,8 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
         summary = f"Stopped by {by} before it finished." if by else "The application stopped before this run finished."
     except TimedOut:
         summary = "The run exceeded its time limit and was stopped."
+    except BrowserLost:
+        summary = "The browser closed or crashed before the run finished, so the rest was not tested."
     except EnvironmentFailed as exc:
         summary = str(exc)
     except Exception as exc:  # any other fault blocks the run, never a silent pass
@@ -222,6 +278,7 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
     broken = next((s for s in steps if s["status"] == "failed"), None)
     if broken and status != FAILED:
         status, summary = FAILED, f"Step '{broken['title']}' failed: {broken.get('error', '')}"
+    shutil.rmtree(folder / PREVIEW, ignore_errors=True)
     lost = keep_traces(folder, redactor)
     if lost:
         summary += f" {len(lost)} trace(s) could not be made safe to keep and were discarded."

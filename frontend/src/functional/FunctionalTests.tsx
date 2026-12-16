@@ -3,6 +3,7 @@ import { api, errorMessage, json } from "../api";
 import type { AccessMe } from "../access/model";
 import { Empty, Note, PageHeader, Panel, Spinner } from "../ui";
 import { active, BASE, holds, money, scopes, type Config, type HistoryEntry, type Plan, type Report, type Review, type Run, type Scenario } from "./model";
+import { LivePreview } from "./LivePreview";
 import { PlanPreview } from "./PlanPreview";
 import { QualityReport } from "./QualityReport";
 import { RunHistory } from "./RunHistory";
@@ -24,6 +25,7 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
   const [instruction, setInstruction] = useState("");
   const [selected, setSelected] = useState(""); // a registered scenario; empty means the planner chooses
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
+  const [mode, setMode] = useState("live");
   const [config, setConfig] = useState<Config | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [run, setRun] = useState<Run | null>(null);
@@ -103,7 +105,7 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
     });
   const start = () =>
     act("start", async () => {
-      const queued = await api<{ run_id: string }>(`${BASE}/plans/${plan!.plan_id}/run`, json({}));
+      const queued = await api<{ run_id: string }>(`${BASE}/plans/${plan!.plan_id}/run`, json({ mode }));
       setPlan(null);
       await open(queued.run_id);
       await refresh();
@@ -123,6 +125,7 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
   const chosen = config?.environments.find((e) => e.environment_id === environment);
   const spend = config?.spending.planning;
   const scenario = scenarios.find((s) => s.scenario_id === selected);
+  const watching = config?.modes?.find((m) => m.mode === mode);
 
   return (
     <>
@@ -223,6 +226,19 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
                     onChange={(e) => setInstruction(e.target.value)}
                   />
                 </div>}
+                {!!config?.modes?.length && (
+                  <div className="field" style={{ maxWidth: 360 }}>
+                    <label htmlFor="ft-mode">Execution mode</label>
+                    <select id="ft-mode" className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
+                      {config.modes.map((m) => (
+                        <option key={m.mode} value={m.mode} disabled={!!m.unavailable}>
+                          {m.title}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="hint">{watching?.unavailable || watching?.description}</span>
+                  </div>
+                )}
                 <div className="row gap-sm" style={{ flexWrap: "wrap" }}>
                   <button
                     className="btn primary"
@@ -243,6 +259,7 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
             </Panel>
           ))}
         {plan && <PlanPreview plan={plan} busy={!!busy} onRun={() => void start()} onDiscard={() => setPlan(null)} />}
+        {run && active(run.status) && run.mode !== "headless" && <LivePreview runId={run.run_id} />}
         {run && (
           <RunReport
             run={run}

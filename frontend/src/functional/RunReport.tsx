@@ -53,8 +53,24 @@ function Evidence({ run }: { run: Run }) {
   const files = run.evidence.filter((f) => !f.name.endsWith(".zip") && !f.name.endsWith(".png"));
   if (run.evidence_removed_at)
     return <p className="meta">The screenshots, traces and logs of this run were removed under the retention limit.</p>;
+  const pictures = run.evidence.filter((f) => f.name.endsWith(".png"));
   return (
     <>
+      {!!pictures.length && (
+        <div>
+          <h3 className="ch">Evidence gallery</h3>
+          <ul className="ft-gallery">
+            {pictures.map((f) => (
+              <li key={f.name}>
+                <a href={evidenceUrl(run.run_id, f.name)} target="_blank" rel="noreferrer">
+                  <img src={evidenceUrl(run.run_id, f.name)} alt="" loading="lazy" />
+                  <span className="meta">{f.name}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {!!traces.length && (
         <div>
           <h3 className="ch">Traces</h3>

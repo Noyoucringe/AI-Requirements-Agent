@@ -43,6 +43,8 @@ export type Run = {
   criteria: Verdict[];
   evidence: { name: string; bytes: number }[];
   evidence_removed_at?: string;
+  mode?: string;
+  mode_note?: string;
   reviews: Review[];
   can_stop: boolean;
   can_review: boolean;
@@ -66,6 +68,33 @@ export type Spend = { allowance_usd: number | null; spent_usd: number };
 export type Config = {
   environments: { environment_id: string; title: string; description: string; unavailable: string }[];
   spending: { planning: Spend; application: Spend };
+  modes?: { mode: string; title: string; description: string; unavailable: string }[];
+};
+export type LiveAction = {
+  actor: string;
+  action: string;
+  element: string;
+  path?: string;
+  box?: [number, number, number, number] | null;
+  cursor?: [number, number] | null;
+  characters?: number;
+  status?: string;
+  at: string;
+};
+export type Live = {
+  active: boolean;
+  status: string;
+  mode: string;
+  mode_note: string;
+  frame: number;
+  actor: string;
+  actors: string[];
+  path: string;
+  viewport: { width: number; height: number } | null;
+  action: LiveAction | null;
+  step: { seq: number; title: string; status: string; actor: string } | null;
+  events: (LiveAction & { seq: number })[];
+  error: string;
 };
 export type Counts = Record<string, number>;
 export type Report = {

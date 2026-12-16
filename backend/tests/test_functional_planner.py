@@ -223,7 +223,7 @@ def held(monkeypatch):
     """Stands in for the browser run: it waits until released or asked to stop."""
     release = threading.Event()
 
-    def execute(store, run_id, uri, timeout, cancel):
+    def execute(store, run_id, uri, timeout, cancel, **extra):
         if not store.start(run_id, None):
             return
         while not (release.is_set() or cancel.is_set()):

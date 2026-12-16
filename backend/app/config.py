@@ -162,6 +162,10 @@ class Settings(BaseSettings):
     # have evidence. The run's record, verdicts and reviews are kept.
     functional_tests_evidence_days: int = Field(30, ge=1, le=3650)
     functional_tests_evidence_runs: int = Field(100, ge=1, le=10000)
+    # Failed runs keep their evidence longer, for investigation, and do not count against the limit above.
+    functional_tests_failed_evidence_days: int = Field(90, ge=1, le=3650)
+    # Pause after each browser operation while somebody is watching (visible window or live preview).
+    functional_tests_slow_mo_ms: int = Field(250, ge=0, le=2000)
     # Limits for planning one test from an instruction, on top of the application's spend allowance.
     functional_tests_plan_timeout_seconds: int = Field(90, ge=5, le=600)
     functional_tests_plan_max_requests: int = Field(3, ge=1, le=10)

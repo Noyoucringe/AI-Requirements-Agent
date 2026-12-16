@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..app.access import FORBIDDEN, authorize_project, principal_of, visible_project_ids
@@ -22,7 +22,7 @@ from ..app.models import Problem
 from ..app.rbac import audit
 from ..app.rbac.principal import ResourceScope
 from . import environments
-from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES
+from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES, PREVIEW
 from .scenarios import SCENARIOS, unavailable
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED, QUEUED, READY, RUNNING, Busy
 
@@ -66,6 +66,13 @@ class PlanRequest(BaseModel):
     scenario_id: str | None = Field(None, min_length=1, max_length=64)
     project_id: ProjectId = None
     environment_id: str = Field(environments.ISOLATED, min_length=1, max_length=40)
+
+
+class RunRequest(BaseModel):
+    """How the person wants to watch. Nothing about what runs can be changed here."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["live", "visible", "headless"] = "live"
 
 
 class ReviewRequest(BaseModel):
@@ -185,6 +192,7 @@ async def configuration(request: Request, who=Depends(RUN)):
     cfg = service(request).cfg
     return {
         "environments": environments.describe(service(request).uri),
+        "modes": environments.modes(),
         "limits": {
             "run_timeout_seconds": cfg.functional_tests_timeout_seconds,
             "plan_timeout_seconds": cfg.functional_tests_plan_timeout_seconds,
@@ -230,7 +238,7 @@ async def get_plan(request: Request, plan_id: PlanId, who=Depends(RUN)):
 
 
 @router.post("/plans/{plan_id}/run", status_code=202)
-async def run_plan(request: Request, plan_id: PlanId, who=Depends(RUN)):
+async def run_plan(request: Request, plan_id: PlanId, body: RunRequest | None = None, who=Depends(RUN)):
     """The person's confirmation of a plan they were shown."""
     plan, scope = await own_plan(request, who, plan_id)
     status = public(plan)["status"]
@@ -246,7 +254,7 @@ async def run_plan(request: Request, plan_id: PlanId, who=Depends(RUN)):
         raise Problem("The scenario has changed since this plan was made. Plan the test again.", 409)
     require_environment(request, plan["environment"]["environment_id"])
     try:
-        run = await service(request).run_plan(who, plan)
+        run = await service(request).run_plan(who, plan, (body or RunRequest()).mode)
     except Busy as exc:
         raise Problem(str(exc), 409) from None
     if run is None:
@@ -397,6 +405,46 @@ async def review_run(request: Request, run_id: RunId, body: ReviewRequest, who=D
         {"decision": body.decision, "status": run["status"]},
     )
     return {"run_id": run_id, "decision": body.decision}
+
+
+@router.get("/runs/{run_id}/live")
+async def live(request: Request, run_id: RunId, who=Depends(READ)):
+    """What the run's browser is doing now: the latest action, frame number and step."""
+    run, _ = await owned(request, who, run_id)
+    runs = service(request).runs
+    state = await asyncio.to_thread(runs.live, run_id)
+    steps = await asyncio.to_thread(runs.steps_of, run_id)
+    events = await asyncio.to_thread(runs.recent_events, run_id)
+    step = steps[-1] if steps else None
+    return {
+        "active": run["status"] in {QUEUED, RUNNING},
+        "status": run["status"],
+        "mode": run.get("mode", "headless"),
+        "mode_note": run.get("mode_note", ""),
+        "frame": state.get("frame", 0),
+        "actor": state.get("actor") or "",
+        "actors": state.get("actors") or [],
+        "path": state.get("path") or "",
+        "viewport": state.get("viewport"),
+        "action": state.get("action"),
+        "step": step and {key: step.get(key) for key in ("seq", "title", "status", "actor")},
+        "events": events,
+        "error": run["summary"] if run["status"] == BLOCKED else "",
+    }
+
+
+@router.get("/runs/{run_id}/live/frame")
+async def frame(request: Request, run_id: RunId, who=Depends(READ)):
+    run, _ = await owned(request, who, run_id)
+    if run["status"] == RUNNING:
+        try:
+            data = await asyncio.to_thread((EVIDENCE_ROOT / run_id / PREVIEW / "frame.jpg").read_bytes)
+        except OSError:
+            data = b""
+        if data:
+            return Response(data, media_type="image/jpeg",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    raise Problem("No preview picture is available.", 404)
 
 
 @router.get("/runs/{run_id}/evidence/{name}")

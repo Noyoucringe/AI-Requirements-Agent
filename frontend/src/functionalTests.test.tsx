@@ -120,6 +120,10 @@ function serve(opts: { plan?: Plan; runs?: Run[]; history?: HistoryEntry[] } = {
       if (url === "/api/functional-tests/config")
         return Response.json({
           environments: [{ environment_id: "isolated", title: "Isolated test copy on this server", description: "A throwaway copy.", unavailable: "" }],
+          modes: [
+            { mode: "live", title: "Live preview", description: "Shown on this page.", unavailable: "" },
+            { mode: "visible", title: "Visible browser window", description: "A window opens.", unavailable: "" },
+          ],
           spending: { planning: { allowance_usd: 1, spent_usd: 0.0012 }, application: { allowance_usd: 5, spent_usd: 1 } },
         });
       if (url === "/api/functional-tests/scenarios")
@@ -131,6 +135,13 @@ function serve(opts: { plan?: Plan; runs?: Run[]; history?: HistoryEntry[] } = {
       if (url.endsWith("/plans/FTP-1/run")) return Response.json({ run_id: "FTR-1", status: "queued" }, { status: 202 });
       if (url.endsWith("/stop")) return Response.json({ run_id: "FTR-1", stopping: true }, { status: 202 });
       if (url.endsWith("/review")) return Response.json({ run_id: "FTR-1" }, { status: 201 });
+      if (url === "/api/functional-tests/runs/FTR-1/live")
+        return Response.json({
+          active: true, status: "running", mode: "live", mode_note: "", frame: 7, actor: "reviewer",
+          actors: ["quality_engineer", "reviewer"], path: "/#/test-design", viewport: { width: 1000, height: 500 },
+          action: { actor: "reviewer", action: "click", element: 'button "Approve"', box: [100, 50, 200, 40], cursor: [150, 70], at: "2026-12-16T10:00:00Z" },
+          step: { seq: 2, title: "The reviewer approves", status: "running", actor: "reviewer" }, events: [], error: "",
+        });
       if (url === "/api/functional-tests/history") return Response.json(opts.history ?? []);
       if (url === "/api/functional-tests/report") return Response.json(report);
       if (url === "/api/functional-tests/runs/FTR-1") return Response.json(queue.length > 1 ? queue.shift() : queue[0]);
@@ -157,6 +168,39 @@ async function createPlan() {
 }
 
 describe("functional testing page", () => {
+  it("starts in the chosen mode and shows the running browser with the real cursor and element", async () => {
+    setCsrf("token");
+    const calls = serve();
+    render(<FunctionalTests me={me()} />);
+    fireEvent.change(await screen.findByLabelText("Execution mode"), { target: { value: "visible" } });
+    await createPlan();
+    const preview = await screen.findByRole("region", { name: "Plan for review" });
+    fireEvent.click(within(preview).getByRole("button", { name: /Start test/ }));
+    const live = await screen.findByRole("region", { name: "Live preview" });
+    expect(calls.find((c) => c.url.endsWith("/plans/FTP-1/run"))!.body).toEqual({ mode: "visible" });
+    const picture = await within(live).findByRole("img", { name: "Browser of reviewer" });
+    expect(picture.getAttribute("src")).toBe("/api/functional-tests/runs/FTR-1/live/frame?n=7");
+    expect(within(live).getByTestId("ft-cursor").style.left).toBe("15%");
+    expect(within(live).getByTestId("ft-cursor").style.top).toBe("14%");
+    expect(within(live).getByTestId("ft-box").style.width).toBe("20%");
+    expect(within(live).getByText("/#/test-design")).toBeTruthy();
+    expect(within(live).getByText(/Clicked button "Approve"/)).toBeTruthy();
+    expect(within(live).getByText("reviewer (shown)")).toBeTruthy();
+  });
+
+  it("offers the screenshots of a finished run, and no preview", async () => {
+    const calls = serve({
+      history: [entry({ status: "passed" })],
+      runs: [run({ status: "passed", evidence: [{ name: "01-done.png", bytes: 10 }] })],
+    });
+    render(<FunctionalTests me={me()} />);
+    const row = (await screen.findByText("Multi-user onboarding", { selector: "b" })).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button"));
+    expect(await screen.findByRole("link", { name: "01-done.png" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Live preview" })).toBeNull();
+    expect(calls.some((c) => c.url.endsWith("/live"))).toBe(false);
+  });
+
   it("lets a registered scenario be chosen, sending its name and no instruction", async () => {
     const calls = serve({ plan: plan({ instruction: "", planner: { model: null, requests: 0, retries: 0, tokens: null, cost_usd: null } }) });
     render(<FunctionalTests me={me()} />);
@@ -219,7 +263,7 @@ describe("functional testing page", () => {
     });
     expect(calls.some((c) => c.url.endsWith("/run"))).toBe(false);
 
-    fireEvent.click(within(preview).getByRole("button", { name: /Run test/ }));
+    fireEvent.click(within(preview).getByRole("button", { name: /Start test/ }));
     const shown = await screen.findByRole("region", { name: "Multi-user onboarding" });
     expect(within(shown).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
     fireEvent.click(within(shown).getByRole("button", { name: /Stop test/ }));
@@ -241,7 +285,7 @@ describe("functional testing page", () => {
     const blocked = await screen.findByRole("region", { name: "Blocked" });
     expect(within(blocked).getByRole("alert").textContent).toContain("Not supported");
     expect(within(blocked).getByText("refunds")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Run test/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Start test/ })).toBeNull();
   });
 
   it("picks up a run in progress and shows screenshots and traces when it finishes", async () => {
@@ -307,7 +351,7 @@ describe("functional testing page", () => {
     fireEvent.click(await within(history).findByRole("button", { name: /2026/ }));
     const shown = await screen.findByRole("region", { name: "Multi-user onboarding" });
     expect(screen.queryByLabelText("What should be tested?")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Run test|Stop test/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Start test|Stop test/ })).toBeNull();
     fireEvent.change(within(shown).getByLabelText("Decision"), { target: { value: "needs_attention" } });
     const record = within(shown).getByRole("button", { name: "Record review" });
     expect(record).toHaveProperty("disabled", true); // a comment says what needs attention

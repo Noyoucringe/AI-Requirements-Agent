@@ -189,7 +189,7 @@ def test_the_api_does_not_exist_unless_enabled(provider_server):
 def test_only_permitted_people_can_start_and_read_runs(provider_server, monkeypatch):
     release = threading.Event()
 
-    def held(store, run_id, uri, timeout, cancel):
+    def held(store, run_id, uri, timeout, cancel, **extra):
         """Stands in for the browser run: this test is about who may ask for one."""
         store.start(run_id, None)
         release.wait(30)
@@ -402,11 +402,11 @@ def test_the_run_screen_plans_runs_and_reports(provider_server, tmp_path, monkey
     state["plan"] = [match, match, match, {"decision": "unsupported", "unsupported_requests": ["payment refunds"]}]
     real, started = service.execute, []
 
-    def second_is_broken(store, run_id, uri, timeout, cancel):
+    def second_is_broken(store, run_id, uri, timeout, cancel, **extra):
         """The second run is of an application with self-registration switched off."""
         started.append(run_id)
         options = {"self_registration": False} if len(started) == 2 else None
-        return real(store, run_id, uri, timeout, cancel, options)
+        return real(store, run_id, uri, timeout, cancel, options, **extra)
 
     monkeypatch.setattr(service, "execute", second_is_broken)
     with socket.socket() as listener:

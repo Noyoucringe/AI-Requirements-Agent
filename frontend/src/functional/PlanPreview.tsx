@@ -112,7 +112,7 @@ export function PlanPreview({ plan, busy, onRun, onDiscard }: { plan: Plan; busy
         )}
         <div className="row gap-sm">
           <button className="btn primary" disabled={busy || plan.status !== "ready"} onClick={onRun}>
-            <Play aria-hidden /> Run test
+            <Play aria-hidden /> Start test
           </button>
           <button className="btn" disabled={busy} onClick={onDiscard}>Discard plan</button>
         </div>
