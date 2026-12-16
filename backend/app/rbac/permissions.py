@@ -311,33 +311,10 @@ _define(
     Role(
         SUPER_USER,
         "Organization Super User",
-        "Full organization-level governance. Administers people, structure and access; holds no "
-        "requirement-content authority unless granted explicitly.",
-        {
-            ORGANIZATION: _ORG_USERS_ADMIN
-            | _PORTFOLIO_USERS_ADMIN
-            | _PROJECT_USERS_ADMIN
-            | _pick(
-                "organization.read",
-                "organization.manage_structure",
-                "portfolios.read",
-                "portfolios.create",
-                "portfolios.update",
-                "portfolios.assign_owner",
-                "projects.read",
-                "projects.create",
-                "projects.update",
-                "projects.activate",
-                "projects.assign_users",
-                "projects.delete",
-                "actions.read",
-                "actions.assign",
-                "integrations.read",
-                "integrations.manage",
-                "audit.read",
-                "settings.manage",
-            )
-        },
+        "Full authority across the organization: administers people, structure and access, and can "
+        "also do everything every other role can do, in every portfolio and project.",
+        # Every registered permission, administrative and working. Other roles are unchanged.
+        {ORGANIZATION: ALL_PERMISSIONS},
         "organization_users",
         protected=True,
         assignable=frozenset({ORG_USER, PORTFOLIO_OWNER, QCOE_LEADER, *PROJECT_ROLES}),

@@ -99,7 +99,7 @@ try {
     await page.getByText(label, { exact: true }).first().waitFor();
   };
 
-  // ---- 1. The Organization Super User administers; it does not author requirements.
+  // ---- 1. The Organization Super User administers and holds every permission of every other role.
   await page.goto(url);
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
   await shot("login");
@@ -119,17 +119,18 @@ try {
   await page.getByRole("button", { name: "Switch to dark theme" }).click();
   await page.reload();
   await page.getByRole("button", { name: "Switch to light theme" }).click();
-  // The Super User has no requirement workflow at all.
-  for (const authoring of ["Sources and generation", "Requirements register", "Approved requirements"])
-    assert.equal(await nav.getByRole("button", { name: authoring, exact: true }).count(), 0, authoring);
-  assert.equal((await context.request.get(url + "/api/requirements")).status() >= 400, true);
+  // The Super User reaches the whole requirement workflow, and nothing in its navigation is planned.
+  for (const authoring of ["Sources and generation", "Requirements register", "Approved requirements", "Test scenarios"])
+    assert.equal(await nav.getByRole("button", { name: authoring, exact: true }).count(), 1, authoring);
+  assert.equal(await nav.locator(".soon-tag").count(), 0, "no planned item in the Super User navigation");
+  assert.equal(await nav.locator("button:disabled").count(), 0, "no disabled navigation item");
   // Testing a provider connection does not save it.
   await go("AI settings");
   await page.getByRole("heading", { name: "AI Settings", level: 1 }).waitFor();
   await page.getByRole("button", { name: "Test Connection" }).click();
   await page.getByText(/^Connected to /).waitFor();
   await shot("settings");
-  // Administration pages open and show structure, not requirement content.
+  // Administration pages open and show structure.
   await go("Pending users");
   await page.getByRole("heading", { name: "Pending users", level: 1 }).waitFor();
   await go("Portfolios and projects");

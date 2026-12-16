@@ -106,7 +106,9 @@ describe("Organization Control Center", () => {
     fireEvent.click(screen.getByRole("button", { name: /Security and audit/ }));
     fireEvent.click(screen.getByRole("button", { name: /Organization structure/ }));
     expect(go.mock.calls.map((c) => c[0])).toEqual(["users", "security", "structure"]);
-    expect(screen.getByText("Enterprise integrations").closest(".tile")!.textContent).toContain("Planned");
+    // Nothing planned is offered: every tile opens a working page, and none is a dead end.
+    expect(screen.queryByText("Enterprise integrations")).toBeNull();
+    expect(document.querySelector(".tile .soon-tag")).toBeNull();
   });
 
   it("says plainly when the people list is unavailable", async () => {

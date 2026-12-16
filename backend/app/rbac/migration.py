@@ -5,7 +5,7 @@ keeps two things apart:
 
 * **Administrative bootstrap.** A legacy administrator becomes an Organization Super User **only**
   when named explicitly by the operator (``--super-user``). That membership carries administrative
-  authority and no content permissions. Every other legacy administrator becomes an
+  authority and, through the role preset, every permission. Every other legacy administrator becomes an
   organization-level Organization User (view-only) and is reported for review.
 * **Legacy content access.** Anyone, administrator or member, who owns a project keeps exactly what
   an owner could do there through an explicitly scoped Business Analyst membership on that project

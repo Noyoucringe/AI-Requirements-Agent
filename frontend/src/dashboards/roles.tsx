@@ -1,4 +1,4 @@
-import { Activity, Boxes, BookOpenCheck, Building2, CheckCircle2, ClipboardCheck, FileSearch, FileText, FolderTree, GitBranch, Inbox, Layers, ListChecks, MessageSquare, Network, Plug, ScrollText, ShieldCheck, Sparkles, TestTube2, UserPlus, Users, Gauge, GitCompare, History as HistoryIcon, Lock } from "lucide-react";
+import { Activity, Boxes, BookOpenCheck, Building2, CheckCircle2, ClipboardCheck, ClipboardList, FileSearch, FileText, FolderTree, GitBranch, Inbox, Layers, ListChecks, MessageSquare, Network, ScrollText, ShieldCheck, Sparkles, TestTube2, UserPlus, Users, Gauge, GitCompare, History as HistoryIcon, Lock } from "lucide-react";
 import { PageHeader, Note, Panel, Spinner } from "../ui";
 import { holdsAny, portfoliosForRole, scopesOf } from "../access/model";
 import { sumCount } from "../components/shared/figures";
@@ -129,7 +129,7 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
       intro={
         delegated
           ? "Administration within the scope an Organization Super User delegated to you."
-          : "Organization-level control of people, portfolios, projects, integrations and audit."
+          : "Organization-level control of people, portfolios, projects and audit, plus every requirement and test-design capability."
       }
       action={delegated ? { label: "Add portfolio user", page: "pusers", requires: "portfolio_users.create" } : { label: "Add organization user", page: "users", requires: "organization_users.create" }}
     >
@@ -139,14 +139,26 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
           <Panel title="Administration quick actions" description="Each opens the page it names.">
             <WorkTiles
               props={props}
-              tiles={[
-                { page: delegated ? "orgusers" : "users", icon: Users, title: delegated ? "Organization users" : "Users and roles", text: delegated ? "See who holds organization access." : "Add people, assign roles, revoke access." },
-                { page: delegated ? "pusers" : "portfolios", icon: Layers, title: delegated ? "Portfolio users" : "Portfolios and projects", text: delegated ? "People with access to portfolios." : "Portfolios, owners and projects." },
-                { page: delegated ? "projects" : "portfolios", icon: FolderTree, title: "Projects", text: "Project lifecycle and ownership." },
-                { page: "integrations", icon: Plug, title: "Enterprise integrations", text: "Connectors and their health." },
-                { page: delegated ? "audit" : "security", icon: ScrollText, title: "Security and audit", text: "Review access and administrative activity." },
-                { page: "structure", icon: Building2, title: "Organization structure", text: "Customers, business units and portfolios." },
-              ]}
+              tiles={
+                delegated
+                  ? [
+                      { page: "orgusers", icon: Users, title: "Organization users", text: "See who holds organization access." },
+                      { page: "pusers", icon: Layers, title: "Portfolio users", text: "People with access to portfolios." },
+                      { page: "projects", icon: FolderTree, title: "Projects", text: "Project lifecycle and ownership." },
+                      { page: "audit", icon: ScrollText, title: "Security and audit", text: "Review access and administrative activity." },
+                      { page: "structure", icon: Building2, title: "Organization structure", text: "Customers, business units and portfolios." },
+                    ]
+                  : [
+                      { page: "pending", icon: UserPlus, title: "Pending users", text: "Assign a role to people who just signed in." },
+                      { page: "users", icon: Users, title: "Users and roles", text: "Add people, assign roles, revoke access." },
+                      { page: "portfolios", icon: Layers, title: "Portfolios and projects", text: "Portfolios, owners, projects and their lifecycle." },
+                      { page: "structure", icon: Building2, title: "Organization structure", text: "Customers, business units and portfolios." },
+                      { page: "security", icon: ScrollText, title: "Security and audit", text: "Review access and administrative activity." },
+                      { page: "intake", icon: Sparkles, title: "Generate requirements", text: "Add sources and generate requirements." },
+                      { page: "register", icon: ClipboardList, title: "Requirements register", text: "Review, rewrite, approve and reject." },
+                      { page: "scenarios", icon: TestTube2, title: "Test design", text: "Scenarios, cases, coverage and traceability." },
+                    ]
+              }
             />
           </Panel>
         }

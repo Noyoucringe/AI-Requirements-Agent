@@ -66,7 +66,7 @@ The scope chain is project → portfolio → organization. `ResourceScope(organi
 | Reviewer | project | nobody | read and review; decision rights (`actions.approve`, requirement decisions) only when granted explicitly |
 | Project Member | project | nobody | read only |
 
-The Super User and Organization User administer; they hold no requirement permissions unless explicitly granted. This is deliberate: administering people and deciding requirements are different authorities.
+The Organization Super User holds **every registered permission**, administrative and working, so it can do everything every other role can do, in every portfolio and project. The Organization User administers within delegated scope and holds no requirement permissions unless explicitly granted. Every other role's preset is unchanged. Because the Super User may author and decide requirements, there is no separation of duties for that one account; assign an operational role to a different person where independent review matters.
 
 An individual membership may carry `permissions` (extra **content** permissions) and `restricted_permissions` (preset permissions removed). Administrative permissions can never be added to a membership through the API.
 
@@ -159,7 +159,7 @@ Retrieval receives the caller's authorized project set and filters by `project_i
 * Reviewer and Project Member presets are conservative defaults pending business approval.
 * The supported structure is eight roles. QE Lead was retired: a stored QE Lead membership is never dropped silently. `migration.retired_qe_lead_memberships` lists them (read-only) and `migration.convert_qe_lead` converts each to Quality Engineer plus the five explicit permissions QE Lead added (`test_scenarios.review`, `test_cases.review`, `traceability.confirm`, `reports.export`, `actions.review`), so authority is neither lost nor increased. They are deliberately not mapped to Reviewer, which carries `requirements.review` and lacks the traceability and export permissions. Until converted, such a membership grants nothing (unknown roles fail closed) and its role definition is kept. The live database holds no memberships, so none exist there.
 * A legacy owner keeps rights over the projects they owned, but can no longer create projects on their own authority.
-* A designated Super User holds no content permissions after migration unless the operator passes `--grant-content`; a bootstrap account that must work in everyone's projects needs that, or an explicit grant from another administrator.
+* A designated Super User holds every permission through its role preset. `--grant-content` is therefore no longer needed; it remains accepted and only records explicit grants that change nothing.
 * Background jobs are revalidated at three points but do not carry a propagated principal (section 11).
 * Authorization versioning (`authorization_version`) is reserved; because permissions are resolved per request it is not needed for correctness today.
 

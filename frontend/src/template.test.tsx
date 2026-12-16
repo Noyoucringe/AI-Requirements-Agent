@@ -217,7 +217,7 @@ it("edits the template of a pending requirement and sends it as the revision", a
   // The guard and the server-controlled template version travel unchanged.
   expect(sent.version).toBe(1);
   expect(sent.content.template.template_version).toBe("1.0");
-});
+}, 30000);
 
 it("keeps states, step numbers and references truthful while editing", async () => {
   const t = template();

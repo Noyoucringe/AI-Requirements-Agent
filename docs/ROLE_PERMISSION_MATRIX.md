@@ -57,46 +57,46 @@ Permissions inherit downward only: a grant at the organization applies to every 
 
 | Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `discovery.read` | View discovery sessions, sources and candidate requirements. |  |  |  |  | ● | ● | ● |  | ● | ● |
-| `discovery.create` | Add source material to a discovery session. |  |  |  |  |  |  | ● |  |  |  |
-| `discovery.generate` | Run AI extraction (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |
-| `discovery.promote` | Promote reviewed candidates to the Requirements Register. |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.read` | View requirements, evidence, evaluations and history. |  |  |  |  | ● | ● | ● | ● | ● | ● |
-| `requirements.create` | Create requirements manually. |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.edit` | Edit requirement content and clarifications. |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.import` | Import requirements. |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.export` | Export requirements. |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.submit_review` | Submit requirements for review. |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.review` | Review assigned requirements and add review comments. |  |  |  |  | ● | ● |  |  | ● |  |
-| `requirements.approve` | Approve any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |
-| `requirements.reject` | Reject any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |
-| `requirements.request_changes` | Request changes on any requirement in scope (direct authority). |  |  |  |  |  |  |  |  |  |  |
-| `requirements.rewrite` | Request an AI rewrite proposal (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.reevaluate` | Re-run AI evaluation (uses the shared model budget). |  |  |  |  |  |  | ● |  |  |  |
-| `requirements.delete` | Permanently delete requirements and analyses. |  |  |  |  |  |  |  |  |  |  |
+| `discovery.read` | View discovery sessions, sources and candidate requirements. | ● |  |  |  | ● | ● | ● |  | ● | ● |
+| `discovery.create` | Add source material to a discovery session. | ● |  |  |  |  |  | ● |  |  |  |
+| `discovery.generate` | Run AI extraction (uses the shared model budget). | ● |  |  |  |  |  | ● |  |  |  |
+| `discovery.promote` | Promote reviewed candidates to the Requirements Register. | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.read` | View requirements, evidence, evaluations and history. | ● |  |  |  | ● | ● | ● | ● | ● | ● |
+| `requirements.create` | Create requirements manually. | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.edit` | Edit requirement content and clarifications. | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.import` | Import requirements. | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.export` | Export requirements. | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.submit_review` | Submit requirements for review. | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.review` | Review assigned requirements and add review comments. | ● |  |  |  | ● | ● |  |  | ● |  |
+| `requirements.approve` | Approve any requirement in scope (direct authority). | ● |  |  |  |  |  |  |  |  |  |
+| `requirements.reject` | Reject any requirement in scope (direct authority). | ● |  |  |  |  |  |  |  |  |  |
+| `requirements.request_changes` | Request changes on any requirement in scope (direct authority). | ● |  |  |  |  |  |  |  |  |  |
+| `requirements.rewrite` | Request an AI rewrite proposal (uses the shared model budget). | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.reevaluate` | Re-run AI evaluation (uses the shared model budget). | ● |  |  |  |  |  | ● |  |  |  |
+| `requirements.delete` | Permanently delete requirements and analyses. | ● |  |  |  |  |  |  |  |  |  |
 
 ## Quality engineering
 
 | Permission | Meaning | Super User (org) | Org User (org) | Org User (portfolio) | Org User (project) | Portfolio Owner | QCoE Leader | Business Analyst | Quality Engineer | Reviewer | Project Member |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `test_scenarios.read` | View test scenarios. |  |  |  |  | ● | ● | ● | ● | ● | ● |
-| `test_scenarios.generate` | Generate test scenarios. |  |  |  |  |  |  |  | ● |  |  |
-| `test_scenarios.edit` | Edit test scenarios. |  |  |  |  |  |  |  | ● |  |  |
-| `test_scenarios.review` | Review test scenarios. |  |  |  |  | ● | ● |  |  | ● |  |
-| `test_scenarios.approve` | Approve test scenarios. |  |  |  |  |  |  |  |  |  |  |
-| `test_cases.read` | View test cases. |  |  |  |  | ● | ● | ● | ● | ● | ● |
-| `test_cases.generate` | Generate test cases. |  |  |  |  |  |  |  | ● |  |  |
-| `test_cases.edit` | Edit test cases. |  |  |  |  |  |  |  | ● |  |  |
-| `test_cases.review` | Review test cases. |  |  |  |  | ● | ● |  |  | ● |  |
-| `test_cases.approve` | Approve test cases. |  |  |  |  |  |  |  |  |  |  |
-| `coverage.read` | View coverage intelligence. |  |  |  |  | ● | ● | ● | ● | ● | ● |
-| `coverage.evaluate` | Evaluate coverage. |  |  |  |  |  |  |  | ● |  |  |
-| `traceability.read` | View traceability links. |  |  |  |  | ● | ● | ● | ● | ● | ● |
-| `traceability.confirm` | Confirm traceability links. |  |  |  |  |  |  |  |  |  |  |
-| `quality.read` | View the project quality snapshot. |  |  |  |  | ● | ● | ● | ● | ● | ● |
-| `project_ask.use` | Ask questions of the project. |  |  |  |  | ● | ● | ● | ● | ● |  |
-| `reports.read` | View reports. |  |  |  |  | ● | ● | ● | ● | ● | ● |
-| `reports.export` | Export reports. |  |  |  |  | ● | ● |  |  |  |  |
+| `test_scenarios.read` | View test scenarios. | ● |  |  |  | ● | ● | ● | ● | ● | ● |
+| `test_scenarios.generate` | Generate test scenarios. | ● |  |  |  |  |  |  | ● |  |  |
+| `test_scenarios.edit` | Edit test scenarios. | ● |  |  |  |  |  |  | ● |  |  |
+| `test_scenarios.review` | Review test scenarios. | ● |  |  |  | ● | ● |  |  | ● |  |
+| `test_scenarios.approve` | Approve test scenarios. | ● |  |  |  |  |  |  |  |  |  |
+| `test_cases.read` | View test cases. | ● |  |  |  | ● | ● | ● | ● | ● | ● |
+| `test_cases.generate` | Generate test cases. | ● |  |  |  |  |  |  | ● |  |  |
+| `test_cases.edit` | Edit test cases. | ● |  |  |  |  |  |  | ● |  |  |
+| `test_cases.review` | Review test cases. | ● |  |  |  | ● | ● |  |  | ● |  |
+| `test_cases.approve` | Approve test cases. | ● |  |  |  |  |  |  |  |  |  |
+| `coverage.read` | View coverage intelligence. | ● |  |  |  | ● | ● | ● | ● | ● | ● |
+| `coverage.evaluate` | Evaluate coverage. | ● |  |  |  |  |  |  | ● |  |  |
+| `traceability.read` | View traceability links. | ● |  |  |  | ● | ● | ● | ● | ● | ● |
+| `traceability.confirm` | Confirm traceability links. | ● |  |  |  |  |  |  |  |  |  |
+| `quality.read` | View the project quality snapshot. | ● |  |  |  | ● | ● | ● | ● | ● | ● |
+| `project_ask.use` | Ask questions of the project. | ● |  |  |  | ● | ● | ● | ● | ● |  |
+| `reports.read` | View reports. | ● |  |  |  | ● | ● | ● | ● | ● | ● |
+| `reports.export` | Export reports. | ● |  |  |  | ● | ● |  |  |  |  |
 
 ## Governance
 
@@ -104,8 +104,8 @@ Permissions inherit downward only: a grant at the organization applies to every 
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | `actions.read` | View assigned actions and approvals. | ● |  | ● | ● | ● | ● | ● | ● | ● | ● |
 | `actions.assign` | Assign review and approval actions. | ● |  | ● | ● | ● |  |  |  |  |  |
-| `actions.review` | Comment on assigned actions. |  |  |  |  | ● | ● |  |  | ● |  |
-| `actions.approve` | Decide assigned actions (approve, reject, request changes). |  |  |  |  | ● |  |  |  |  |  |
+| `actions.review` | Comment on assigned actions. | ● |  |  |  | ● | ● |  |  | ● |  |
+| `actions.approve` | Decide assigned actions (approve, reject, request changes). | ● |  |  |  | ● |  |  |  |  |  |
 | `integrations.read` | View enterprise integrations. | ● | ● | ● |  |  |  |  |  |  |  |
 | `integrations.manage` | Configure enterprise integrations. | ● |  |  |  |  |  |  |  |  |  |
 | `audit.read` | View audit events in scope. | ● |  | ● | ● | ● |  |  |  |  |  |
@@ -115,13 +115,6 @@ Permissions inherit downward only: a grant at the organization applies to every 
 
 These exist in the registry but no role grants them by default. They are given only by an explicit grant (for content permissions) or by the migration, so they never arrive by accident:
 
-- `requirements.approve`: Approve any requirement in scope (direct authority).
-- `requirements.delete`: Permanently delete requirements and analyses.
-- `requirements.reject`: Reject any requirement in scope (direct authority).
-- `requirements.request_changes`: Request changes on any requirement in scope (direct authority).
-- `test_cases.approve`: Approve test cases.
-- `test_scenarios.approve`: Approve test scenarios.
-- `traceability.confirm`: Confirm traceability links.
 
 ## Who may assign and delegate
 

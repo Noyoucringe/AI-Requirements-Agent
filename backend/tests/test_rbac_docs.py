@@ -20,6 +20,13 @@ def test_registry_is_internally_consistent():
         assert definition.assignable <= set(p.ROLES)
     # The Super User role can never be handed out through the API.
     assert not any(p.SUPER_USER in definition.assignable for definition in p.ROLES.values())
-    # Every approval decision permission is outside every preset: it is granted explicitly or by migration.
+    # Every approval decision permission is outside every preset except the Super User's, which holds
+    # all permissions; for any other role it is granted explicitly or by migration.
     decisions = {"requirements.approve", "requirements.reject", "requirements.request_changes"}
-    assert not any(decisions & preset for definition in p.ROLES.values() for preset in definition.presets.values())
+    assert not any(
+        decisions & preset
+        for definition in p.ROLES.values()
+        if definition.role_id != p.SUPER_USER
+        for preset in definition.presets.values()
+    )
+    assert p.preset(p.SUPER_USER, p.ORGANIZATION) == p.ALL_PERMISSIONS

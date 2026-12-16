@@ -6,7 +6,7 @@
         write a verified backup, then apply the mapping (idempotent)
 
 Only accounts named with --super-user become Organization Super Users, with administrative
-authority and no content permissions. Every other legacy administrator becomes a view-only
+authority and, through the role preset, every permission. Every other legacy administrator becomes a view-only
 Organization User and is listed for review. Anyone who owns a project, administrator or member,
 keeps exactly an owner's access to that project through a project-scoped membership. Pass
 --grant-content EMAIL (also named with --super-user) only to add explicit organization-wide content

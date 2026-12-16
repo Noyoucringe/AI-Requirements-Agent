@@ -45,8 +45,8 @@ The Business Analyst workspace reuses the existing generation, review, approved,
 
 Every workspace has its own dashboard, not a generic metrics page. The two organization roles share the Organization Control Center (the Organization User's is titled "Delegated overview"); the other six each have their own layout of headline figures, work-area tiles and a "needs attention" list.
 
-- Figures are limited by the **active workspace's own permissions and scope**. A person who is both Organization Super User and Business Analyst sees no requirement counts on the Super User dashboard; those appear only in the Business Analyst workspace.
-- Tiles open the existing working pages. A page that is only a preview of a planned module is tagged Planned on its tile and Soon in the sidebar.
+- Figures are limited by the **active workspace's own permissions and scope**. The Organization Super User holds every permission, so its dashboard and pages carry every figure and every workflow; every other role sees only what its own preset allows.
+- Tiles open the existing working pages. The Organization Super User workspace lists only pages that work: nothing planned, locked or disabled appears in its navigation or tiles, and its Add controls are always clickable and say what is missing instead of silently doing nothing. Other roles may still show a planned page tagged Planned; planned actions are shown as text, never as a button that does nothing.
 - A figure the role may not read, or that failed to load, is a dash with the reason beneath it, never zero. Figures with no data source yet (for example pending portfolio actions) are dashes marked planned.
 - Super User and Organization User dashboards offer no Generate or Review Requirements actions.
 - When a different account signs in on the same browser, the previous account's address and remembered project are dropped. Route guards are unchanged: an address the person does not hold still falls back to their own workspace with a notice.

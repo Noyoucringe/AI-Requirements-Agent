@@ -347,8 +347,10 @@ def test_listings_and_counts_respect_scope(world):
     analyze(world.user("ba_b"), context(world, "PB1"))
     seen = {r["project_id"]: r["counts"]["total"] for r in world.user("po_b").get("/api/catalog/projects").json()}
     assert seen[ids["PB1"]] >= 1 and set(seen) == {ids["PB1"]}
-    # An administrator who may not read requirements gets no figure at all, not a zero.
-    assert all("total" not in r["counts"] for r in world.user("su").get("/api/catalog/projects").json())
+    # An administrator who may not read requirements gets no figure at all, not a zero; the Super User
+    # holds every permission, so it sees every figure.
+    assert all("total" not in r["counts"] for r in world.user("ou").get("/api/catalog/projects").json())
+    assert all("total" in r["counts"] for r in world.user("su").get("/api/catalog/projects").json())
     assert {r["project_id"]: r["counts"]["total"] for r in world.user("ba").get("/api/catalog/projects").json()} == {ids["PA1"]: 0}
 
 
@@ -590,7 +592,7 @@ def test_project_metadata_access_does_not_leak_requirement_or_analysis_statistic
     sid, rows = analyze(world.user("ba"), ctx)
     assert rows
     # Someone who administers the project sees that it exists, never what was generated in it.
-    for key in ("ou", "su", "po_b"):
+    for key in ("ou", "po_b"):
         listing = world.user(key).get("/api/catalog/projects").json()
         for project in listing:
             if project["project_id"] != world.ids["PA1"]:
@@ -602,7 +604,10 @@ def test_project_metadata_access_does_not_leak_requirement_or_analysis_statistic
             for row in world.user(key).get(f"/api/catalog/{kind}").json():
                 if row["project_id"] == world.ids["PA1"]:
                     assert "total" not in row["counts"] and row["restricted_counts"] == ["requirements"], (key, kind)
-    # Someone who may read the project's requirements does see them, and nothing is flagged.
+    # Someone who may read the project's requirements does see them, and nothing is flagged. That
+    # includes the Super User, who holds every permission.
+    boss = next(r for r in world.user("su").get("/api/catalog/projects").json() if r["project_id"] == world.ids["PA1"])
+    assert boss["counts"]["total"] == len(rows) and "restricted_counts" not in boss
     mine = next(r for r in world.user("mem").get("/api/catalog/projects").json() if r["project_id"] == world.ids["PA1"])
     assert mine["counts"]["total"] == len(rows) and "restricted_counts" not in mine
     assert mine["counts"]["analyses"] == 1
@@ -635,4 +640,5 @@ def test_an_account_has_exactly_one_workspace_and_nothing_to_switch_to(world):
     only = world.user("su").get("/api/access/me").json()
     assert [w["role_id"] for w in only["workspaces"]] == ["organization_super_user"]
     assert all(m["role_id"] == "organization_super_user" for m in only["memberships"])
-    assert world.user("su").get("/api/requirements", params={"project_id": world.ids["PA1"]}).status_code in {403, 404}
+    # ...but that Super User holds every permission, so its one role reaches the project's requirements.
+    assert world.user("su").get("/api/requirements", params={"project_id": world.ids["PA1"]}).status_code == 200

@@ -14,18 +14,36 @@ type Structure = {
 
 function NameForm({ label, onSave, busy }: { label: string; onSave: (name: string) => void; busy: boolean }) {
   const [name, setName] = useState("");
+  const [missing, setMissing] = useState(false);
   return (
     <form
       className="row gap-sm"
       onSubmit={(e) => {
         e.preventDefault();
-        if (name.trim()) onSave(name.trim());
+        if (!name.trim()) return setMissing(true);
+        setMissing(false);
+        onSave(name.trim());
       }}
     >
-      <input className="input" aria-label={label} placeholder={label} value={name} onChange={(e) => setName(e.target.value)} />
-      <button className="btn primary" disabled={busy || !name.trim()}>
+      <input
+        className="input"
+        aria-label={label}
+        aria-invalid={missing}
+        placeholder={label}
+        value={name}
+        onChange={(e) => {
+          setName(e.target.value);
+          setMissing(false);
+        }}
+      />
+      <button className="btn primary" disabled={busy}>
         Add
       </button>
+      {missing && (
+        <span className="meta" role="alert">
+          Enter a name first.
+        </span>
+      )}
     </form>
   );
 }

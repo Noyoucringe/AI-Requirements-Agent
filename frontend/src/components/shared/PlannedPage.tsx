@@ -28,9 +28,7 @@ export function PlannedPage({ page, held, role }: { page: PageDef; held: Set<str
                     {a.requires ? (shown(a) ? `Permission held: ${a.requires}` : `Needs ${a.requires}`) : "No extra permission"}
                   </p>
                 </div>
-                <button type="button" className="btn sm" disabled>
-                  Soon
-                </button>
+                <Soon label="Planned" />
               </li>
             ))}
           </ul>

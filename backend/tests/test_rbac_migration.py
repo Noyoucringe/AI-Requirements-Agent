@@ -228,8 +228,8 @@ def test_apply_maps_roles_preserves_content_and_is_idempotent(legacy, tmp_path, 
         sign_in(c, OTHER_ADMIN)
         assert c.get("/api/catalog/projects").json() == []
         sign_in(c, ADMIN)
-        # Administration sees the structure but holds no content: requirements stay closed.
-        assert c.get("/api/requirements", params={"project_id": legacy.project}).status_code in {403, 404}
+        # The Super User holds every permission: administration and requirement content alike.
+        assert c.get("/api/requirements", params={"project_id": legacy.project}).status_code == 200
         assert c.put("/api/settings", json={}).status_code != 403
 
 

@@ -220,7 +220,9 @@ describe("dashboards", () => {
       />,
     );
     expect(screen.getByText("Not available yet")).toBeTruthy();
-    for (const b of screen.getAllByRole("button", { name: "Soon" })) expect((b as HTMLButtonElement).disabled).toBe(true);
+    // Planned actions are listed as text with a tag, never as a button that does nothing.
+    expect(screen.queryAllByRole("button", { name: "Soon" })).toHaveLength(0);
+    expect(screen.getAllByText("Planned").length).toBeGreaterThan(0);
     expect(pageAllowed(def.pages.find((p) => p.key === "ask")!, new Set())).toBe(false);
   });
 });
@@ -262,5 +264,30 @@ describe("administration views", () => {
 
   it("never expose a locked page's view", () => {
     for (const w of WORKSPACES) for (const p of w.pages) if (p.locked) expect(p.view).toBeUndefined();
+  });
+});
+
+describe("the Organization Super User workspace", () => {
+  const def = workspaceFor("organization_super_user")!;
+  const pages = def.pages;
+
+  it("offers only pages that work: every page opens a built screen, none is planned or locked", () => {
+    for (const page of pages) {
+      const built = page.key === "dash" || !!page.native || !!page.view;
+      expect(built, page.key).toBe(true);
+      expect(page.locked, page.key).toBeUndefined();
+    }
+  });
+
+  it("has no duplicated pages", () => {
+    const targets = pages.filter((p) => p.view).map((p) => JSON.stringify(p.view));
+    expect(new Set(targets).size).toBe(targets.length);
+    expect(new Set(pages.map((p) => p.key)).size).toBe(pages.length);
+  });
+
+  it("covers what every other role does: generation, register, approval, test design", () => {
+    const keys = new Set(pages.map((p) => p.key));
+    for (const key of ["intake", "history", "register", "approved", "rejected", "scenarios", "cases", "coverage", "trace", "testreview", "users", "pending", "security", "settings"])
+      expect(keys.has(key), key).toBe(true);
   });
 });
