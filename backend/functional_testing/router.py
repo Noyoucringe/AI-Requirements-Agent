@@ -21,7 +21,7 @@ from ..app.access import FORBIDDEN, authorize_project, principal_of, visible_pro
 from ..app.models import Problem
 from ..app.rbac import audit
 from ..app.rbac.principal import ResourceScope
-from . import environments
+from . import environments, reports
 from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES, PREVIEW
 from .scenarios import SCENARIOS, unavailable
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED, QUEUED, READY, RUNNING, Busy
@@ -445,6 +445,37 @@ async def frame(request: Request, run_id: RunId, who=Depends(READ)):
             return Response(data, media_type="image/jpeg",
                             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     raise Problem("No preview picture is available.", 404)
+
+
+@router.get("/runs/{run_id}/report.pdf")
+async def report_pdf(request: Request, run_id: RunId, who=Depends(REPORT)):
+    """The execution report. Whoever may read the run gets it in full; a holder of the report
+    permission alone gets the summary, which carries no evidence."""
+    run = await asyncio.to_thread(service(request).runs.get, run_id, who.organization_id)
+    detailed, scope = None, None
+    for permission, full in (("functional_tests.read", True), ("functional_tests.report", False)):
+        if run is None:
+            break
+        try:
+            _, scope = await scope_for(request, who, run.get("project_id"), permission)
+        except Problem:
+            continue
+        detailed = full
+        break
+    if detailed is None:
+        raise Problem("Test run not found.", 404)
+    if run["status"] not in FINISHED:
+        raise Problem("The report is available when the run has finished.", 409)
+    names = await project_names(request, who, {run.get("project_id")})
+    path = await asyncio.to_thread(
+        reports.ensure, service(request).runs, run_id, names.get(run.get("project_id")), detailed
+    )
+    await record(request, who, "functional_test.report_downloaded", scope, "functional_test_run", run_id,
+                 {"detailed": detailed})
+    return FileResponse(
+        path, media_type="application/pdf", filename=f"functional-test-report-{run_id}.pdf",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+    )
 
 
 @router.get("/runs/{run_id}/evidence/{name}")

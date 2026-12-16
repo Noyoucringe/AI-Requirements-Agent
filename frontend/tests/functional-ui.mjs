@@ -4,6 +4,7 @@
 // reviews the failure; a QCoE Leader reads the report. The planning model is the loopback mock.
 // Started by backend/tests/test_functional_testing.py.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, expect as baseExpect } from "@playwright/test";
 
@@ -105,6 +106,11 @@ try {
   if (shots) await live.screenshot({ path: path.join(shots, "2-live-preview.png") });
   await finished();
   await expect(live).toHaveCount(0);
+  const report_file = page.waitForEvent("download");
+  await report().getByRole("link", { name: "Download PDF report" }).click();
+  const saved = await report_file;
+  assert.match(saved.suggestedFilename(), /^functional-test-report-FTR-[0-9a-f]{32}\.pdf$/);
+  assert.equal(readFileSync(await saved.path()).subarray(0, 5).toString(), "%PDF-");
   await expect(report()).toContainText("11 of 11 steps");
   await expect(report().getByRole("link", { name: "summary.json" })).toBeVisible();
   await screenshotLoads();

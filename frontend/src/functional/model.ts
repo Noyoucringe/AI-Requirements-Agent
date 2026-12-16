@@ -132,6 +132,7 @@ export const active = (status: string) => status === "queued" || status === "run
 export const tone = (status: string) =>
   status === "passed" ? "ok" : status === "failed" ? "bad" : status === "blocked" ? "warn" : status === "cancelled" ? "neu" : "info";
 export const evidenceUrl = (run: string, name: string) => `/api${BASE}/runs/${run}/evidence/${encodeURIComponent(name)}`;
+export const reportUrl = (run: string) => `/api${BASE}/runs/${run}/report.pdf`;
 export const money = (value: number) => "$" + value.toFixed(value && value < 0.01 ? 4 : 2);
 export const percent = (value: number | null) => (value === null ? "–" : `${Math.round(value * 100)}%`);
 

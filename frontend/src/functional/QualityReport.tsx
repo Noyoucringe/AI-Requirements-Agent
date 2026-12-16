@@ -2,7 +2,7 @@ import { Ban, CircleCheck, CircleSlash, CircleX, Gauge } from "lucide-react";
 import { date } from "../api";
 import { StatGrid } from "../dashboards/parts";
 import { Empty, Panel, Spinner, Status } from "../ui";
-import { DECISION, percent, tone, VERDICT, type Report } from "./model";
+import { DECISION, percent, tone, VERDICT, type Report, reportUrl } from "./model";
 
 /** Outcomes across the projects the person may see. No screenshot, log or trace is part of it. */
 export function QualityReport({ report, results }: { report: Report | null; results: boolean }) {
@@ -69,6 +69,11 @@ export function QualityReport({ report, results }: { report: Report | null; resu
                     )}
                   </summary>
                   <p className="t2">{r.summary}</p>
+                  <p>
+                    <a className="btn sm" href={reportUrl(r.run_id)} download>
+                      Download PDF report
+                    </a>
+                  </p>
                   <ul>
                     {r.criteria.map((c) => (
                       <li key={c.criterion_id}>

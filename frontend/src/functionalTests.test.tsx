@@ -188,7 +188,7 @@ describe("functional testing page", () => {
     expect(within(live).getByText("reviewer (shown)")).toBeTruthy();
   });
 
-  it("offers the screenshots of a finished run, and no preview", async () => {
+  it("offers the PDF report and the screenshots of a finished run, and no preview", async () => {
     const calls = serve({
       history: [entry({ status: "passed" })],
       runs: [run({ status: "passed", evidence: [{ name: "01-done.png", bytes: 10 }] })],
@@ -196,7 +196,9 @@ describe("functional testing page", () => {
     render(<FunctionalTests me={me()} />);
     const row = (await screen.findByText("Multi-user onboarding", { selector: "b" })).closest("tr")!;
     fireEvent.click(within(row).getByRole("button"));
-    expect(await screen.findByRole("link", { name: "01-done.png" })).toBeTruthy();
+    const link = await screen.findByRole("link", { name: "Download PDF report" });
+    expect(link.getAttribute("href")).toBe("/api/functional-tests/runs/FTR-1/report.pdf");
+    expect(screen.getByRole("link", { name: "01-done.png" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Live preview" })).toBeNull();
     expect(calls.some((c) => c.url.endsWith("/live"))).toBe(false);
   });
@@ -374,7 +376,9 @@ describe("functional testing page", () => {
     expect(within(quality).getByText(/Registration grants nothing/)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Test execution history" })).toBeNull();
     expect(screen.queryByLabelText("What should be tested?")).toBeNull();
-    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    // The only link is the summary report, which carries no evidence.
+    const links = screen.queryAllByRole("link").map((link) => link.getAttribute("href"));
+    expect(links.every((href) => href!.endsWith("/report.pdf"))).toBe(true);
     expect(calls.map((c) => c.url)).toEqual(["/api/functional-tests/report"]);
   });
 });

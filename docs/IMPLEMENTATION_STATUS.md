@@ -1,5 +1,11 @@
 # Implementation status
 
+## Functional testing agent: watching runs and PDF reports (16 December 2026, same branch, not published)
+
+Implemented: a visible browser window mode and a live preview on the page (screencast frames, real cursor position and element, step and action, participant), secret fields blanked in the page, blocked results for a closed or crashed browser, a PDF report for every finished run with a full and a summary variant, its download endpoint and retention, longer evidence retention for failed runs. New dependencies: reportlab 4.5.1 (with pillow 13.0.0 and charset-normalizer 3.5.3) and, for tests, pypdf 6.21.4.
+
+Verified with the loopback mock model and isolated databases: the functional testing tests (execution, planner, scenarios, visual and report files), 149 frontend tests, tsc, eslint, ruff, pip check and the build; a headed Edge window confirmed by process and window title and captured during a run; the preview and PDF download used in a real browser; a failed run's PDF opened and read. Not verified: the feature enabled on the workspace database; viewing the window from another account or machine; a real model.
+
 ## Functional testing agent: scenario expansion, selection and retention (16 December 2026, same branch, not published)
 
 Implemented: five more registered scenarios (portfolio reassignment, requirement creation, editing and revision history, approval and rejection, test design, access restrictions for all eight roles), a scenario selector on the page that plans without a model, evidence retention by age and count, and cleanup of interrupted runs. Two product defects found by the scenarios were fixed: test design forms opened before their lists loaded could not be saved, and a long dialog's Save button was off screen.

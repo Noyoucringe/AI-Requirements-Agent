@@ -17,6 +17,7 @@ from ..app.rbac import resolve
 from ..app.rbac.principal import ResourceScope
 from .environment import drop_target
 from .environments import ENVIRONMENTS, ISOLATED
+from .reports import purge_reports, write_both
 from .runner import execute, purge_evidence, salvage
 from .storage import BLOCKED, CANCELLED, QUEUED, READY, Busy, RunStore, now
 
@@ -36,6 +37,7 @@ def recover(runs, mongodb_uri, organization_id):
             runs.set_evidence(run_id, salvage(run_id))
         except OSError as exc:
             log.warning("could not tidy evidence of %s: %s", run_id, type(exc).__name__)
+        write_both(runs, run_id)
         if not name:
             continue
         try:
@@ -75,6 +77,7 @@ class FunctionalTests:
                 self.cfg.functional_tests_evidence_days, self.cfg.functional_tests_evidence_runs,
                 self.cfg.functional_tests_failed_evidence_days,
             )
+            await asyncio.to_thread(purge_reports, self.cfg.functional_tests_report_days)
         except Exception:
             log.exception("could not apply evidence retention")
 
@@ -226,7 +229,11 @@ class FunctionalTests:
         await asyncio.to_thread(
             self.runs.finish, run_id, CANCELLED, f"Stopped by {who.name} before it started.", only=(QUEUED,)
         )
+        await asyncio.to_thread(self.write_if_finished, run_id)
         return True
+
+    def write_if_finished(self, run_id):
+        write_both(self.runs, run_id)  # does nothing for a run that is still going
 
     async def authorized(self, run):
         account_id = run["requested_by"].get("account_id")
@@ -262,6 +269,7 @@ class FunctionalTests:
                     await asyncio.to_thread(
                         self.runs.finish, run_id, BLOCKED, "Access was withdrawn before the run started."
                     )
+                    await asyncio.to_thread(self.write_if_finished, run_id)
                     continue
                 self.current = asyncio.ensure_future(
                     asyncio.to_thread(

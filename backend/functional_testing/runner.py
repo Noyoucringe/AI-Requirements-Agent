@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from queue import Empty
 
 from ..app.config import ROOT, STATE
+from . import reports
 from .environment import EnvironmentFailed, Target, child_environment, kill_tree, lines_of, spawn, target_name
 from .environments import ISOLATED, no_desktop, unavailable
 from .redaction import Redactor
@@ -301,4 +302,5 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
         encoding="utf-8",
     )
     store.finish(run_id, status, summary, evidence_manifest(folder), checks, criteria)
+    reports.write_both(store, run_id)
     return store.get(run_id)

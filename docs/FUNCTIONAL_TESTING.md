@@ -22,11 +22,36 @@ Instruction → planner → validated plan → your confirmation → Playwright 
 
 1. Choose the project and testing environment. Then either pick a registered **Scenario**, or leave it on the planner and describe what to test. A picked scenario is planned from the registry alone: no model is asked, and no instruction can be sent with it.
 2. **Generate test plan.** The plan shows the scenario, its steps, the acceptance criteria the run verifies, related criteria from that project's approved requirements (for comparison only), the environment, the time limit and what planning used. A **Blocked** plan says why and cannot be run.
-3. **Run test.** Steps update as they finish. **Stop test** saves what had happened, then removes the test environment.
+3. Choose an **Execution mode**, then **Start test**. Steps update as they finish. **Stop test** saves what had happened, then removes the test environment.
 4. Read the result: each criterion as passed, failed or not verified, database checks, step notes, screenshots, traces and log files.
 5. **Test execution history** lists runs and refused instructions, filtered by status. The **Quality report** counts outcomes by project.
 
 A Reviewer records **Accept** or **Needs attention** (with a comment) on a finished result. A review never changes the result.
+
+## Watching a run
+
+| Mode | What happens |
+|---|---|
+| Live preview (default on the page) | The browser runs in the background. The page shows frames from it, the current page, step and latest action, with a marker where the mouse is and a box round the element. |
+| Visible browser window | A real Edge window opens **on the machine running the application**, one per participant, with a cursor marker and click highlights. Offered only when that machine has an interactive desktop; otherwise the live preview is used and the run says so. |
+| Background | No preview. The command line default; `--mode visible` opens a window. |
+
+Positions and actions come from the input events the page under test received, so they are the real ones. Playwright's mouse is moved to a field before it is filled so the marker follows. The scripts' assertions and waiting are unchanged; watched runs add a pause after each browser operation (`FUNCTIONAL_TESTS_SLOW_MO_MS`, 250) and get twice the time limit.
+
+Frames come from the browser's screencast as JPEG, at most 960 pixels wide and under two a second. Only the latest is kept, in the run's `preview/` folder, and it is deleted when the run ends. The visible window and the machine's screen are never captured. Password, token and key fields are blanked in the page itself, so no screenshot, frame or trace shows them; progress events record how many characters were typed, never which. The preview shows synthetic data only.
+
+If the window is closed or the browser crashes, the run is **Blocked**, not Failed. Moving your own mouse does nothing to the test's mouse, but clicking or typing in the test window can change its result.
+
+## PDF report
+
+**Download PDF report** appears on a finished run. The report is written when the run ends, whatever the outcome, from the stored records: summary, coverage counts, each step with its expected and actual result, failure analysis, screenshots and conclusion. It never states a cause the run did not establish, and no accuracy or coverage percentage.
+
+| Caller | Gets |
+|---|---|
+| `functional_tests.read` on the run's scope | The full report |
+| `functional_tests.report` only (QCoE Leader) | A summary: outcome, criteria, step statuses and reviews. No instruction, requester, error text, log or screenshot |
+
+At most 16 screenshots and 15 MB. Reports are stored in `.studio/functional-reports/` for `FUNCTIONAL_TESTS_REPORT_DAYS` (180), so they keep their screenshots after the evidence is removed. A report rebuilt after that, or after a new review once the evidence is gone, has no screenshots.
 
 ## Planning
 
@@ -93,12 +118,14 @@ No other role holds any of them unless an administrator grants it on a membershi
 | `GET …/config` (environments, limits, spending) | `run` somewhere |
 | `POST …/plans` `{"instruction" or "scenario_id", "project_id"?, "environment_id"?}` | `run` in that scope |
 | `GET …/plans/{plan_id}` | the requester, with `run` |
-| `POST …/plans/{plan_id}/run` | the requester, with `run`: the only way the API starts a run |
+| `POST …/plans/{plan_id}/run` `{"mode"?}` | the requester, with `run`: the only way the API starts a run |
 | `GET …/runs[?project_id=]`, `GET …/history`, `GET …/runs/{run_id}` | `read` on the run's scope |
 | `GET …/report[?project_id=]` | `report` or `read` on the project |
 | `POST …/runs/{run_id}/stop` | `run` on the run's scope |
 | `POST …/runs/{run_id}/review` `{"decision", "comment"?}` | `review` on the run's scope; finished runs |
 | `GET …/runs/{run_id}/evidence/{name}` | `read` on the run's scope; only files in the run's manifest |
+| `GET …/runs/{run_id}/live`, `…/live/frame` | `read` on the run's scope; the frame only while it runs |
+| `GET …/runs/{run_id}/report.pdf` | `read` (full) or `report` (summary) on the run's scope; finished runs |
 
 `POST` needs the usual CSRF header.
 
@@ -127,7 +154,7 @@ Evidence is in `.studio/functional-tests/<run_id>/`: screenshots (every particip
 npx playwright show-trace path\to\trace-colleague.zip
 ```
 
-**Retention.** Screenshots, traces and logs are deleted after `FUNCTIONAL_TESTS_EVIDENCE_DAYS` (30), or once `FUNCTIONAL_TESTS_EVIDENCE_RUNS` (100) newer finished runs have evidence. The run record, verdicts, steps and reviews are kept, and the report says the files were removed. The limit is applied when the worker starts and after each run; it covers only runs recorded in the configured results database.
+**Retention.** Screenshots, traces and logs are deleted after `FUNCTIONAL_TESTS_EVIDENCE_DAYS` (30), or once `FUNCTIONAL_TESTS_EVIDENCE_RUNS` (100) newer finished runs have evidence. Failed runs are kept for `FUNCTIONAL_TESTS_FAILED_EVIDENCE_DAYS` (90) instead. The run record, verdicts, steps and reviews are kept, and the report says the files were removed. The limit is applied when the worker starts and after each run; it covers only runs recorded in the configured results database.
 
 **Interrupted runs.** If the process running a test dies, the browser script and the test application end by themselves when their input closes. At the next start the run is closed as Blocked, its test database and uploads are removed, and its traces and logs are deleted because they were never cleaned of credentials. Screenshots are kept.
 
@@ -156,7 +183,9 @@ Write a script that uses `harness.mjs` (`run`, `join`, `step`, `shot`, `note`). 
 
 ## Not built yet
 
-- A model-written summary of results.
+- A model-written summary of results, or a cause for a failure.
+- Watching a window from another computer: the visible mode opens it on the server's desktop.
+- A record of each assertion: progress and reports record each step's outcome.
 - Retention of plan and run records; only evidence files are removed.
 - A testing environment other than the throwaway copy (for example a shared staging server).
 - A way for one person to run another's plan.

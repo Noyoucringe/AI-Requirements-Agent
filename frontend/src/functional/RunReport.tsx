@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Check, FileText, Square, X } from "lucide-react";
 import { date } from "../api";
 import { Note, Panel, Status } from "../ui";
-import { active, DECISION, evidenceUrl, tone, VERDICT, type Review, type Run } from "./model";
+import { active, DECISION, evidenceUrl, reportUrl, tone, VERDICT, type Review, type Run } from "./model";
 
 const size = (bytes: number) => (bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`);
 
@@ -182,6 +182,11 @@ export function RunReport({
       actions={
         <>
           <Status value={run.status} tone={tone(run.status)} />
+          {!running && (
+            <a className="btn sm" href={reportUrl(run.run_id)} download>
+              Download PDF report
+            </a>
+          )}
           {run.can_stop && (
             <button className="btn danger sm" disabled={stopping} onClick={onStop}>
               <Square aria-hidden /> {stopping ? "Stopping…" : "Stop test"}
