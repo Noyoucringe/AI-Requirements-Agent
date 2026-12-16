@@ -35,6 +35,7 @@ const shot = async (actor, name) => {
 
 async function step(step_id, title, actor, body) {
   current = { event: "step", seq: ++sequence, step_id, title, actor, observations: [], screenshots: [] };
+  emit({ ...current, event: "step_started" });
   const started = Date.now();
   try {
     await body(pages.get(actor));

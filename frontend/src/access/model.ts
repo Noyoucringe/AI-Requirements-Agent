@@ -45,6 +45,8 @@ export type AccessMe = {
   trusted: string | null;
   pending_access: boolean;
   migration_required: boolean;
+  /** Optional parts this server runs. Absent from an older server. */
+  features?: { functional_tests?: boolean };
   /** The server's own reading of the account. Absent only from an older server. */
   access?: { state: AccessState; message: string };
   memberships: Membership[];
@@ -62,6 +64,8 @@ export type AccessMe = {
 export function permissionsOf(me: AccessMe | null, role: string): Set<string> {
   const held = new Set<string>();
   for (const m of me?.memberships ?? []) if (m.role_id === role) for (const p of m.permissions) held.add(p);
+  // A permission for a part this server does not run must not offer a page that cannot work.
+  if (!me?.features?.functional_tests) for (const p of [...held]) if (p.startsWith("functional_tests.")) held.delete(p);
   return held;
 }
 

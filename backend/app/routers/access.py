@@ -111,6 +111,8 @@ async def me(request: Request):
         "pending_access": who.pending,
         # Derived from stored records on every request; authentication is a separate matter.
         "access": access,
+        # Optional parts of the server, so the client offers only what is actually mounted.
+        "features": {"functional_tests": getattr(request.app.state, "functional", None) is not None},
         "migration_required": await migration.pending(db),
         "memberships": memberships,
         "personas": personas,

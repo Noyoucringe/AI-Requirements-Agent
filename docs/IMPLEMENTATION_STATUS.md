@@ -1,5 +1,11 @@
 # Implementation status
 
+## Functional testing agent: planner, Run screen and Quality Engineer access (16 December 2026, same branch, not published)
+
+Implemented: a LangGraph planner that turns a testing instruction into a plan for review or a Blocked answer, with per-plan request, token, cost and time limits and tracing off; declared acceptance criteria per scenario with a passed, failed or not-verified verdict per run; a Run screen (project, instruction, plan preview, start, stop, live step progress, evidence report, history) in the Super User and Quality Engineer workspaces, shown only when the feature is on; stop for queued, starting and running runs. `functional_tests.read` and `functional_tests.run` are now scoped working permissions: a Quality Engineer holds them on their assigned project (still 75 permissions; 34 administrative, 41 content). New dependency: `langgraph` 1.3.3 (pinned in `requirements-windows.lock.txt`; 17 packages added, none changed). See [FUNCTIONAL_TESTING.md](FUNCTIONAL_TESTING.md).
+
+Verified on a scratch MongoDB with a mocked planning model: planner tests (match, unsupported, partial, ambiguous, out-of-registry answers, retries, budget, deadline, tracing, scope), API tests for scoped access, stop and stale or expired plans, one Edge run of the Run screen as a Quality Engineer from instruction to evidence report including a blocked instruction and a 390 px viewport, the command line, 141 frontend tests, ruff, eslint, tsc and build. Not run: the full backend suite. Not verified: a real model (no paid or local model call was made, so how well it matches instructions is unknown), and the feature enabled in the live application.
+
 ## Functional testing agent: foundation (16 December 2026, branch `feature/functional-testing-agent`, not published)
 
 Implemented: an isolated environment per run (own loopback application and database, mock inference, synthetic identities), a multi-user onboarding scenario with screenshots and database checks, run and step records in a separate database, a command line, an opt-in worker and API guarded by two new administrative permissions (`functional_tests.read`, `functional_tests.run`; the Super User now holds 75 permissions). No planner and no frontend yet. See [FUNCTIONAL_TESTING.md](FUNCTIONAL_TESTING.md).

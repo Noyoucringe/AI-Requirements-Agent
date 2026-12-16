@@ -15,8 +15,8 @@ from queue import Empty
 
 from ..app.config import ROOT, STATE
 from .environment import EnvironmentFailed, Target, child_environment, kill_tree, lines_of, spawn, target_name
-from .scenarios import SCENARIOS
-from .storage import ERROR, FAILED, INTERRUPTED, PASSED
+from .scenarios import SCENARIOS, verdicts
+from .storage import ERROR, FAILED, INTERRUPTED, PASSED, RUNNING
 
 log = logging.getLogger("requirements_studio.functional_testing")
 
@@ -57,7 +57,9 @@ def drive(scenario, url, folder, password, record, deadline, cancel):
                 if not line.startswith("{"):
                     continue
                 event = json.loads(line)
-                if event.get("event") == "step":
+                if event.get("event") == "step_started":  # progress only; never counted as a result
+                    record({**{k: v for k, v in event.items() if k != "event"}, "status": RUNNING})
+                elif event.get("event") == "step":
                     step = {k: v for k, v in event.items() if k != "event"}
                     steps.append(step)
                     record(step)
@@ -72,7 +74,7 @@ def judge(scenario, steps, result, checks):
     failed = [s for s in steps if s["status"] != "passed"]
     if failed:
         return FAILED, f"Step '{failed[0]['title']}' failed: {failed[0].get('error', '')}"
-    missing = [s for s in scenario.steps if s not in {x["step_id"] for x in steps}]
+    missing = [s for s in scenario.step_ids if s not in {x["step_id"] for x in steps}]
     if result is None:
         return ERROR, "The browser script stopped without reporting a result."
     if missing:
@@ -105,7 +107,7 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
     try:
         if scenario is None:
             raise EnvironmentFailed("Unknown scenario.")
-        with Target(mongodb_uri, database, password, folder / "application.log", options) as target:
+        with Target(mongodb_uri, database, password, folder / "application.log", options, cancel) as target:
             steps, result = drive(
                 scenario, target.info["url"], folder, password,
                 lambda step: store.add_step(run_id, step), started + timeout_seconds, cancel,
@@ -115,21 +117,25 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
                 checks = scenario.verify(target.client_database(), final)
         status, summary = judge(scenario, steps, result, checks)
     except InterruptedError:
-        status, summary = INTERRUPTED, "The run was stopped before it finished."
+        by = (store.get(run_id).get("stop_requested_by") or {}).get("name")
+        status = INTERRUPTED
+        summary = f"Stopped by {by} before it finished." if by else "The run was stopped before it finished."
     except EnvironmentFailed as exc:
         summary = str(exc)
     except Exception as exc:  # any other fault is an error of the harness, never a silent pass
         log.exception("functional test run failed")
         summary = f"The test harness failed: {type(exc).__name__}."
+    criteria = verdicts(scenario, steps, checks) if scenario else []
     (folder / "summary.json").write_text(
         json.dumps(
             {
                 "run_id": run_id, "scenario": run["scenario"], "status": status, "summary": summary,
-                "duration_seconds": round(time.monotonic() - started, 1), "steps": steps, "checks": checks,
+                "duration_seconds": round(time.monotonic() - started, 1), "criteria": criteria,
+                "steps": steps, "checks": checks,
             },
             indent=2,
         ),
         encoding="utf-8",
     )
-    store.finish(run_id, status, summary, evidence_manifest(folder), checks)
+    store.finish(run_id, status, summary, evidence_manifest(folder), checks, criteria)
     return store.get(run_id)

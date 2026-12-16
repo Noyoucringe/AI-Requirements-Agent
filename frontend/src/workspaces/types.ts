@@ -19,6 +19,7 @@ export type AdminView =
   | { kind: "pending" }
   | { kind: "structure" }
   | { kind: "portfolios" }
+  | { kind: "functional" }
   | { kind: "testdesign"; panel: "scenarios" | "cases" | "coverage" | "trace" | "ac" | "submit" | "review" | "tests" };
 
 export type PageDef = {

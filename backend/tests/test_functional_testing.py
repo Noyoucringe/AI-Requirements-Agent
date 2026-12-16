@@ -4,12 +4,17 @@ Inference is the loopback mock and identities are synthetic. The end-to-end test
 application and real browsers; they are skipped when the client is not built or Node is absent.
 """
 
+import os
 import shutil
+import socket
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
 
 import pytest
+import uvicorn
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from pymongo import MongoClient
 
@@ -18,7 +23,7 @@ from backend.app.main import make_app
 from backend.functional_testing import environment, runner, service, storage
 from backend.functional_testing.scenarios import SCENARIOS
 
-from .rbac_world import World, populate, seed_accounts, settings
+from .rbac_world import PASSWORD, World, populate, seed_accounts, settings
 from .route_audit import unguarded
 
 browser = pytest.mark.skipif(
@@ -115,7 +120,7 @@ def test_it_cannot_be_enabled_on_a_forwarded_address():
 
 def test_a_run_passes_only_when_every_step_and_check_passes():
     scenario = SCENARIOS["onboarding"]
-    steps = [{"step_id": s, "title": s, "status": "passed"} for s in scenario.steps]
+    steps = [{"step_id": s, "title": s, "status": "passed"} for s in scenario.step_ids]
     result = {"status": "passed", "page_errors": [], "server_errors": []}
     checks = [{"check": "c", "passed": True}]
     assert runner.judge(scenario, steps, result, checks)[0] == storage.PASSED
@@ -189,10 +194,16 @@ def test_only_permitted_people_can_start_and_read_runs(provider_server, monkeypa
         assert not [route for route in unguarded(world.client.app) if BASE in route]
         su = world.user("su")
         assert [s["scenario_id"] for s in su.get(BASE + "/scenarios").json()] == ["onboarding"]
-        for key in ("ba", "qe", "po", "ou", "qcoe", "rev", "mem", "outsider"):
+        for key in ("ba", "po", "ou", "qcoe", "rev", "mem", "outsider"):
             person = world.user(key)
             assert person.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 403, key
             assert person.get(BASE + "/runs").status_code == 403, key
+        # A Quality Engineer is scoped to a project: not the organization, and not another project.
+        qe = world.user("qe")
+        assert qe.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 403
+        other = {"scenario": "onboarding", "project_id": world.ids["PB1"]}
+        assert qe.post(BASE + "/runs", json=other).status_code == 404
+        assert qe.get(BASE + "/runs").json() == []
         world.client.cookies.clear()
         assert world.client.get(BASE + "/runs").status_code == 401
         world.client.cookies.update(su.cookies)
@@ -234,8 +245,10 @@ def test_multi_user_onboarding_runs_end_to_end(provider_server):
         run = wait_for(su, su.post(BASE + "/runs", json={"scenario": "onboarding"}).json()["run_id"])
 
         assert run["status"] == storage.PASSED, run["summary"]
-        assert [s["step_id"] for s in run["steps"]] == list(SCENARIOS["onboarding"].steps)
+        assert [s["step_id"] for s in run["steps"]] == list(SCENARIOS["onboarding"].step_ids)
+        assert all(s["status"] == "passed" for s in run["steps"])
         assert run["checks"] and all(c["passed"] for c in run["checks"])
+        assert [c["verdict"] for c in run["criteria"]] == ["passed"] * len(SCENARIOS["onboarding"].criteria)
         names = {row["name"] for row in run["evidence"]}
         assert "summary.json" in names and len([n for n in names if n.endswith(".png")]) >= 8
         picture = next(n for n in sorted(names) if n.endswith(".png"))
@@ -269,7 +282,11 @@ def test_a_broken_application_fails_the_run_with_evidence(results):
 @browser
 @pytest.mark.parametrize(
     "how, expected, message",
-    [("cancel", storage.INTERRUPTED, "stopped before"), ("timeout", storage.ERROR, "time limit")],
+    [
+        ("cancel", storage.INTERRUPTED, "stopped before"),
+        ("during start-up", storage.INTERRUPTED, "stopped before"),
+        ("timeout", storage.ERROR, "time limit"),
+    ],
 )
 def test_a_run_stopped_part_way_is_recorded_and_cleaned_up(results, how, expected, message):
     store, uri = results
@@ -283,10 +300,61 @@ def test_a_run_stopped_part_way_is_recorded_and_cleaned_up(results, how, expecte
             cancel.set()
 
         store.add_step = cancel_after_first_step
-    final = runner.execute(store, run["run_id"], uri, 300 if how == "cancel" else 1, cancel)
+    elif how == "during start-up":
+        cancel.set()
+    final = runner.execute(store, run["run_id"], uri, 1 if how == "timeout" else 300, cancel)
     try:
         assert final["status"] == expected and message in final["summary"], final["summary"]
         assert final["target_database"] not in databases(uri)
+        assert {s["status"] for s in store.steps_of(run["run_id"])} <= {"passed", "stopped"}
         assert store.create("org", "onboarding", {"account_id": None, "name": "test"})  # the slot is free
     finally:
         shutil.rmtree(runner.EVIDENCE_ROOT / run["run_id"], ignore_errors=True)
+
+
+@browser
+@pytest.mark.explicit_scope
+def test_the_run_screen_plans_runs_and_reports(provider_server, tmp_path):
+    """A Quality Engineer uses the built client: the whole path, from instruction to evidence.
+
+    Set STUDIO_UI_SCREENSHOTS to a folder to keep pictures of each stage.
+    """
+    url, state = provider_server
+    state["plan"] = [
+        {"decision": "match", "scenario_ids": ["onboarding"], "explanation": "Onboarding covers this."},
+        {"decision": "unsupported", "unsupported_requests": ["payment refunds"]},
+    ]
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        cfg = settings(url, functional_tests_enabled=True, cors_origins=origin)
+        seed_accounts(cfg)
+        uri = cfg.mongodb_uri.get_secret_value()
+        server = thread = None
+        try:
+            with TestClient(make_app(cfg), base_url="http://localhost") as client:
+                populate(World(cfg, client))
+            app = make_app(cfg)
+            app.mount("/", StaticFiles(directory=ROOT / "frontend" / "dist", html=True), name="frontend")
+            server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            while not server.started:
+                assert thread.is_alive(), "the application did not start"
+                time.sleep(0.05)
+            script = subprocess.run(
+                [shutil.which("node"), str(ROOT / "frontend" / "tests" / "functional-ui.mjs"), origin],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=420,
+                env=dict(os.environ, STUDIO_TEST_PASSWORD=PASSWORD,
+                         STUDIO_TEST_EVIDENCE=os.environ.get("STUDIO_UI_SCREENSHOTS", "")),
+            )
+            assert script.returncode == 0, script.stderr[-3000:]
+            with MongoClient(uri) as mongo:
+                runs = list(mongo[cfg.functional_results_database].functional_test_runs.find())
+            assert [r["status"] for r in runs] == [storage.PASSED], runs
+            shutil.rmtree(runner.EVIDENCE_ROOT / runs[0]["run_id"], ignore_errors=True)
+        finally:
+            if server:
+                server.should_exit = True
+                thread.join(60)
+            drop(uri, cfg.mongodb_database, cfg.functional_results_database)

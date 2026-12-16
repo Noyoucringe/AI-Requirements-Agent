@@ -1,5 +1,5 @@
 import {
-  Building2, CheckCircle2, ClipboardList, FileCheck2, FileSearch, GitBranch, GitCompare, History as HistoryIcon, Layers,
+  Building2, CheckCircle2, CirclePlay, ClipboardList, FileCheck2, FileSearch, GitBranch, GitCompare, History as HistoryIcon, Layers,
   LayoutDashboard, ListChecks, Network, ScrollText, ShieldCheck, Sparkles, TestTube2, User, UserCheck, UserCog, Users,
 } from "lucide-react";
 import { OrganizationControlCenter } from "../../dashboards/roles";
@@ -41,6 +41,7 @@ export const organizationSuperUser: WorkspaceDef = {
     { key: "ac", label: "Acceptance criteria", group: "Test design", icon: FileCheck2, view: { kind: "testdesign", panel: "ac" }, anyOf: ["requirements.read"], purpose: "Map acceptance criteria to scenarios.", actions: [] },
     { key: "coverage", label: "Coverage and gaps", group: "Test design", icon: ShieldCheck, view: { kind: "testdesign", panel: "coverage" }, anyOf: ["coverage.read"], purpose: "Coverage against expected behaviour.", actions: [] },
     { key: "trace", label: "Traceability", group: "Test design", icon: GitBranch, view: { kind: "testdesign", panel: "trace" }, anyOf: ["traceability.read"], purpose: "Requirement to test traceability.", actions: [] },
+    { key: "functional", label: "Functional tests", group: "Test design", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.read"], purpose: "Plan, run and review browser tests of the application.", actions: [] },
     { key: "testreview", label: "Test review", group: "Test design", icon: TestTube2, view: { kind: "testdesign", panel: "review" }, anyOf: ["test_scenarios.review", "test_cases.review"], purpose: "Review and decide on test scenarios and cases.", actions: [] },
     { key: "profile", label: "My profile", group: "Account", icon: User, native: "account", purpose: "Your account and sign-in.", actions: [] },
   ],

@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
@@ -106,12 +107,12 @@ def lines_of(stream):
 class Target:
     """``with Target(...) as target`` gives a running application; leaving removes it."""
 
-    def __init__(self, mongodb_uri, database, password, log_path: Path, options=None):
+    def __init__(self, mongodb_uri, database, password, log_path: Path, options=None, cancel=None):
         require_loopback(mongodb_uri)
         if not TARGET_PATTERN.fullmatch(database):
             raise EnvironmentFailed("Invalid test database name.")
         self.uri, self.database, self.password = mongodb_uri, database, password
-        self.log_path, self.options = log_path, options or {}
+        self.log_path, self.options, self.cancel = log_path, options or {}, cancel
         self.process = self.log = self._client = None
         self.info, self.final = {}, {}
 
@@ -137,18 +138,25 @@ class Target:
         try:
             self.process = spawn([sys.executable, "-m", "backend.functional_testing.target"], env, self.log)
             self.output = lines_of(self.process.stdout)
-            self.info = self._message("READY", START_TIMEOUT_SECONDS)
+            self.info = self._message("READY", START_TIMEOUT_SECONDS, self.cancel)
         except BaseException:
             self.close()
             raise
         return self
 
-    def _message(self, prefix, timeout):
+    def _message(self, prefix, timeout, cancel=None):
+        """The child's next ``prefix`` report. Raises InterruptedError when ``cancel`` is set meanwhile."""
+        deadline = time.monotonic() + timeout
         while True:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise EnvironmentFailed("The test application did not start in time.")
             try:
-                line = self.output.get(timeout=timeout)
+                line = self.output.get(timeout=min(remaining, 0.5))
             except Empty:
-                raise EnvironmentFailed("The test application did not start in time.") from None
+                continue
             if line is None:
                 raise EnvironmentFailed(f"The test application stopped during start-up; see {self.log_path.name}.")
             if line.startswith(prefix + " "):

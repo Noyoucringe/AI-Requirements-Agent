@@ -118,7 +118,7 @@ def make_app(cfg=None, provider=None, verifier=None):
         jobs = Jobs(store, provider)
         app.state.store = store
         app.state.jobs = jobs
-        functional = FunctionalTests(store) if cfg.functional_tests_enabled else None
+        functional = FunctionalTests(store, provider) if cfg.functional_tests_enabled else None
         app.state.functional = functional
         try:
             app.state.migration = await store.setup(migrate)

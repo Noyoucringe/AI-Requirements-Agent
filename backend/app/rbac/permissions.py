@@ -130,7 +130,7 @@ ADMIN_PERMISSIONS = frozenset(
     p
     for p in PERMISSIONS
     if p.split(".")[0]
-    in {"organization", "organization_users", "portfolios", "portfolio_users", "project_users", "functional_tests"}
+    in {"organization", "organization_users", "portfolios", "portfolio_users", "project_users"}
     or p
     in {
         "projects.read",
@@ -261,6 +261,9 @@ _QE = _pick(
     "test_cases.read",
     "test_cases.generate",
     "test_cases.edit",
+    # Runs use a throwaway copy of the application, never the project's own records.
+    "functional_tests.read",
+    "functional_tests.run",
     "coverage.read",
     "coverage.evaluate",
     "traceability.read",

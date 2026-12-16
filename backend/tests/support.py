@@ -130,6 +130,9 @@ def endpoint():
         "transient": 0,
         "models": ["model-a", "model-b"],
         "models_code": 200,
+        # Test planning: a reply, or a list of replies used in order. None matches onboarding.
+        "plan": None,
+        "plan_requests": [],
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -192,6 +195,11 @@ def endpoint():
                     description="Allow a library member to renew an active loan online.",
                 )
                 result = state["rewrite"] or result
+            elif prompt.startswith("Match a functional testing instruction"):
+                state["plan_requests"].append(data)
+                result = state["plan"] or {"decision": "match", "scenario_ids": ["onboarding"]}
+                if isinstance(result, list):
+                    result = result.pop(0) if len(result) > 1 else result[0]
             elif prompt.startswith("Identify duplicate"):
                 result = {"groups": [], "clarification_notes": {}}
             elif prompt.startswith("Evaluate each supplied"):
