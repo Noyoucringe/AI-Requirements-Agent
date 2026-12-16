@@ -15,7 +15,9 @@ from langsmith import utils as langsmith_utils
 from langsmith.run_helpers import get_tracing_context
 from pymongo import MongoClient
 
+from backend.app import ai
 from backend.app.ai import Provider
+from backend.app.budget import Ledger
 from backend.functional_testing import planner as planning
 from backend.functional_testing import service, storage
 from backend.functional_testing.scenarios import SCENARIOS
@@ -226,7 +228,7 @@ def held(monkeypatch):
             return
         while not (release.is_set() or cancel.is_set()):
             time.sleep(0.02)
-        store.finish(run_id, storage.INTERRUPTED if cancel.is_set() else storage.ERROR, "stand-in run")
+        store.finish(run_id, storage.CANCELLED if cancel.is_set() else storage.BLOCKED, "stand-in run")
 
     monkeypatch.setattr(service, "execute", execute)
     yield release
@@ -261,7 +263,7 @@ def test_a_quality_engineer_works_only_within_their_project(provider_server, hel
         for key in ("ba", "po", "ou", "qcoe", "rev", "mem", "outsider", "ba_b"):
             person = world.user(key)
             assert ask(person, mine).status_code == 403, key
-            assert person.get(BASE + "/scenarios").status_code == 403, key
+            assert person.get(BASE + "/scenarios").status_code == (200 if key == "rev" else 403), key
         assert ask(qe, other).status_code == 404  # a project the engineer cannot see
         unscoped = ask(qe)
         assert unscoped.status_code == 403 and "Choose the project" in unscoped.json()["detail"]
@@ -286,19 +288,19 @@ def test_a_quality_engineer_works_only_within_their_project(provider_server, hel
         run = qe.get(f"{BASE}/runs/{run_id}").json()
         assert run["project_id"] == mine and run["plan_id"] == plan["plan_id"] and run["can_stop"]
         assert [s["step_id"] for s in run["planned_steps"]] == list(SCENARIOS["onboarding"].step_ids)
-        assert su.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 409  # one at a time
 
         # Stop: refused without the CSRF token, and to people with no access to the run.
         world.client.cookies.update(qe.cookies)
         assert world.client.post(f"{BASE}/runs/{run_id}/stop").status_code == 403
         assert world.user("ba").post(f"{BASE}/runs/{run_id}/stop").status_code == 403
         assert qe.post(f"{BASE}/runs/{run_id}/stop").status_code == 202
-        assert wait_finished(qe, run_id)["status"] == storage.INTERRUPTED
+        assert wait_finished(qe, run_id)["status"] == storage.CANCELLED
         assert qe.post(f"{BASE}/runs/{run_id}/stop").status_code == 409
         assert world.count("audit_logs", {"action": "functional_test.stopped", "resource_id": run_id}) == 1
 
         # An organization-wide run is the Super User's alone; the engineer's run is visible to both.
-        wide = su.post(BASE + "/runs", json={"scenario": "onboarding"}).json()["run_id"]
+        unscoped_plan = ask(su).json()["plan_id"]
+        wide = su.post(f"{BASE}/plans/{unscoped_plan}/run").json()["run_id"]
         assert qe.get(f"{BASE}/runs/{wide}").status_code == 404
         assert qe.post(f"{BASE}/runs/{wide}/stop").status_code == 404
         assert [r["run_id"] for r in qe.get(BASE + "/runs").json()] == [run_id]
@@ -363,7 +365,7 @@ def test_the_requester_is_checked_again_before_a_run_starts_and_a_waiting_run_ca
         who = type("Who", (), {"account_id": "x", "name": "Quinn"})()
         assert portal.call(agent.stop_run, who, waiting["run_id"])
         row = agent.runs.get(waiting["run_id"])
-        assert row["status"] == storage.INTERRUPTED and row["summary"] == "Stopped by Quinn before it started."
+        assert row["status"] == storage.CANCELLED and row["summary"] == "Stopped by Quinn before it started."
         assert not portal.call(agent.stop_run, who, waiting["run_id"])
 
 
@@ -382,3 +384,119 @@ def test_a_plan_shows_the_projects_approved_criteria_as_reference_only(provider_
         assert made.status_code == 201, made.text
         assert [r["requirement_id"] for r in made.json()["reference_criteria"]][:1] == [rows[0]["requirement_id"]]
         assert rows[0]["requirement_id"] not in json.dumps(state["plan_requests"])
+
+
+# --- usage accounting and spending limits -------------------------------------------------------
+
+# Priced as a paid model would be, though every request goes to the loopback mock. The worst case
+# reserved for one request is far larger than what the mock then reports using.
+RATE = {"input_cache_hit": 0.1, "input_cache_miss": 0.3, "output": 1.2, "as_of": "2026-12-10"}
+
+
+@pytest.fixture
+def priced(monkeypatch):
+    monkeypatch.setattr(ai.spending, "rates", lambda cfg, target, at=None: RATE)
+
+
+def ledgers(world):
+    with MongoClient(world.cfg.mongodb_uri.get_secret_value()) as mongo:
+        return {row["_id"]: row for row in mongo[world.cfg.mongodb_database].spend_ledger.find()}
+
+
+def records(world):
+    return world.find("llm_requests", {"kind": "functional_test_plan"})
+
+
+def ask_plan(person, project):
+    made = person.post(BASE + "/plans", json={"instruction": ONBOARD, "project_id": project})
+    assert made.status_code == 201, made.text
+    return made.json()
+
+
+@pytest.mark.explicit_scope
+def test_planning_records_tokens_cost_retries_and_failures_against_both_ledgers(provider_server, priced):
+    url, state = provider_server
+    with enabled_world(url) as world:
+        qe, project = world.user("qe"), world.ids["PA1"]
+        state["transient"] = 1  # one 503, then an answer
+        plan = ask_plan(qe, project)
+        assert plan["status"] == "ready"
+        used = plan["planner"]
+        assert used["requests"] == 2 and used["retries"] == 1 and used["failures"] == {}
+        assert used["tokens"] > 0 and used["cost_usd"] > 0
+        (row,) = records(world)
+        assert row["outcome"] == "succeeded" and row["attempts"] == 2 and row["retries"] == 1
+        assert row["cost_usd"] == pytest.approx(used["cost_usd"], abs=1e-6) and row["plan_id"] == plan["plan_id"]
+        assert row["project_id"] == project and row["account_id"] == world.account_id("qe")
+        books = ledgers(world)
+        feature = books[service.PLANNING_LEDGER]
+        assert feature["spent_usd"] == pytest.approx(used["cost_usd"], abs=1e-6) and feature["reserved_usd"] == 0
+        assert feature["allowance_usd"] == world.cfg.functional_tests_plan_allowance_usd
+        spent = qe.get(BASE + "/config").json()["spending"]
+        assert spent["planning"]["spent_usd"] == pytest.approx(used["cost_usd"], abs=1e-6)
+
+        state["code"] = 500
+        failed = ask_plan(qe, project)
+        assert failed["blocked"]["reason"] == planning.UNAVAILABLE
+        assert sum(failed["planner"]["failures"].values()) == 1
+        assert [r["outcome"] != "succeeded" for r in records(world)] == [False, True]
+        assert ledgers(world)[service.PLANNING_LEDGER]["reserved_usd"] == 0
+
+
+@pytest.mark.explicit_scope
+@pytest.mark.parametrize("name", [service.PLANNING_LEDGER, "application"])
+def test_no_request_is_sent_once_an_allowance_is_used_up(provider_server, priced, name):
+    url, state = provider_server
+    with enabled_world(url) as world:
+        # The application keeps its ledger only when it has an allowance; here one is given to it.
+        if name == "application":
+            store = world.client.app.state.store
+            provider = world.client.app.state.functional.provider
+            provider.ledger = Ledger(store.db, 1.0)
+            world.client.portal.call(provider.ledger.open)
+        with MongoClient(world.cfg.mongodb_uri.get_secret_value()) as mongo:
+            mongo[world.cfg.mongodb_database].spend_ledger.update_one({"_id": name}, {"$set": {"spent_usd": 1.0}})
+        plan = ask_plan(world.user("qe"), world.ids["PA1"])
+        assert plan["status"] == "blocked" and plan["blocked"]["reason"] == planning.BUDGET
+        assert not state["plan_requests"] and not state["requests"]
+        assert not records(world)  # nothing was sent, so there is nothing to account for
+
+
+@pytest.mark.explicit_scope
+def test_the_cumulative_allowance_stops_the_request_that_would_exceed_it(provider_server, priced):
+    url, state = provider_server
+    with enabled_world(url) as world:
+        qe, project = world.user("qe"), world.ids["PA1"]
+        ledger = world.client.app.state.functional.ledger
+        first = ask_plan(qe, project)
+        assert first["status"] == "ready"
+        # Room for what has been spent, but not for the worst case of another request.
+        ledger.allowance = first["planner"]["cost_usd"] * 2
+        sent = len(state["plan_requests"])
+        second = ask_plan(qe, project)
+        assert second["blocked"]["reason"] == planning.BUDGET and len(state["plan_requests"]) == sent
+        assert "FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD" in second["blocked"]["message"]
+
+
+@pytest.mark.explicit_scope
+def test_one_planning_request_cannot_exceed_its_own_cost_limit(provider_server, priced):
+    url, state = provider_server
+    with enabled_world(url) as world:
+        world.cfg.functional_tests_plan_max_cost_usd = 0.000001
+        plan = ask_plan(world.user("qe"), world.ids["PA1"])
+        assert plan["blocked"]["reason"] == planning.BUDGET and not state["plan_requests"]
+
+
+@pytest.mark.explicit_scope
+def test_a_request_cancelled_in_flight_is_still_accounted_for(provider_server, priced):
+    url, state = provider_server
+    with enabled_world(url) as world:
+        world.cfg.functional_tests_plan_timeout_seconds = 1
+        state["plan_delay"] = 4
+        plan = ask_plan(world.user("qe"), world.ids["PA1"])
+        assert plan["blocked"]["reason"] == planning.TIMED_OUT
+        (row,) = records(world)
+        assert row["outcome"] == "cancelled" and row["attempts"] == 1 and row["cost_usd"] > 0
+        feature = ledgers(world)[service.PLANNING_LEDGER]
+        # What it used is unknown, so it is counted at its worst case and no reservation is left.
+        assert feature["reserved_usd"] == 0 and feature["spent_usd"] == pytest.approx(row["cost_usd"], abs=1e-6)

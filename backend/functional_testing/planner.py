@@ -284,10 +284,16 @@ class Planner:
             self.cfg.functional_tests_plan_max_cost_usd,
         )
 
-    async def plan(self, instruction, *, permitted, requirements, preferences):
-        """Returns (blocked or plan, usage). Never raises for anything about the instruction or model."""
+    def usage(self, preferences, ledger=None):
+        """The record of one planning request, with its limits. Made by a caller that must keep the
+        record even when planning is cancelled."""
         usage = Usage(preferences.get("provider"))
-        usage.budget = self.budget()
+        usage.budget, usage.ledger = self.budget(), ledger
+        return usage
+
+    async def plan(self, instruction, *, permitted, requirements, preferences, usage=None):
+        """Returns (blocked or plan, usage). Never raises for anything about the instruction or model."""
+        usage = usage or self.usage(preferences)
         state = {"instruction": instruction, "permitted": permitted, "requirements": requirements, "usage": usage}
         try:
             state["target"] = self.target(preferences)
@@ -308,11 +314,15 @@ class Planner:
     def describe_usage(self, usage):
         """What planning spent, kept with the plan."""
         records = usage.records
+        totals = usage.totals()
         return {
             "provider": records[-1].get("provider") if records else None,
             "model": records[-1].get("model") if records else None,
             "requests": sum(r.get("attempts", 0) for r in records),
-            "tokens": usage.budget.tokens,
-            "cost_usd": round(usage.budget.cost, 6),
+            "retries": totals["retries"],
+            # None when the provider did not report tokens or no price is configured: never zero.
+            "tokens": totals["total_tokens"],
+            "cost_usd": totals["estimated_cost_usd"],
+            "failures": totals["failures"],
             "prompt_version": REGISTRY[PROMPT].version,
         }

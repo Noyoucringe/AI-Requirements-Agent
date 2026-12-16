@@ -1,6 +1,7 @@
 """Synthetic OpenAI-compatible HTTP fixture, exclusively for automated tests."""
 
 import json
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -133,6 +134,7 @@ def endpoint():
         # Test planning: a reply, or a list of replies used in order. None matches onboarding.
         "plan": None,
         "plan_requests": [],
+        "plan_delay": 0,
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -197,6 +199,7 @@ def endpoint():
                 result = state["rewrite"] or result
             elif prompt.startswith("Match a functional testing instruction"):
                 state["plan_requests"].append(data)
+                time.sleep(state["plan_delay"])
                 result = state["plan"] or {"decision": "match", "scenario_ids": ["onboarding"]}
                 if isinstance(result, list):
                     result = result.pop(0) if len(result) > 1 else result[0]

@@ -1,0 +1,119 @@
+import type { AccessMe } from "../access/model";
+
+export type StepDef = { step_id: string; title: string; actor: string };
+export type Blocked = { reason: string; message: string; question: string; unsupported: string[] };
+export type Plan = {
+  plan_id: string;
+  project_name: string | null;
+  environment: { environment_id: string; title: string };
+  instruction: string;
+  status: "ready" | "blocked" | "used" | "expired";
+  blocked: Blocked | null;
+  scenario: { title: string; expected_behaviour: string; steps: StepDef[] } | null;
+  criteria: { criterion_id: string; text: string; requested: boolean }[];
+  reference_criteria: { requirement_id: string; version: number; title: string; ref: string; text: string }[];
+  explanation: string;
+  limits: { run_timeout_seconds: number; environment: string };
+  planner: { model: string | null; requests: number; retries: number; tokens: number | null; cost_usd: number | null };
+};
+export type Review = { decision: "accepted" | "needs_attention"; comment: string; name: string; at: string };
+export type Verdict = { criterion_id: string; text: string; verdict: "passed" | "failed" | "not_verified" };
+export type Run = {
+  run_id: string;
+  project_id: string | null;
+  scenario: string;
+  title: string;
+  instruction: string;
+  status: string;
+  summary: string;
+  requested_by: { name: string };
+  requested_at: string;
+  planned_steps: StepDef[];
+  steps: {
+    seq: number;
+    step_id: string;
+    status: string;
+    observations?: string[];
+    screenshots?: string[];
+    error?: string;
+    duration_ms?: number;
+  }[];
+  checks: { check: string; passed: boolean; detail: string }[];
+  criteria: Verdict[];
+  evidence: { name: string; bytes: number }[];
+  reviews: Review[];
+  can_stop: boolean;
+  can_review: boolean;
+  stop_requested_by: { name: string } | null;
+};
+export type HistoryEntry = {
+  kind: "run" | "plan";
+  id: string;
+  project_id: string | null;
+  project_name: string | null;
+  title: string;
+  instruction: string;
+  status: string;
+  summary: string;
+  requested_by: string;
+  requested_at: string;
+  review: Review | null;
+  blocked: Blocked | null;
+};
+export type Spend = { allowance_usd: number | null; spent_usd: number };
+export type Config = {
+  environments: { environment_id: string; title: string; description: string; unavailable: string }[];
+  spending: { planning: Spend; application: Spend };
+};
+export type Counts = Record<string, number>;
+export type Report = {
+  totals: Counts;
+  pass_rate: number | null;
+  projects: { project_id: string | null; project_name: string | null; counts: Counts; pass_rate: number | null }[];
+  results: {
+    run_id: string;
+    project_name: string | null;
+    title: string;
+    status: string;
+    summary: string;
+    requested_at: string;
+    criteria: Verdict[];
+    review: Review | null;
+  }[];
+};
+
+export const BASE = "/functional-tests";
+export const BLOCKED_REASONS: Record<string, string> = {
+  unsupported: "Not supported",
+  ambiguous: "Ambiguous",
+  not_permitted: "Not permitted",
+  invalid_instruction: "Invalid instruction",
+  no_scenario_available: "No scenario can run",
+  invalid_response: "Unusable model answer",
+  budget_exhausted: "Planning budget reached",
+  planner_unavailable: "Planning model unavailable",
+  timed_out: "Planning timed out",
+};
+export const VERDICT = { passed: ["ok", "Passed"], failed: ["bad", "Failed"], not_verified: ["neu", "Not verified"] } as const;
+export const DECISION = { accepted: ["ok", "Accepted"], needs_attention: ["warn", "Needs attention"] } as const;
+
+export const active = (status: string) => status === "queued" || status === "running";
+export const tone = (status: string) =>
+  status === "passed" ? "ok" : status === "failed" ? "bad" : status === "blocked" ? "warn" : status === "cancelled" ? "neu" : "info";
+export const evidenceUrl = (run: string, name: string) => `/api${BASE}/runs/${run}/evidence/${encodeURIComponent(name)}`;
+export const money = (value: number) => "$" + value.toFixed(value && value < 0.01 ? 4 : 2);
+export const percent = (value: number | null) => (value === null ? "–" : `${Math.round(value * 100)}%`);
+
+/** Whether the person holds the permission anywhere. The server checks each scope again. */
+export const holds = (me: AccessMe, permission: string) =>
+  me.capabilities.organization.includes(permission) || me.capabilities.projects.some((p) => p.permissions.includes(permission));
+
+/** Where the person may run tests: the whole organization, or projects their role covers. */
+export function scopes(me: AccessMe) {
+  const projects = me.capabilities.projects
+    .filter((p) => p.permissions.includes("functional_tests.run"))
+    .map((p) => ({ id: p.project_id, name: p.name }));
+  return me.capabilities.organization.includes("functional_tests.run")
+    ? [{ id: "", name: "Whole organization (no project)" }, ...projects]
+    : projects;
+}

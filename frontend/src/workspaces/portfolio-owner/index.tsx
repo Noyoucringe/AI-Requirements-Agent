@@ -1,4 +1,4 @@
-import { AlertTriangle, BarChart3, ClipboardCheck, FileBarChart, FolderTree, Layers, LayoutDashboard, User, UserPlus, Users, Briefcase } from "lucide-react";
+import { CirclePlay, AlertTriangle, BarChart3, ClipboardCheck, FileBarChart, FolderTree, Layers, LayoutDashboard, User, UserPlus, Users, Briefcase } from "lucide-react";
 import { PortfolioDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
@@ -24,6 +24,7 @@ export const portfolioOwner: WorkspaceDef = {
     { key: "actions", label: "Pending actions", group: "Governance", icon: ClipboardCheck, anyOf: ["actions.read"], purpose: "Actions waiting for your decision.", actions: [{ label: "Approve an assigned action", requires: "actions.approve" }] },
     { key: "risks", label: "Quality risks", group: "Governance", icon: AlertTriangle, anyOf: ["quality.read"], purpose: "A register of quality risks with owners.", actions: [] },
     { key: "reports", label: "Portfolio reports", group: "Governance", icon: FileBarChart, anyOf: ["reports.read"], purpose: "Portfolio reports.", actions: [{ label: "Export a report", requires: "reports.export" }] },
+    { key: "functional", label: "Functional testing", group: "Governance", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.read", "functional_tests.report"], purpose: "Results of functional tests of the application.", actions: [] },
     { key: "profile", label: "My profile", group: "Account", icon: User, native: "account", purpose: "Your account and sign-in.", actions: [] },
   ],
 };

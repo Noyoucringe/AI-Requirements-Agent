@@ -1,7 +1,8 @@
 """API for functional test plans and runs. Mounted only when FUNCTIONAL_TESTS_ENABLED is true.
 
-A request carries an instruction, a scenario or plan identifier and a project: never an address,
-script, selector or database.
+A request carries an instruction, a plan identifier, a project and the name of a registered
+environment: never an address, script, selector or database. A run starts only from a plan its
+requester was shown.
 
 Scope. A run or plan either belongs to one project, and is governed by the caller's permissions on
 that project, or to the whole organization, and then needs the permission at organization scope.
@@ -10,7 +11,7 @@ The project decides who may start and see a run; the run itself never touches th
 
 import asyncio
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import FileResponse
@@ -20,9 +21,10 @@ from ..app.access import FORBIDDEN, authorize_project, principal_of, visible_pro
 from ..app.models import Problem
 from ..app.rbac import audit
 from ..app.rbac.principal import ResourceScope
+from . import environments
 from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES
 from .scenarios import SCENARIOS, unavailable
-from .storage import READY, Busy
+from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED, QUEUED, READY, RUNNING, Busy
 
 RunId = Annotated[str, Path(pattern=r"^FTR-[0-9a-f]{32}$")]
 PlanId = Annotated[str, Path(pattern=r"^FTP-[0-9a-f]{32}$")]
@@ -32,36 +34,41 @@ router = APIRouter(prefix="/api/functional-tests", tags=["functional tests"])
 
 
 class Holds:
-    """A route guard: the caller holds the permission somewhere. Each handler then checks the
+    """A route guard: the caller holds one of the permissions somewhere. Each handler then checks the
     scope of the particular plan or run."""
 
     guarded = True
 
-    def __init__(self, permission):
-        self.permission = permission
+    def __init__(self, *permissions):
+        self.permissions = permissions
 
     async def __call__(self, request: Request):
         who = principal_of(request)
-        reach = who.reach(self.permission, who.organization_id)
-        if not (reach.everything or reach.portfolios or reach.projects):
-            raise Problem(FORBIDDEN, 403)
-        return who
+        for permission in self.permissions:
+            reach = who.reach(permission, who.organization_id)
+            if reach.everything or reach.portfolios or reach.projects:
+                return who
+        raise Problem(FORBIDDEN, 403)
 
 
 READ = Holds("functional_tests.read")
 RUN = Holds("functional_tests.run")
+REVIEW = Holds("functional_tests.review")
+REPORT_PERMISSIONS = ("functional_tests.report", "functional_tests.read")
+REPORT = Holds(*REPORT_PERMISSIONS)
 
 
 class PlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1, max_length=2000)
     project_id: ProjectId = None
+    environment_id: str = Field(environments.ISOLATED, min_length=1, max_length=40)
 
 
-class RunRequest(BaseModel):
+class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    scenario: str = Field(min_length=1, max_length=60)
-    project_id: ProjectId = None
+    decision: Literal["accepted", "needs_attention"]
+    comment: str = Field("", max_length=2000)
 
 
 def service(request):
@@ -106,6 +113,14 @@ async def own_plan(request, who, plan_id):
     return plan, scope
 
 
+def require_environment(request, environment_id):
+    if environment_id not in environments.ENVIRONMENTS:
+        raise Problem("Unknown test environment.", 422)
+    reason = environments.unavailable(environment_id, service(request).uri)
+    if reason:  # refused before a model is asked about a test that could not run
+        raise Problem(reason, 409)
+
+
 def public(plan):
     expired = plan["status"] == READY and plan["expires_at"] <= datetime.now(UTC)
     hidden = {"organization_id", "requested_by"}
@@ -122,6 +137,61 @@ async def record(request, who, action, scope, resource_type, resource_id, detail
     )
 
 
+async def chosen_projects(request, who, project_id, permissions):
+    """The projects whose records ``who`` may see under any of ``permissions``; None means all."""
+    db = database(request)
+    found = set()
+    for permission in permissions:
+        ids = await visible_project_ids(db, who, permission)
+        if ids is None:
+            found = None
+            break
+        found.update(ids)
+    if not project_id:
+        return None if found is None else sorted(found)
+    if found is None:
+        await authorize_project(db, who, project_id, "projects.read")
+    elif project_id not in found:
+        raise Problem("Project not found.", 404)
+    return [project_id]
+
+
+async def project_names(request, who, ids):
+    rows = database(request).projects.find(
+        {"organization_id": who.organization_id, "project_id": {"$in": [i for i in ids if i]}},
+        {"_id": 0, "project_id": 1, "name": 1},
+    )
+    return {row["project_id"]: row["name"] async for row in rows}
+
+
+def title_of(scenario_id):
+    scenario = SCENARIOS.get(scenario_id)
+    return scenario.title if scenario else scenario_id
+
+
+def latest_review(run):
+    reviews = run.get("reviews") or []
+    if not reviews:
+        return None
+    return {key: reviews[-1][key] for key in ("decision", "comment", "name", "at")}
+
+
+@router.get("/config")
+async def configuration(request: Request, who=Depends(RUN)):
+    """What the planning screen needs: where a test can run, the limits, and what has been spent."""
+    cfg = service(request).cfg
+    return {
+        "environments": environments.describe(service(request).uri),
+        "limits": {
+            "run_timeout_seconds": cfg.functional_tests_timeout_seconds,
+            "plan_timeout_seconds": cfg.functional_tests_plan_timeout_seconds,
+            "plan_max_requests": cfg.functional_tests_plan_max_requests,
+            "plan_max_cost_usd": cfg.functional_tests_plan_max_cost_usd,
+        },
+        "spending": await service(request).spending(),
+    }
+
+
 @router.get("/scenarios", dependencies=[Depends(READ)])
 async def scenarios():
     return [dict(s.describe(), unavailable=unavailable(s)) for s in SCENARIOS.values()]
@@ -132,7 +202,8 @@ async def make_plan(request: Request, body: PlanRequest, who=Depends(RUN)):
     project, scope = await scope_for(request, who, body.project_id, "functional_tests.run")
     if not body.instruction.strip():
         raise Problem("Describe what to test.", 422)
-    plan = await service(request).plan(who, body.instruction, project, scope)
+    require_environment(request, body.environment_id)
+    plan = await service(request).plan(who, body.instruction, project, scope, body.environment_id)
     await record(
         request, who, "functional_test.planned", scope, "functional_test_plan", plan["plan_id"],
         {
@@ -150,13 +221,9 @@ async def get_plan(request: Request, plan_id: PlanId, who=Depends(RUN)):
     return public(plan)
 
 
-async def queued(request, who, scope, run, detail):
-    await record(request, who, "functional_test.requested", scope, "functional_test_run", run["run_id"], detail)
-    return {"run_id": run["run_id"], "status": run["status"]}
-
-
 @router.post("/plans/{plan_id}/run", status_code=202)
 async def run_plan(request: Request, plan_id: PlanId, who=Depends(RUN)):
+    """The person's confirmation of a plan they were shown."""
     plan, scope = await own_plan(request, who, plan_id)
     status = public(plan)["status"]
     if status != READY:
@@ -169,26 +236,18 @@ async def run_plan(request: Request, plan_id: PlanId, who=Depends(RUN)):
     scenario = SCENARIOS.get(plan["scenario"]["scenario_id"])
     if scenario is None or scenario.version != plan["scenario"]["version"]:
         raise Problem("The scenario has changed since this plan was made. Plan the test again.", 409)
+    require_environment(request, plan["environment"]["environment_id"])
     try:
         run = await service(request).run_plan(who, plan)
     except Busy as exc:
         raise Problem(str(exc), 409) from None
     if run is None:
         raise Problem("This plan has already been run.", 409)
-    return await queued(request, who, scope, run, {"scenario": scenario.scenario_id, "plan_id": plan_id})
-
-
-@router.post("/runs", status_code=202)
-async def start_run(request: Request, body: RunRequest, who=Depends(RUN)):
-    """Run a registered scenario by name, without an instruction."""
-    project, scope = await scope_for(request, who, body.project_id, "functional_tests.run")
-    if body.scenario not in SCENARIOS:
-        raise Problem("Unknown scenario.", 422)
-    try:
-        run = await service(request).submit(who, body.scenario, project["project_id"] if project else None)
-    except Busy as exc:
-        raise Problem(str(exc), 409) from None
-    return await queued(request, who, scope, run, {"scenario": body.scenario})
+    await record(
+        request, who, "functional_test.requested", scope, "functional_test_run", run["run_id"],
+        {"scenario": scenario.scenario_id, "plan_id": plan_id},
+    )
+    return {"run_id": run["run_id"], "status": run["status"]}
 
 
 @router.get("/runs")
@@ -197,12 +256,91 @@ async def list_runs(
     who=Depends(READ),
     project_id: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
 ):
-    if project_id:
-        await authorize_project(database(request), who, project_id, "functional_tests.read")
-        ids = [project_id]
-    else:
-        ids = await visible_project_ids(database(request), who, "functional_tests.read")
+    ids = await chosen_projects(request, who, project_id, ["functional_tests.read"])
     return await asyncio.to_thread(service(request).runs.list, who.organization_id, 50, ids)
+
+
+@router.get("/history")
+async def history(
+    request: Request,
+    who=Depends(READ),
+    project_id: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
+):
+    """Runs, and the instructions that were refused at planning, newest first."""
+    ids = await chosen_projects(request, who, project_id, ["functional_tests.read"])
+    runs = await asyncio.to_thread(service(request).runs.list, who.organization_id, 50, ids)
+    refused = await asyncio.to_thread(service(request).runs.blocked_plans, who.organization_id, ids, 50)
+    names = await project_names(request, who, {row["project_id"] for row in [*runs, *refused]})
+    entries = [
+        {
+            "kind": "run", "id": run["run_id"], "project_id": run["project_id"],
+            "project_name": names.get(run["project_id"]), "title": title_of(run["scenario"]),
+            "instruction": run.get("instruction", ""), "status": run["status"], "summary": run["summary"],
+            "requested_by": run["requested_by"]["name"], "requested_at": run["requested_at"],
+            "review": latest_review(run), "blocked": None,
+        }
+        for run in runs
+    ] + [
+        {
+            "kind": "plan", "id": plan["plan_id"], "project_id": plan["project_id"],
+            "project_name": names.get(plan["project_id"]), "title": "Not planned",
+            "instruction": plan["instruction"], "status": BLOCKED, "summary": plan["blocked"]["message"],
+            "requested_by": plan["requested_by"]["name"], "requested_at": plan["created_at"],
+            "review": None, "blocked": plan["blocked"],
+        }
+        for plan in refused
+    ]
+    return sorted(entries, key=lambda entry: entry["requested_at"], reverse=True)[:50]
+
+
+@router.get("/report")
+async def report(
+    request: Request,
+    who=Depends(REPORT),
+    project_id: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
+):
+    """Outcomes and criterion results. No evidence, instruction or screenshot is included."""
+    ids = await chosen_projects(request, who, project_id, REPORT_PERMISSIONS)
+    runs = service(request).runs
+    counts = await asyncio.to_thread(runs.counts, who.organization_id, ids)
+    results = await asyncio.to_thread(runs.results, who.organization_id, ids, 50)
+    names = await project_names(request, who, {row[0] for row in counts} | {row["project_id"] for row in results})
+    empty = dict.fromkeys((*FINISHED, QUEUED, RUNNING), 0)
+    totals, projects = dict(empty), {}
+    for project, status, count in counts:
+        totals[status] = totals.get(status, 0) + count
+        row = projects.setdefault(
+            project, {"project_id": project, "project_name": names.get(project), "counts": dict(empty)}
+        )
+        row["counts"][status] = row["counts"].get(status, 0) + count
+
+    def rate(tally):
+        # Blocked and cancelled runs say nothing about the application, so they are not counted.
+        judged = tally[PASSED] + tally[FAILED]
+        return round(tally[PASSED] / judged, 4) if judged else None
+
+    return {
+        "generated_at": datetime.now(UTC),
+        "totals": totals,
+        "pass_rate": rate(totals),
+        "projects": sorted(
+            (dict(row, pass_rate=rate(row["counts"])) for row in projects.values()),
+            key=lambda row: row["project_name"] or "",
+        ),
+        "results": [
+            {
+                "run_id": run["run_id"], "project_id": run["project_id"],
+                "project_name": names.get(run["project_id"]), "title": title_of(run["scenario"]),
+                "status": run["status"], "summary": run["summary"].split("\n")[0][:300],
+                "requested_at": run["requested_at"], "finished_at": run["finished_at"],
+                "criteria": [
+                    {key: row[key] for key in ("criterion_id", "text", "verdict")} for row in run["criteria"]
+                ],
+                "review": latest_review(run),
+            }
+            for run in results
+        ],
+    }
 
 
 @router.get("/runs/{run_id}")
@@ -211,10 +349,11 @@ async def get_run(request: Request, run_id: RunId, who=Depends(READ)):
     scenario = SCENARIOS.get(run["scenario"])
     return {
         **run,
-        "title": scenario.title if scenario else run["scenario"],
+        "title": title_of(run["scenario"]),
         "planned_steps": scenario.describe()["steps"] if scenario else [],
         "steps": await asyncio.to_thread(service(request).runs.steps_of, run_id),
-        "can_stop": run["status"] in {"queued", "running"} and who.allows("functional_tests.run", scope),
+        "can_stop": run["status"] in {QUEUED, RUNNING} and who.allows("functional_tests.run", scope),
+        "can_review": run["status"] in FINISHED and who.allows("functional_tests.review", scope),
     }
 
 
@@ -228,7 +367,28 @@ async def stop_run(request: Request, run_id: RunId, who=Depends(RUN)):
     await record(
         request, who, "functional_test.stopped", scope, "functional_test_run", run_id, {"scenario": run["scenario"]}
     )
-    return {"run_id": run_id, "stopping": True}
+    return {"run_id": run_id, "stopping": True, "status": CANCELLED}
+
+
+@router.post("/runs/{run_id}/review", status_code=201)
+async def review_run(request: Request, run_id: RunId, body: ReviewRequest, who=Depends(REVIEW)):
+    run, scope = await owned(request, who, run_id)
+    if not who.allows("functional_tests.review", scope):
+        raise Problem(FORBIDDEN, 403)
+    comment = body.comment.strip()
+    if body.decision == "needs_attention" and not comment:
+        raise Problem("Say what needs attention.", 422)
+    review = {
+        "account_id": who.account_id, "name": who.name, "decision": body.decision, "comment": comment,
+        "at": datetime.now(UTC),
+    }
+    if not await asyncio.to_thread(service(request).runs.add_review, run_id, review):
+        raise Problem("Only a finished run can be reviewed.", 409)
+    await record(
+        request, who, "functional_test.reviewed", scope, "functional_test_run", run_id,
+        {"decision": body.decision, "status": run["status"]},
+    )
+    return {"run_id": run_id, "decision": body.decision}
 
 
 @router.get("/runs/{run_id}/evidence/{name}")
@@ -240,4 +400,8 @@ async def evidence(request: Request, run_id: RunId, name: str, who=Depends(READ)
     path = EVIDENCE_ROOT / run_id / name
     if not path.is_file():
         raise Problem("This evidence file is no longer on the server.", 404)
-    return FileResponse(path, media_type=EVIDENCE_TYPES[path.suffix], headers={"X-Content-Type-Options": "nosniff"})
+    return FileResponse(
+        path, media_type=EVIDENCE_TYPES[path.suffix],
+        filename=name if path.suffix == ".zip" else None,  # a trace is saved and opened locally
+        headers={"X-Content-Type-Options": "nosniff"},
+    )

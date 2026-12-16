@@ -1,6 +1,8 @@
-// The Run screen, used by a Quality Engineer in a real browser against a real API: plan, review,
-// start, watch, read the evidence, and be refused an unsupported instruction. The planning model is
-// the loopback mock. Started by backend/tests/test_functional_testing.py.
+// The Functional Testing page, used in a real browser against a real API and the real worker: a
+// Quality Engineer plans and runs a test that passes, one that fails (the server breaks that run's
+// application on purpose) and one they stop, and is refused an unsupported instruction; a Reviewer
+// reviews the failure; a QCoE Leader reads the report. The planning model is the loopback mock.
+// Started by backend/tests/test_functional_testing.py.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { chromium, expect as baseExpect } from "@playwright/test";
@@ -13,66 +15,146 @@ assert.ok(url && password, "started by the backend test only");
 assert.ok(["127.0.0.1", "localhost"].includes(new URL(url).hostname), "only a loopback application");
 
 const browser = await chromium.launch({ channel: process.env.STUDIO_BROWSER_CHANNEL || "msedge" });
-const page = await (await browser.newContext({ viewport: { width: 1360, height: 900 } })).newPage();
-page.setDefaultTimeout(20000);
 const problems = [];
-page.on("pageerror", (e) => problems.push(e.message));
-page.on("response", (r) => {
-  if (r.status() >= 500) problems.push(`${r.status()} ${new URL(r.url()).pathname}`);
-});
+let page;
 const shot = (name) =>
   shots ? page.screenshot({ path: path.join(shots, name + ".png"), fullPage: true, animations: "disabled" }) : null;
 
-try {
+/** A new person in their own browser context, on the functional testing page. */
+async function open(account, menu) {
+  page = await (await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true })).newPage();
+  page.setDefaultTimeout(20000);
+  page.on("pageerror", (e) => problems.push(e.message));
+  page.on("response", (r) => {
+    if (r.status() >= 500) problems.push(`${r.status()} ${new URL(r.url()).pathname}`);
+  });
   await page.goto(url);
-  await page.getByRole("textbox", { name: "Email" }).fill("qe@example.test");
+  await page.getByRole("textbox", { name: "Email" }).fill(account);
   await page.getByRole("textbox", { name: "Password" }).fill(password);
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
-  await page.getByRole("button", { name: "Functional tests" }).click();
-  await page.getByRole("heading", { name: "Functional tests" }).waitFor();
-  // Only the engineer's own project is offered.
-  const form = page.getByRole("region", { name: "New test" });
-  await expect(form.getByLabel("Project").locator("option")).toHaveText(["Project A1"]);
+  await page.getByRole("button", { name: menu }).click();
+  await page.getByRole("heading", { name: "Functional testing", level: 1 }).waitFor();
+}
 
-  const instruction = page.getByLabel("What should be tested?");
-  await instruction.fill("Check that a new colleague has no access until a role is assigned");
-  await page.getByRole("button", { name: "Create plan" }).click();
-  const plan = page.getByRole("region", { name: "Plan for review" });
-  await expect(plan).toContainText("Multi-user onboarding");
-  await expect(plan).toContainText("Nothing runs until you start it.");
-  await expect(page.getByRole("table", { name: "Previous functional test runs" })).toHaveCount(0);
-  await shot("1-plan");
+const region = (name) => page.getByRole("region", { name, exact: true });
+const report = () => region("Multi-user onboarding");
+const history = () => region("Test execution history");
+const steps = () => report().getByRole("progressbar").getAttribute("aria-valuenow").then(Number);
 
-  await plan.getByRole("button", { name: "Start run" }).click();
-  const report = page.getByRole("region", { name: "Multi-user onboarding" });
-  await expect(report.getByRole("button", { name: "Stop run" })).toBeVisible();
-  await expect
-    .poll(async () => Number(await report.getByRole("progressbar").getAttribute("aria-valuenow")), { timeout: 120000 })
-    .toBeGreaterThan(0);
-  await shot("2-running");
+async function plan(text) {
+  await page.getByLabel("What should be tested?").fill(text);
+  await page.getByRole("button", { name: "Generate test plan" }).click();
+}
 
-  await expect(report.getByRole("table", { name: "Acceptance criteria results" })).toBeVisible({ timeout: 240000 });
-  await expect(report).toContainText("Passed");
-  await expect(report).toContainText("11 of 11 steps");
-  await expect(report.getByRole("button", { name: "Stop run" })).toHaveCount(0);
-  await expect(report.getByRole("link", { name: "summary.json" })).toBeVisible();
-  const picture = report.getByRole("img").first();
+/** Confirm the previewed plan and wait for the run to make progress. */
+async function run() {
+  await region("Plan for review").getByRole("button", { name: "Run test" }).click();
+  await expect(report().getByRole("button", { name: "Stop test" })).toBeVisible();
+  await expect.poll(steps, { timeout: 120000 }).toBeGreaterThan(0);
+}
+
+async function finished() {
+  await expect(report().getByRole("table", { name: "Acceptance criteria results" })).toBeVisible({ timeout: 240000 });
+  await expect(report().getByRole("button", { name: "Stop test" })).toHaveCount(0);
+}
+
+async function screenshotLoads() {
+  const picture = report().getByRole("img").first();
   await picture.scrollIntoViewIfNeeded();
   await expect.poll(() => picture.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
-  await shot("3-report");
+}
 
-  await instruction.fill("Test payment refunds");
-  await page.getByRole("button", { name: "Create plan" }).click();
-  const blocked = page.getByRole("region", { name: "Blocked" });
-  await expect(blocked).toContainText("Not supported");
-  await expect(blocked).toContainText("payment refunds");
-  await expect(page.getByRole("button", { name: "Start run" })).toHaveCount(0);
-  await shot("4-blocked");
+try {
+  await open("qe@example.test", "Functional testing");
+  // Only the engineer's own project, and only an isolated environment, are offered.
+  const form = region("New test");
+  await expect(form.getByLabel("Project").locator("option")).toHaveText(["Project A1"]);
+  await expect(form.getByLabel("Testing environment").locator("option")).toHaveText(["Isolated test copy on this server"]);
+  await expect(form).toContainText("Planning spend");
+
+  // 1-3: instruction, plan, preview. Nothing has run.
+  const onboarding = "Check that a new colleague has no access until a role is assigned";
+  await plan(onboarding);
+  await expect(region("Plan for review")).toContainText("Multi-user onboarding");
+  await expect(region("Plan for review")).toContainText("Nothing runs until you confirm it.");
+  await expect(history()).toContainText("No tests yet");
+  await shot("1-plan");
+
+  // 4-6: start, live progress, results, screenshots and traces.
+  await run();
+  await shot("2-running");
+  await finished();
+  await expect(report()).toContainText("11 of 11 steps");
+  await expect(report().getByRole("link", { name: "summary.json" })).toBeVisible();
+  await screenshotLoads();
+  const download = page.waitForEvent("download");
+  await report().getByRole("link", { name: "trace-colleague.zip" }).click();
+  assert.equal((await download).suggestedFilename(), "trace-colleague.zip");
+  await shot("3-passed");
+
+  // 7: a run of a deliberately broken application fails, with its evidence.
+  await plan(onboarding);
+  await run();
+  await finished();
+  await expect(report()).toContainText("failed:");
+  await expect(report().getByRole("link", { name: "trace-colleague.zip" })).toBeVisible();
+  await screenshotLoads();
+  await shot("4-failed");
+
+  // 8: cancellation keeps what had happened.
+  await plan(onboarding);
+  await run();
+  await report().getByRole("button", { name: "Stop test" }).click();
+  await expect(report()).toContainText("Stopped by QE before it finished.", { timeout: 90000 });
+  await expect(report().getByRole("link", { name: "trace-super_user.zip" })).toBeVisible();
+  await expect(report().getByRole("button", { name: "Stop test" })).toHaveCount(0);
+  await shot("5-cancelled");
+
+  // 9: an unsupported instruction is refused, with the reason, and cannot be run.
+  await plan("Test payment refunds");
+  await expect(region("Blocked")).toContainText("Not supported");
+  await expect(region("Blocked")).toContainText("payment refunds");
+  await expect(page.getByRole("button", { name: "Run test" })).toHaveCount(0);
+  await shot("6-blocked");
+
+  // History shows each outcome.
+  for (const status of ["Passed", "Failed", "Cancelled", "Blocked"]) {
+    await history().getByRole("button", { name: status, exact: true }).click();
+    await expect(history().getByRole("table").locator("tbody tr")).toHaveCount(1);
+    await expect(history().getByRole("table").locator("tbody tr")).toContainText(status);
+  }
+  await history().getByRole("button", { name: "All", exact: true }).click();
+  await expect(history().getByRole("table").locator("tbody tr")).toHaveCount(4);
+  await expect(region("Quality report")).toContainText("50%");
+  await shot("7-history");
 
   // A phone-width screen keeps the page usable.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
-  await shot("5-narrow");
+  await shot("8-narrow");
+
+  // 10: a Reviewer reads and reviews, and cannot plan or run.
+  await open("rev@example.test", "Functional results");
+  await expect(history().getByRole("table").locator("tbody tr")).toHaveCount(4);
+  await expect(page.getByLabel("What should be tested?")).toHaveCount(0);
+  await history().getByRole("button", { name: "Failed", exact: true }).click();
+  await history().getByRole("table").locator("tbody tr").getByRole("button").click();
+  await finished();
+  await screenshotLoads();
+  await report().getByLabel("Decision").selectOption("needs_attention");
+  await report().getByLabel("Comment").fill("Registration is refused; check the server setting.");
+  await report().getByRole("button", { name: "Record review" }).click();
+  await expect(report()).toContainText("Needs attention");
+  await shot("9-review");
+
+  // A QCoE Leader sees outcomes and reviews, and no evidence.
+  await open("qcoe@example.test", "Functional test reports");
+  await expect(region("Quality report")).toContainText("Project A1");
+  await expect(region("Quality report")).toContainText("Needs attention");
+  await expect(history()).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /trace|summary|log/ })).toHaveCount(0);
+  await expect(region("Quality report").getByRole("img")).toHaveCount(0);
+  await shot("10-report");
   assert.deepEqual(problems, []);
 } catch (error) {
   await shot("failure");

@@ -12,21 +12,29 @@ from contextlib import suppress
 from datetime import timedelta
 from uuid import uuid4
 
+from ..app.budget import LEDGER, Ledger
 from ..app.rbac import resolve
 from ..app.rbac.principal import ResourceScope
 from .environment import drop_target
-from .runner import execute
-from .storage import BLOCKED, ERROR, INTERRUPTED, QUEUED, READY, Busy, RunStore, now
+from .environments import ENVIRONMENTS, ISOLATED
+from .runner import discard_raw, execute
+from .storage import BLOCKED, CANCELLED, QUEUED, READY, Busy, RunStore, now
 
 log = logging.getLogger("requirements_studio.functional_testing")
 
 PLAN_LIFETIME = timedelta(minutes=30)
 REQUIREMENTS_SEARCHED = 500
+PLANNING_LEDGER = "functional_test_planning"
+USAGE_KIND = "functional_test_plan"
 
 
 def recover(runs, mongodb_uri, organization_id):
-    """Close this owner's unfinished runs and remove the test databases they left behind."""
-    for name in runs.interrupt_stale(organization_id):
+    """Close this owner's unfinished runs and remove what they left behind: test databases, and
+    traces that were never cleaned of credentials."""
+    for run_id, name in runs.interrupt_stale(organization_id):
+        discard_raw(run_id)
+        if not name:
+            continue
         try:
             drop_target(mongodb_uri, name)
         except Exception as exc:  # recovery must not stop the application from starting
@@ -41,10 +49,16 @@ class FunctionalTests:
         self.runs = RunStore(self.uri, self.cfg.functional_results_database)
         self.queue = asyncio.Queue()  # the store admits one unfinished run at a time
         self.cancels = {}  # run_id -> threading.Event, one per unfinished run
-        self.task = self.current = self._planner = None
+        self.task = self.current = self._planner = self.ledger = None
         self.closing = False
 
     async def start(self):
+        # All planning together is held against this, as well as against the application's allowance.
+        self.ledger = Ledger(
+            self.app_store.db, self.cfg.functional_tests_plan_allowance_usd, PLANNING_LEDGER,
+            "FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD",
+        )
+        await self.ledger.open()
         await asyncio.to_thread(self.runs.setup)
         await asyncio.to_thread(recover, self.runs, self.uri, self.app_store.org_id)
         self.task = asyncio.create_task(self.loop())
@@ -72,8 +86,22 @@ class FunctionalTests:
             self._planner = Planner(self.provider, self.cfg)
         return self._planner
 
-    async def plan(self, who, instruction, project, scope):
-        """Plan one instruction and keep the result, ready or blocked, for review."""
+    async def spending(self):
+        """What planning and the whole application have spent against their allowances."""
+        rows = {
+            row["_id"]: row
+            async for row in self.app_store.db.spend_ledger.find({"_id": {"$in": [PLANNING_LEDGER, LEDGER]}})
+        }
+
+        def summary(name):
+            row = rows.get(name) or {}
+            spent = row.get("spent_usd", 0.0) + row.get("reserved_usd", 0.0)
+            return {"allowance_usd": row.get("allowance_usd"), "spent_usd": round(spent, 6)}
+
+        return {"planning": summary(PLANNING_LEDGER), "application": summary(LEDGER)}
+
+    async def plan(self, who, instruction, project, scope, environment=ISOLATED):
+        """Plan one instruction and keep the result, ready or blocked, for review. Nothing is run."""
         requirements = []
         if project and who.allows("requirements.read", scope):
             requirements = await (
@@ -91,28 +119,37 @@ class FunctionalTests:
                 .to_list()
             )
         planner = self.planner()
-        usage = None
+        plan_id = "FTP-" + uuid4().hex
+        preferences = await self.app_store.prefs()
+        usage = planner.usage(preferences, self.ledger)
         try:
-            result, usage = await planner.plan(
+            result, _ = await planner.plan(
                 instruction,
                 permitted=who.allows("functional_tests.run", scope),
                 requirements=requirements,
-                preferences=await self.app_store.prefs(),
+                preferences=preferences,
+                usage=usage,
             )
         finally:
-            if usage and usage.records:
+            # Kept even when planning is cancelled: a request that was sent may have been billed.
+            if usage.records:
                 await self.app_store.db.llm_requests.insert_many(
-                    [dict(row, kind="functional_test_plan") for row in usage.records]
+                    [
+                        dict(row, kind=USAGE_KIND, plan_id=plan_id, account_id=who.account_id,
+                             project_id=project["project_id"] if project else None)
+                        for row in usage.records
+                    ]
                 )
         created = now()
         found = result.get("plan") or {
             "scenario": None, "criteria": [], "reference_criteria": [], "explanation": "",
         }
         plan = {
-            "plan_id": "FTP-" + uuid4().hex,
+            "plan_id": plan_id,
             "organization_id": who.organization_id,
             "project_id": project["project_id"] if project else None,
             "project_name": project.get("name") if project else None,
+            "environment": {"environment_id": environment, "title": ENVIRONMENTS[environment].title},
             "requested_by": {"account_id": who.account_id, "name": who.name},
             "instruction": instruction.strip(),
             "status": BLOCKED if "blocked" in result else READY,
@@ -121,8 +158,7 @@ class FunctionalTests:
             "limits": {
                 "run_timeout_seconds": self.cfg.functional_tests_timeout_seconds,
                 "model_calls_during_run": 0,
-                "environment": "A throwaway copy of the application with its own database and synthetic "
-                "people, removed afterwards. No project record is read or changed.",
+                "environment": ENVIRONMENTS[environment].description,
             },
             "planner": planner.describe_usage(usage),
             "created_at": created,
@@ -134,25 +170,28 @@ class FunctionalTests:
 
     # Running and stopping.
 
-    async def submit(self, who, scenario, project_id=None, plan_id=None):
+    async def submit(self, who, plan):
         run = await asyncio.to_thread(
             self.runs.create,
             who.organization_id,
-            scenario,
+            plan["scenario"]["scenario_id"],
             {"account_id": who.account_id, "name": who.name},
-            project_id,
-            plan_id,
+            plan["project_id"],
+            plan["plan_id"],
+            plan["instruction"],
+            plan["environment"]["environment_id"],
         )
         self.cancels[run["run_id"]] = threading.Event()
         self.queue.put_nowait(run["run_id"])
         return run
 
     async def run_plan(self, who, plan):
-        """Claim a ready plan and queue its run. None when the plan was no longer ready."""
+        """Claim a ready plan and queue its run: the only way the API starts one. None when the plan
+        was no longer ready."""
         if not await asyncio.to_thread(self.runs.claim_plan, plan["plan_id"]):
             return None
         try:
-            run = await self.submit(who, plan["scenario"]["scenario_id"], plan["project_id"], plan["plan_id"])
+            run = await self.submit(who, plan)
         except Busy:
             await asyncio.to_thread(self.runs.release_plan, plan["plan_id"])
             raise
@@ -168,7 +207,7 @@ class FunctionalTests:
             event.set()
         # Still waiting in the queue: finish it here. Once claimed, the run stops itself.
         await asyncio.to_thread(
-            self.runs.finish, run_id, INTERRUPTED, f"Stopped by {who.name} before it started.", only=(QUEUED,)
+            self.runs.finish, run_id, CANCELLED, f"Stopped by {who.name} before it started.", only=(QUEUED,)
         )
         return True
 
@@ -204,7 +243,7 @@ class FunctionalTests:
                     continue
                 if not await self.authorized(run):
                     await asyncio.to_thread(
-                        self.runs.finish, run_id, ERROR, "Access was withdrawn before the run started."
+                        self.runs.finish, run_id, BLOCKED, "Access was withdrawn before the run started."
                     )
                     continue
                 self.current = asyncio.ensure_future(
@@ -216,7 +255,7 @@ class FunctionalTests:
             except Exception:
                 log.exception("functional test worker failed")
                 with suppress(Exception):
-                    await asyncio.to_thread(self.runs.finish, run_id, ERROR, "The test worker failed.")
+                    await asyncio.to_thread(self.runs.finish, run_id, BLOCKED, "The test worker failed.")
             finally:
                 self.current = None
                 self.cancels.pop(run_id, None)

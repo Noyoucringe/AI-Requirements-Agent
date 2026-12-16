@@ -4,7 +4,7 @@ import { setCsrf } from "./api";
 import { permissionsOf, type AccessMe } from "./access/model";
 import { visiblePages } from "./access/route";
 import { workspaceFor } from "./workspaces/registry";
-import { FunctionalTests, type Plan, type Run } from "./functional/FunctionalTests";
+import { FunctionalTests, type HistoryEntry, type Plan, type Report, type Run } from "./functional/FunctionalTests";
 
 afterEach(() => {
   cleanup();
@@ -42,6 +42,7 @@ const steps = [
 const plan = (over: Partial<Plan> = {}): Plan => ({
   plan_id: "FTP-1",
   project_name: "Library Catalogue",
+  environment: { environment_id: "isolated", title: "Isolated throwaway copy" },
   instruction: "Check onboarding",
   status: "ready",
   blocked: null,
@@ -50,7 +51,7 @@ const plan = (over: Partial<Plan> = {}): Plan => ({
   reference_criteria: [{ requirement_id: "REQ-1", version: 2, title: "Wait", ref: "AC-1", text: "Then they wait." }],
   explanation: "Onboarding covers it.",
   limits: { run_timeout_seconds: 300, environment: "A throwaway copy." },
-  planner: { model: "test-model", requests: 1, tokens: 100 },
+  planner: { model: "test-model", requests: 2, retries: 1, tokens: 100, cost_usd: 0.0012 },
   ...over,
 });
 const run = (over: Partial<Run> = {}): Run => ({
@@ -58,6 +59,7 @@ const run = (over: Partial<Run> = {}): Run => ({
   project_id: "P1",
   scenario: "onboarding",
   title: "Multi-user onboarding",
+  instruction: "Check onboarding",
   status: "running",
   summary: "",
   requested_by: { name: "Quinn" },
@@ -67,12 +69,46 @@ const run = (over: Partial<Run> = {}): Run => ({
   checks: [],
   criteria: [],
   evidence: [],
+  reviews: [],
   can_stop: true,
+  can_review: false,
   stop_requested_by: null,
   ...over,
 });
+const entry = (over: Partial<HistoryEntry> = {}): HistoryEntry => ({
+  kind: "run",
+  id: "FTR-1",
+  project_id: "P1",
+  project_name: "Library Catalogue",
+  title: "Multi-user onboarding",
+  instruction: "Check onboarding",
+  status: "running",
+  summary: "",
+  requested_by: "Quinn",
+  requested_at: "2026-12-16T10:00:00Z",
+  review: null,
+  blocked: null,
+  ...over,
+});
+const report: Report = {
+  totals: { passed: 3, failed: 1, blocked: 2, cancelled: 1 },
+  pass_rate: 0.75,
+  projects: [{ project_id: "P1", project_name: "Library Catalogue", counts: { passed: 3, failed: 1 }, pass_rate: 0.75 }],
+  results: [
+    {
+      run_id: "FTR-9",
+      project_name: "Library Catalogue",
+      title: "Multi-user onboarding",
+      status: "failed",
+      summary: "Step 'The colleague registers' failed.",
+      requested_at: "2026-12-16T10:00:00Z",
+      criteria: [{ criterion_id: "ONB-AC2", text: "Registration grants nothing.", verdict: "failed" }],
+      review: null,
+    },
+  ],
+};
 
-function serve(opts: { plan?: Plan; runs?: Run[]; rows?: Run[] }) {
+function serve(opts: { plan?: Plan; runs?: Run[]; history?: HistoryEntry[] } = {}) {
   const queue = [...(opts.runs ?? [run()])];
   const calls: { url: string; method: string; body?: unknown; csrf?: string }[] = [];
   vi.stubGlobal(
@@ -81,10 +117,17 @@ function serve(opts: { plan?: Plan; runs?: Run[]; rows?: Run[] }) {
       const method = init?.method ?? "GET";
       const headers = (init?.headers ?? {}) as Record<string, string>;
       calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined, csrf: headers["X-CSRF-Token"] });
+      if (url === "/api/functional-tests/config")
+        return Response.json({
+          environments: [{ environment_id: "isolated", title: "Isolated test copy on this server", description: "A throwaway copy.", unavailable: "" }],
+          spending: { planning: { allowance_usd: 1, spent_usd: 0.0012 }, application: { allowance_usd: 5, spent_usd: 1 } },
+        });
       if (url === "/api/functional-tests/plans") return Response.json(opts.plan ?? plan(), { status: 201 });
       if (url.endsWith("/plans/FTP-1/run")) return Response.json({ run_id: "FTR-1", status: "queued" }, { status: 202 });
       if (url.endsWith("/stop")) return Response.json({ run_id: "FTR-1", stopping: true }, { status: 202 });
-      if (url === "/api/functional-tests/runs") return Response.json(opts.rows ?? []);
+      if (url.endsWith("/review")) return Response.json({ run_id: "FTR-1" }, { status: 201 });
+      if (url === "/api/functional-tests/history") return Response.json(opts.history ?? []);
+      if (url === "/api/functional-tests/report") return Response.json(report);
       if (url === "/api/functional-tests/runs/FTR-1") return Response.json(queue.length > 1 ? queue.shift() : queue[0]);
       return Response.json({ detail: "Not found." }, { status: 404 });
     }),
@@ -92,46 +135,64 @@ function serve(opts: { plan?: Plan; runs?: Run[]; rows?: Run[] }) {
   return calls;
 }
 
-async function createPlan() {
-  fireEvent.change(screen.getByLabelText("What should be tested?"), { target: { value: "Check onboarding" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create plan" }));
-}
-
-describe("functional tests page", () => {
-  it("is offered only when the server runs the feature and the role holds the permission", () => {
-    const def = workspaceFor("quality_engineer")!;
-    const keys = (value: AccessMe) => visiblePages(def, permissionsOf(value, def.role)).map((p) => p.key);
-    expect(keys(me())).toContain("functional");
-    expect(keys(me({ features: { functional_tests: false } }))).not.toContain("functional");
-    expect(keys(me({ memberships: [] }))).not.toContain("functional");
-    expect(workspaceFor("business_analyst")!.pages.some((p) => p.key === "functional")).toBe(false);
+/** The same person holding only the given permissions on the project. */
+const holding = (role: string, permissions: string[]) =>
+  me({
+    memberships: [{ membership_id: "M", role_id: role, role_label: role, scope_type: "project", scope_id: "P1", permissions }],
+    capabilities: {
+      organization: [],
+      portfolios: [],
+      projects: [{ project_id: "P1", name: "Library Catalogue", portfolio_id: null, lifecycle_status: "active", unassigned: true, permissions }],
+    },
   });
 
-  it("shows the plan for review and runs nothing until it is started", async () => {
+async function createPlan() {
+  fireEvent.change(screen.getByLabelText("What should be tested?"), { target: { value: "Check onboarding" } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate test plan" }));
+}
+
+describe("functional testing page", () => {
+  it("is offered only when the server runs the feature and the role holds a permission for it", () => {
+    const keys = (role: string, value: AccessMe) =>
+      visiblePages(workspaceFor(role)!, permissionsOf(value, role)).map((p) => p.key);
+    expect(keys("quality_engineer", me())).toContain("functional");
+    expect(keys("quality_engineer", me({ features: { functional_tests: false } }))).not.toContain("functional");
+    expect(keys("quality_engineer", me({ memberships: [] }))).not.toContain("functional");
+    for (const role of ["business_analyst", "project_member", "portfolio_owner", "organization_user", "reviewer", "qcoe_leader"]) {
+      expect(keys(role, holding(role, ["requirements.read"]))).not.toContain("functional");
+      expect(keys(role, holding(role, ["functional_tests.read"]))).toContain("functional");
+    }
+    expect(keys("qcoe_leader", holding("qcoe_leader", ["functional_tests.report"]))).toContain("functional");
+  });
+
+  it("shows the plan for review and runs nothing until it is confirmed", async () => {
     setCsrf("token");
-    const calls = serve({ runs: [run()] });
+    const calls = serve();
     render(<FunctionalTests me={me()} />);
-    expect(screen.getByRole("button", { name: "Create plan" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Generate test plan" })).toHaveProperty("disabled", true);
+    await screen.findByRole("option", { name: "Isolated test copy on this server" });
+    expect(screen.getByText(/Planning spend \$0.0012 of \$1.00 allowed/)).toBeTruthy();
     await createPlan();
     const preview = await screen.findByRole("region", { name: "Plan for review" });
     expect(within(preview).getByText("The colleague registers")).toBeTruthy();
     expect(within(preview).getByText("Asked for")).toBeTruthy();
     expect(within(preview).getByText(/This run does not verify them/)).toBeTruthy();
+    expect(within(preview).getByText(/2 requests · 1 retried · 100 tokens · about \$0.0012/)).toBeTruthy();
     expect(calls.find((c) => c.url === "/api/functional-tests/plans")).toMatchObject({
       method: "POST",
       csrf: "token",
-      body: { instruction: "Check onboarding", project_id: "P1" },
+      body: { instruction: "Check onboarding", environment_id: "isolated", project_id: "P1" },
     });
     expect(calls.some((c) => c.url.endsWith("/run"))).toBe(false);
 
-    fireEvent.click(within(preview).getByRole("button", { name: /Start run/ }));
-    const report = await screen.findByRole("region", { name: "Multi-user onboarding" });
-    expect(within(report).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
-    fireEvent.click(within(report).getByRole("button", { name: /Stop run/ }));
+    fireEvent.click(within(preview).getByRole("button", { name: /Run test/ }));
+    const shown = await screen.findByRole("region", { name: "Multi-user onboarding" });
+    expect(within(shown).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
+    fireEvent.click(within(shown).getByRole("button", { name: /Stop test/ }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/functional-tests/runs/FTR-1/stop" && c.method === "POST")).toBe(true));
   });
 
-  it("states why an instruction is blocked and offers no way to start it", async () => {
+  it("states why an instruction is blocked and offers no way to run it", async () => {
     serve({
       plan: plan({
         status: "blocked",
@@ -146,10 +207,10 @@ describe("functional tests page", () => {
     const blocked = await screen.findByRole("region", { name: "Blocked" });
     expect(within(blocked).getByRole("alert").textContent).toContain("Not supported");
     expect(within(blocked).getByText("refunds")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Start run/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Run test/ })).toBeNull();
   });
 
-  it("picks up a run in progress and shows the evidence report when it finishes", async () => {
+  it("picks up a run in progress and shows screenshots and traces when it finishes", async () => {
     const finished = run({
       status: "passed",
       can_stop: false,
@@ -160,17 +221,82 @@ describe("functional tests page", () => {
       ],
       criteria: [{ criterion_id: "ONB-AC1", text: "A visitor sees only sign-in.", verdict: "passed" }],
       checks: [{ check: "no model was called", passed: true, detail: "" }],
-      evidence: [{ name: "01-a.png", bytes: 1 }, { name: "summary.json", bytes: 2 }],
+      evidence: [{ name: "01-a.png", bytes: 1 }, { name: "summary.json", bytes: 2 }, { name: "trace-colleague.zip", bytes: 2_097_152 }],
     });
-    serve({ runs: [run(), finished], rows: [run()] });
+    serve({ runs: [run(), finished], history: [entry()] });
     render(<FunctionalTests me={me()} />);
-    const report = await screen.findByRole("region", { name: "Multi-user onboarding" });
-    expect(within(report).queryByRole("img")).toBeNull();
-    await waitFor(() => expect(within(report).getByText(/Database checks: 1 of 1 passed/)).toBeTruthy(), { timeout: 4000 });
-    expect(within(report).getByRole("img").getAttribute("src")).toBe("/api/functional-tests/runs/FTR-1/evidence/01-a.png");
-    expect(within(report).getByRole("link", { name: "summary.json" }).getAttribute("href")).toBe(
+    const shown = await screen.findByRole("region", { name: "Multi-user onboarding" });
+    expect(within(shown).queryByRole("img")).toBeNull();
+    await waitFor(() => expect(within(shown).getByText(/Database checks: 1 of 1 passed/)).toBeTruthy(), { timeout: 4000 });
+    expect(within(shown).getByRole("img").getAttribute("src")).toBe("/api/functional-tests/runs/FTR-1/evidence/01-a.png");
+    expect(within(shown).getByRole("link", { name: "summary.json" }).getAttribute("href")).toBe(
       "/api/functional-tests/runs/FTR-1/evidence/summary.json",
     );
-    expect(within(report).queryByRole("button", { name: /Stop run/ })).toBeNull();
+    expect(within(shown).getByRole("link", { name: "trace-colleague.zip" }).getAttribute("download")).toBe("trace-colleague.zip");
+    expect(within(shown).getByText("2.0 MB")).toBeTruthy();
+    expect(within(shown).queryByRole("button", { name: /Stop test/ })).toBeNull();
+  });
+
+  it("lists history by status, with the reason a refused instruction was blocked", async () => {
+    serve({
+      history: [
+        entry({ status: "passed" }),
+        entry({ id: "FTR-2", status: "cancelled", instruction: "Stopped one" }),
+        entry({
+          kind: "plan",
+          id: "FTP-9",
+          title: "Not planned",
+          status: "blocked",
+          instruction: "Refund something",
+          summary: "No scenario covers refunds.",
+          blocked: { reason: "unsupported", message: "No scenario covers refunds.", question: "", unsupported: ["refunds"] },
+        }),
+      ],
+    });
+    render(<FunctionalTests me={me()} />);
+    const history = await screen.findByRole("region", { name: "Test execution history" });
+    await within(history).findByText("Refund something");
+    fireEvent.click(within(history).getByRole("button", { name: "Blocked" }));
+    expect(within(history).queryByText("Stopped one")).toBeNull();
+    fireEvent.click(within(within(history).getByRole("table")).getAllByRole("button")[0]);
+    expect(within(history).getByText(/Not covered: refunds/)).toBeTruthy();
+    fireEvent.click(within(history).getByRole("button", { name: "Failed" }));
+    expect(within(history).getByText("No failed tests")).toBeTruthy();
+  });
+
+  it("lets a reviewer review a result but not plan or run one", async () => {
+    setCsrf("token");
+    const finished = run({ status: "failed", can_stop: false, can_review: true, summary: "Step failed." });
+    const calls = serve({ runs: [finished], history: [entry({ status: "failed" })] });
+    render(<FunctionalTests me={holding("reviewer", ["functional_tests.read", "functional_tests.review"])} />);
+    const history = await screen.findByRole("region", { name: "Test execution history" });
+    fireEvent.click(await within(history).findByRole("button", { name: /2026/ }));
+    const shown = await screen.findByRole("region", { name: "Multi-user onboarding" });
+    expect(screen.queryByLabelText("What should be tested?")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Run test|Stop test/ })).toBeNull();
+    fireEvent.change(within(shown).getByLabelText("Decision"), { target: { value: "needs_attention" } });
+    const record = within(shown).getByRole("button", { name: "Record review" });
+    expect(record).toHaveProperty("disabled", true); // a comment says what needs attention
+    fireEvent.change(within(shown).getByLabelText("Comment"), { target: { value: "Check step two." } });
+    fireEvent.click(record);
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.endsWith("/review"))).toMatchObject({
+        csrf: "token",
+        body: { decision: "needs_attention", comment: "Check step two." },
+      }),
+    );
+    expect(calls.some((c) => c.url.endsWith("/config"))).toBe(false);
+  });
+
+  it("gives a report-only role outcomes and nothing that leads to evidence", async () => {
+    const calls = serve();
+    render(<FunctionalTests me={holding("qcoe_leader", ["functional_tests.report"])} />);
+    const quality = await screen.findByRole("region", { name: "Quality report" });
+    expect((await within(quality).findAllByText("75%")).length).toBe(2);
+    expect(within(quality).getByText(/Registration grants nothing/)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Test execution history" })).toBeNull();
+    expect(screen.queryByLabelText("What should be tested?")).toBeNull();
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    expect(calls.map((c) => c.url)).toEqual(["/api/functional-tests/report"]);
   });
 });

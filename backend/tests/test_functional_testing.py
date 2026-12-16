@@ -4,13 +4,17 @@ Inference is the loopback mock and identities are synthetic. The end-to-end test
 application and real browsers; they are skipped when the client is not built or Node is absent.
 """
 
+import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import threading
 import time
+import zipfile
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 import uvicorn
@@ -126,8 +130,8 @@ def test_a_run_passes_only_when_every_step_and_check_passes():
     assert runner.judge(scenario, steps, result, checks)[0] == storage.PASSED
     broken = [*steps[:-1], {**steps[-1], "status": "failed", "error": "boom"}]
     assert runner.judge(scenario, broken, result, checks)[0] == storage.FAILED
-    assert runner.judge(scenario, steps[:-1], result, checks)[0] == storage.ERROR  # a step never ran
-    assert runner.judge(scenario, steps, None, checks)[0] == storage.ERROR  # the script died
+    assert runner.judge(scenario, steps[:-1], result, checks)[0] == storage.BLOCKED  # a step never ran
+    assert runner.judge(scenario, steps, None, checks)[0] == storage.BLOCKED  # the script died
     assert runner.judge(scenario, steps, {**result, "page_errors": ["x"]}, checks)[0] == storage.FAILED
     assert runner.judge(scenario, steps, {**result, "server_errors": ["x"]}, checks)[0] == storage.FAILED
     assert runner.judge(scenario, steps, result, [{"check": "c", "passed": False}])[0] == storage.FAILED
@@ -142,11 +146,13 @@ def test_runs_move_only_forward_and_one_at_a_time(results):
     other = store.create("org-b", "onboarding", who)  # each owner has its own slot
     assert store.start(first["run_id"], "db-a") and not store.start(first["run_id"], "db-a")
 
-    assert store.interrupt_stale("org-a") == ["db-a"]
-    assert store.get(first["run_id"])["status"] == storage.INTERRUPTED
+    assert not store.add_review(first["run_id"], {"decision": "accepted"})  # not finished yet
+    assert store.interrupt_stale("org-a") == [(first["run_id"], "db-a")]
+    assert store.get(first["run_id"])["status"] == storage.BLOCKED
     assert store.get(other["run_id"])["status"] == storage.QUEUED  # another owner's run is untouched
     assert not store.finish(first["run_id"], storage.PASSED, "too late")
-    assert store.get(first["run_id"])["status"] == storage.INTERRUPTED
+    assert store.get(first["run_id"])["status"] == storage.BLOCKED
+    assert store.add_review(first["run_id"], {"decision": "accepted"})
     assert store.create("org-a", "onboarding", who)["status"] == storage.QUEUED
     assert store.get(first["run_id"], "org-b") is None
 
@@ -158,7 +164,7 @@ def test_an_environment_that_cannot_start_is_an_error_not_a_pass(results, monkey
     run = store.create("org", "onboarding", {"account_id": None, "name": "test"})
     before = databases(uri)
     final = runner.execute(store, run["run_id"], uri, 60)
-    assert final["status"] == storage.ERROR and "not built" in final["summary"]
+    assert final["status"] == storage.BLOCKED and "not built" in final["summary"]
     assert databases(uri) <= before
 
 
@@ -187,35 +193,43 @@ def test_only_permitted_people_can_start_and_read_runs(provider_server, monkeypa
         """Stands in for the browser run: this test is about who may ask for one."""
         store.start(run_id, None)
         release.wait(30)
-        store.finish(run_id, storage.ERROR, "not executed by this test")
+        store.finish(run_id, storage.BLOCKED, "not executed by this test")
 
     monkeypatch.setattr(service, "execute", held)
     with enabled_world(provider_server[0]) as world:
         assert not [route for route in unguarded(world.client.app) if BASE in route]
-        su = world.user("su")
+        su, qe = world.user("su"), world.user("qe")
         assert [s["scenario_id"] for s in su.get(BASE + "/scenarios").json()] == ["onboarding"]
+        ask = {"instruction": "Check onboarding", "project_id": world.ids["PA1"]}
         for key in ("ba", "po", "ou", "qcoe", "rev", "mem", "outsider"):
             person = world.user(key)
-            assert person.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 403, key
-            assert person.get(BASE + "/runs").status_code == 403, key
-        # A Quality Engineer is scoped to a project: not the organization, and not another project.
-        qe = world.user("qe")
-        assert qe.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 403
-        other = {"scenario": "onboarding", "project_id": world.ids["PB1"]}
-        assert qe.post(BASE + "/runs", json=other).status_code == 404
+            assert person.post(BASE + "/plans", json=ask).status_code == 403, key
+            assert person.get(BASE + "/config").status_code == 403, key
+        for key in ("ba", "po", "ou", "qcoe", "mem", "outsider"):
+            assert world.user(key).get(BASE + "/runs").status_code == 403, key
         assert qe.get(BASE + "/runs").json() == []
         world.client.cookies.clear()
         assert world.client.get(BASE + "/runs").status_code == 401
         world.client.cookies.update(su.cookies)
-        assert world.client.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 403  # no CSRF
+        assert world.client.post(BASE + "/plans", json=ask).status_code == 403  # no CSRF
 
-        assert su.post(BASE + "/runs", json={"scenario": "other"}).status_code == 422
-        extra = su.post(BASE + "/runs", json={"scenario": "onboarding", "url": "https://example.com"})
+        # Nothing starts a run but the confirmation of a plan.
+        assert su.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 405
+        extra = su.post(BASE + "/plans", json={"instruction": "Check onboarding", "url": "https://example.com"})
         assert extra.status_code == 422
-        started = su.post(BASE + "/runs", json={"scenario": "onboarding"})
+        elsewhere = su.post(BASE + "/plans", json={"instruction": "x", "environment_id": "production"})
+        assert elsewhere.status_code == 422 and "Unknown test environment" in elsewhere.text
+        assert not provider_server[1]["plan_requests"]  # refused before a model was asked
+        made = su.post(BASE + "/plans", json={"instruction": "Check onboarding"})
+        assert made.status_code == 201 and made.json()["status"] == "ready", made.text
+        assert made.json()["environment"]["environment_id"] == "isolated"
+        assert su.get(BASE + "/runs").json() == []  # planning runs nothing
+        started = su.post(f"{BASE}/plans/{made.json()['plan_id']}/run")
         assert started.status_code == 202, started.text
         run_id = started.json()["run_id"]
-        assert su.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 409
+        second = su.post(BASE + "/plans", json={"instruction": "Check onboarding"}).json()["plan_id"]
+        assert su.post(f"{BASE}/plans/{second}/run").status_code == 409  # one at a time
+        assert su.get(f"{BASE}/plans/{second}").json()["status"] == "ready"  # and the plan is not used up
         assert world.count("audit_logs", {"action": "functional_test.requested", "resource_id": run_id}) == 1
         assert su.get(f"{BASE}/runs/{run_id}/evidence/summary.json").status_code == 404  # not in the manifest
         assert su.get(f"{BASE}/runs/FTR-{'0' * 32}").status_code == 404
@@ -223,6 +237,47 @@ def test_only_permitted_people_can_start_and_read_runs(provider_server, monkeypa
 
 
 # --- the real thing -----------------------------------------------------------------------------
+
+
+def plan_and_run(person, project_id=None):
+    """The only route to a run: a plan, then its confirmation."""
+    body = {"instruction": "Check onboarding", **({"project_id": project_id} if project_id else {})}
+    made = person.post(BASE + "/plans", json=body)
+    assert made.status_code == 201 and made.json()["status"] == "ready", made.text
+    started = person.post(f"{BASE}/plans/{made.json()['plan_id']}/run")
+    assert started.status_code == 202, started.text
+    return started.json()["run_id"]
+
+
+def kept_text(run_id):
+    """Every byte a run left behind, traces unpacked."""
+    for path in (runner.EVIDENCE_ROOT / run_id).rglob("*"):
+        if path.suffix == ".zip":
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    yield f"{path.name}:{name}", archive.read(name)
+        elif path.is_file():
+            yield path.name, path.read_bytes()
+
+
+def assert_no_credentials(run_id, password):
+    for name, data in kept_text(run_id):
+        assert password.encode() not in data, name
+        for cookie in re.findall(rb"qcoe_session=([^;\s\"'\\,]+)", data):
+            assert cookie == b"[redacted]", name
+        if name.endswith(".network"):
+            for line in data.decode("utf-8").splitlines():
+                for part in ("request", "response"):
+                    for header in (json.loads(line).get("snapshot") or {}).get(part, {}).get("headers", []):
+                        if header["name"].lower() in {"cookie", "set-cookie", "x-csrf-token", "authorization"}:
+                            assert header["value"] == "[redacted]", (name, header["name"])
+
+
+def fixed_password(monkeypatch):
+    """A password the test knows, so it can look for it in what was kept."""
+    value = "Sentinel-" + environment.uuid4().hex
+    monkeypatch.setattr(runner, "secrets", SimpleNamespace(token_urlsafe=lambda size=None: value))
+    return value
 
 
 def wait_for(person, run_id, seconds=300):
@@ -237,12 +292,13 @@ def wait_for(person, run_id, seconds=300):
 
 @browser
 @pytest.mark.explicit_scope
-def test_multi_user_onboarding_runs_end_to_end(provider_server):
+def test_multi_user_onboarding_runs_end_to_end(provider_server, monkeypatch):
+    password = fixed_password(monkeypatch)
     with enabled_world(provider_server[0]) as world:
         uri = world.cfg.mongodb_uri.get_secret_value()
         accounts, memberships = world.count("accounts"), world.count("memberships")
         su = world.user("su")
-        run = wait_for(su, su.post(BASE + "/runs", json={"scenario": "onboarding"}).json()["run_id"])
+        run = wait_for(su, plan_and_run(su))
 
         assert run["status"] == storage.PASSED, run["summary"]
         assert [s["step_id"] for s in run["steps"]] == list(SCENARIOS["onboarding"].step_ids)
@@ -254,6 +310,13 @@ def test_multi_user_onboarding_runs_end_to_end(provider_server):
         picture = next(n for n in sorted(names) if n.endswith(".png"))
         served = su.get(f"{BASE}/runs/{run['run_id']}/evidence/{picture}")
         assert served.status_code == 200 and served.content.startswith(b"\x89PNG")
+        traces = {n for n in names if n.endswith(".zip")}
+        assert traces == {"trace-super_user.zip", "trace-colleague.zip", "trace-third_person.zip"}
+        trace = su.get(f"{BASE}/runs/{run['run_id']}/evidence/trace-colleague.zip")
+        assert trace.headers["content-type"] == "application/zip"
+        assert "attachment" in trace.headers["content-disposition"]
+        assert not (runner.EVIDENCE_ROOT / run["run_id"] / runner.RAW).exists()
+        assert_no_credentials(run["run_id"], password)
         assert world.user("ba").get(f"{BASE}/runs/{run['run_id']}/evidence/{picture}").status_code == 403
 
         # The run had a database of its own, which is gone; the product data is as it was.
@@ -274,6 +337,7 @@ def test_a_broken_application_fails_the_run_with_evidence(results):
         assert steps["colleague_registers"]["status"] == "failed"
         assert "super_user_assigns_role" not in steps  # nothing runs past a failed step
         assert any("failure-colleague_registers-colleague" in row["name"] for row in final["evidence"])
+        assert any(row["name"] == "trace-colleague.zip" for row in final["evidence"])
         assert final["target_database"] not in databases(uri)
     finally:
         shutil.rmtree(runner.EVIDENCE_ROOT / run["run_id"], ignore_errors=True)
@@ -283,21 +347,26 @@ def test_a_broken_application_fails_the_run_with_evidence(results):
 @pytest.mark.parametrize(
     "how, expected, message",
     [
-        ("cancel", storage.INTERRUPTED, "stopped before"),
-        ("during start-up", storage.INTERRUPTED, "stopped before"),
-        ("timeout", storage.ERROR, "time limit"),
+        ("cancel", storage.CANCELLED, "Stopped by Quinn"),
+        ("shutdown", storage.BLOCKED, "application stopped"),
+        ("during start-up", storage.BLOCKED, "application stopped"),
+        ("timeout", storage.BLOCKED, "time limit"),
     ],
 )
-def test_a_run_stopped_part_way_is_recorded_and_cleaned_up(results, how, expected, message):
+def test_a_run_stopped_part_way_is_recorded_and_cleaned_up(results, monkeypatch, how, expected, message):
+    password = fixed_password(monkeypatch)
     store, uri = results
     run = store.create("org", "onboarding", {"account_id": None, "name": "test"})
     cancel = threading.Event()
-    if how == "cancel":
+    if how in ("cancel", "shutdown"):
         record = store.add_step
 
         def cancel_after_first_step(run_id, step):
             record(run_id, step)
-            cancel.set()
+            if step["status"] == "passed":
+                if how == "cancel":
+                    store.request_stop(run_id, {"account_id": "x", "name": "Quinn"})
+                cancel.set()
 
         store.add_step = cancel_after_first_step
     elif how == "during start-up":
@@ -306,7 +375,15 @@ def test_a_run_stopped_part_way_is_recorded_and_cleaned_up(results, how, expecte
     try:
         assert final["status"] == expected and message in final["summary"], final["summary"]
         assert final["target_database"] not in databases(uri)
-        assert {s["status"] for s in store.steps_of(run["run_id"])} <= {"passed", "stopped"}
+        steps = store.steps_of(run["run_id"])
+        assert {s["status"] for s in steps} <= {"passed", "stopped"}
+        if how in ("cancel", "shutdown"):
+            # What had happened is kept: the steps, a screenshot and a trace, without credentials.
+            names = {row["name"] for row in final["evidence"]}
+            assert "trace-super_user.zip" in names and any(n.endswith(".png") for n in names), names
+            assert steps[0]["status"] == "passed" and final["criteria"]
+            assert_no_credentials(run["run_id"], password)
+        assert not (runner.EVIDENCE_ROOT / run["run_id"] / runner.RAW).exists()
         assert store.create("org", "onboarding", {"account_id": None, "name": "test"})  # the slot is free
     finally:
         shutil.rmtree(runner.EVIDENCE_ROOT / run["run_id"], ignore_errors=True)
@@ -314,16 +391,24 @@ def test_a_run_stopped_part_way_is_recorded_and_cleaned_up(results, how, expecte
 
 @browser
 @pytest.mark.explicit_scope
-def test_the_run_screen_plans_runs_and_reports(provider_server, tmp_path):
-    """A Quality Engineer uses the built client: the whole path, from instruction to evidence.
+def test_the_run_screen_plans_runs_and_reports(provider_server, tmp_path, monkeypatch):
+    """Real people use the built client: a run that passes, one that fails against a deliberately
+    broken application, one that is stopped, an instruction that is refused, then a review and a report.
 
     Set STUDIO_UI_SCREENSHOTS to a folder to keep pictures of each stage.
     """
     url, state = provider_server
-    state["plan"] = [
-        {"decision": "match", "scenario_ids": ["onboarding"], "explanation": "Onboarding covers this."},
-        {"decision": "unsupported", "unsupported_requests": ["payment refunds"]},
-    ]
+    match = {"decision": "match", "scenario_ids": ["onboarding"], "explanation": "Onboarding covers this."}
+    state["plan"] = [match, match, match, {"decision": "unsupported", "unsupported_requests": ["payment refunds"]}]
+    real, started = service.execute, []
+
+    def second_is_broken(store, run_id, uri, timeout, cancel):
+        """The second run is of an application with self-registration switched off."""
+        started.append(run_id)
+        options = {"self_registration": False} if len(started) == 2 else None
+        return real(store, run_id, uri, timeout, cancel, options)
+
+    monkeypatch.setattr(service, "execute", second_is_broken)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
@@ -344,15 +429,17 @@ def test_the_run_screen_plans_runs_and_reports(provider_server, tmp_path):
                 time.sleep(0.05)
             script = subprocess.run(
                 [shutil.which("node"), str(ROOT / "frontend" / "tests" / "functional-ui.mjs"), origin],
-                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=420,
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                 env=dict(os.environ, STUDIO_TEST_PASSWORD=PASSWORD,
                          STUDIO_TEST_EVIDENCE=os.environ.get("STUDIO_UI_SCREENSHOTS", "")),
             )
             assert script.returncode == 0, script.stderr[-3000:]
             with MongoClient(uri) as mongo:
                 runs = list(mongo[cfg.functional_results_database].functional_test_runs.find())
-            assert [r["status"] for r in runs] == [storage.PASSED], runs
-            shutil.rmtree(runner.EVIDENCE_ROOT / runs[0]["run_id"], ignore_errors=True)
+            assert [r["status"] for r in runs] == [storage.PASSED, storage.FAILED, storage.CANCELLED], runs
+            assert [r["decision"] for r in runs[1]["reviews"]] == ["needs_attention"]
+            for row in runs:
+                shutil.rmtree(runner.EVIDENCE_ROOT / row["run_id"], ignore_errors=True)
         finally:
             if server:
                 server.should_exit = True

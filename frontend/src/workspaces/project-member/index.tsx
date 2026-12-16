@@ -1,4 +1,4 @@
-import { Activity, CheckSquare, FileText, FolderTree, LayoutDashboard, Lock, TestTube2, User, Briefcase } from "lucide-react";
+import { CirclePlay, Activity, CheckSquare, FileText, FolderTree, LayoutDashboard, Lock, TestTube2, User, Briefcase } from "lucide-react";
 import { MemberDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
@@ -21,6 +21,7 @@ export const projectMember: WorkspaceDef = {
     { key: "activity", label: "Project activity", group: "Workspace", icon: Activity, anyOf: ["projects.read"], purpose: "Recent changes in your projects.", actions: [] },
     { key: "reqs", label: "Requirements", group: "Project content", icon: FileText, native: "approved", anyOf: ["requirements.read"], purpose: "Requirements you may read. Only Business Analysts edit them.", actions: [] },
     { key: "tests", label: "Test artifacts", group: "Project content", icon: TestTube2, view: { kind: "testdesign", panel: "tests" }, anyOf: ["test_scenarios.read", "test_cases.read"], purpose: "Test scenarios and cases you may read.", actions: [] },
+    { key: "functional", label: "Functional testing", group: "Project content", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.read", "functional_tests.report"], purpose: "Results of functional tests of the application.", actions: [] },
     { key: "profile", label: "Profile & access", group: "Account", icon: User, native: "account", purpose: "Your account, role and access.", actions: [] },
     { key: "pusers", label: "Project users", group: "Account", icon: Lock, locked: "Seeing and managing project users is not part of the Project Member role.", purpose: "", actions: [] },
   ],

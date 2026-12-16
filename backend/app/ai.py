@@ -176,6 +176,8 @@ class Usage:
         self.records = []
         # Set by the caller: limits for this operation, retrieval metrics and skipped work.
         self.budget = None
+        # A further cumulative allowance for this kind of operation, besides the application's.
+        self.ledger = None
         self.retrieval = None
         self.incomplete = []
 
@@ -360,6 +362,7 @@ class Provider:
         reasoning = {"extra_body": {"thinking": {"type": mode}}} if mode else {}
         rate = spending.rates(self.cfg, target)
         limits = getattr(usage, "budget", None)
+        ledgers = [ledger for ledger in (self.ledger, getattr(usage, "ledger", None)) if ledger]
         spent = {"cost": None}
         state = {
             "attempts": 0,
@@ -410,15 +413,22 @@ class Provider:
             size = estimate_tokens(sum(len(m["content"]) for m in messages))
             estimate = spending.cost(rate, 0, size, target.token_budget) if rate else None
             held = limits.reserve(size + target.token_budget, estimate) if limits else None
-            ledger = await self.ledger.reserve(estimate) if self.ledger else None
-            return held, ledger, estimate
+            taken = []
+            try:
+                for ledger in ledgers:
+                    taken.append((ledger, await ledger.reserve(estimate)))
+            except Problem:
+                for ledger, amount in taken:  # nothing is sent, so nothing was spent
+                    await ledger.settle(amount, 0.0)
+                raise
+            return held, taken, estimate
 
         async def settle(reserved, used, actual):
-            held, ledger, estimate = reserved
+            held, taken, estimate = reserved
             if limits:
                 limits.settle(held, used, actual)
-            if self.ledger:
-                await self.ledger.settle(ledger, actual)
+            for ledger, amount in taken:
+                await ledger.settle(amount, actual)
             charged = estimate if actual is None else actual
             if charged is not None:
                 spent["cost"] = (spent["cost"] or 0.0) + charged

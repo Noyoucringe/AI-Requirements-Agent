@@ -158,11 +158,13 @@ class Settings(BaseSettings):
     functional_tests_enabled: bool = False
     functional_tests_database: str = Field("", max_length=63, pattern=r"^[a-zA-Z0-9_-]*$")
     functional_tests_timeout_seconds: int = Field(300, ge=30, le=1800)
-    # Limits for planning one test from an instruction, on top of the cumulative spend allowance.
+    # Limits for planning one test from an instruction, on top of the application's spend allowance.
     functional_tests_plan_timeout_seconds: int = Field(90, ge=5, le=600)
     functional_tests_plan_max_requests: int = Field(3, ge=1, le=10)
     functional_tests_plan_max_tokens: int = Field(24000, ge=2000, le=200000)
     functional_tests_plan_max_cost_usd: float = Field(0.02, ge=0, le=1)
+    # What all planning together may spend, whatever LLM_SPEND_ALLOWANCE_USD says.
+    functional_tests_plan_allowance_usd: float = Field(1.0, ge=0)
     # The port of the local web entry (the built client and the /api proxy). Loopback only.
     gateway_port: int = Field(5173, ge=1, le=65535)
 

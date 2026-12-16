@@ -1,4 +1,4 @@
-import { FileSearch, GitCompare, History as HistoryIcon, Inbox, LayoutDashboard, ScanSearch, TestTube2, User } from "lucide-react";
+import { CirclePlay, FileSearch, GitCompare, History as HistoryIcon, Inbox, LayoutDashboard, ScanSearch, TestTube2, User } from "lucide-react";
 import { ReviewerDashboard } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
@@ -21,6 +21,7 @@ export const reviewer: WorkspaceDef = {
     { key: "tests", label: "Test artifacts", group: "Review", icon: TestTube2, view: { kind: "testdesign", panel: "review" }, anyOf: ["test_scenarios.review", "test_cases.review"], purpose: "Test scenarios and cases assigned for review.", actions: [] },
     { key: "compare", label: "Version comparison", group: "Review", icon: GitCompare, anyOf: ["requirements.read"], purpose: "Compare versions of a requirement.", actions: [] },
     { key: "history", label: "Review history", group: "Record", icon: HistoryIcon, native: "history", anyOf: ["requirements.read"], purpose: "Past decisions and analyses.", actions: [] },
+    { key: "functional", label: "Functional results", group: "Review", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.read"], purpose: "Results of functional tests of the application.", actions: [] },
     { key: "profile", label: "My profile and authority", group: "Account", icon: User, native: "account", purpose: "Your account and what you may decide.", actions: [] },
   ],
 };

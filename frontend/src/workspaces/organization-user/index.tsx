@@ -1,4 +1,4 @@
-import { ClipboardList, FolderTree, LayoutDashboard, Lock, Plug, ScrollText, User, UserPlus, Users, Briefcase } from "lucide-react";
+import { CirclePlay, ClipboardList, FolderTree, LayoutDashboard, Lock, Plug, ScrollText, User, UserPlus, Users, Briefcase } from "lucide-react";
 import { OrganizationControlCenter } from "../../dashboards/roles";
 import type { DashboardProps, WorkspaceDef } from "../types";
 
@@ -20,6 +20,7 @@ export const organizationUser: WorkspaceDef = {
     { key: "pusers", label: "Portfolio users", group: "Delegated scope", icon: Users, view: { kind: "people", family: "portfolio_users" }, anyOf: ["portfolio_users.read"], purpose: "People holding portfolio roles in your scope.", actions: [{ label: "Add a portfolio user", requires: "portfolio_users.create" }, { label: "Change permissions", requires: "portfolio_users.update_permissions" }] },
     { key: "prusers", label: "Project users", group: "Delegated scope", icon: UserPlus, view: { kind: "people", family: "project_users" }, anyOf: ["project_users.read"], purpose: "People holding project roles in your scope.", actions: [{ label: "Add a project user", requires: "project_users.create" }] },
     { key: "delegation", label: "Access requests", group: "Delegated scope", icon: ClipboardList, anyOf: ["project_users.read", "portfolio_users.read"], purpose: "Requests to widen or narrow access.", actions: [{ label: "Request an escalation to the Super User" }] },
+    { key: "functional", label: "Functional testing", group: "Delegated scope", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.read", "functional_tests.report"], purpose: "Results of functional tests of the application.", actions: [] },
     { key: "orgusers", label: "Organization users", group: "Organization (view only)", icon: Users, view: { kind: "people", family: "organization_users" }, anyOf: ["organization_users.read"], purpose: "View organization users. Managing them is a Super User action.", actions: [] },
     { key: "integrations", label: "Authorized integrations", group: "Organization (view only)", icon: Plug, native: "integrations", anyOf: ["integrations.read"], purpose: "View connectors. Configuring them is a Super User action.", actions: [] },
     { key: "audit", label: "Scoped audit trail", group: "Organization (view only)", icon: ScrollText, view: { kind: "audit" }, anyOf: ["audit.read"], purpose: "Audit events inside your scope.", actions: [] },

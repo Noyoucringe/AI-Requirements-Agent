@@ -109,6 +109,8 @@ _GROUPS = {
     "Functional testing": {
         "functional_tests.read": "View functional test runs, their results and evidence.",
         "functional_tests.run": "Start functional test runs against an isolated test environment.",
+        "functional_tests.review": "Record a review of a finished functional test result.",
+        "functional_tests.report": "View functional test quality reports: outcomes, without evidence.",
     },
     "Governance": {
         "actions.read": "View assigned actions and approvals.",
@@ -285,11 +287,14 @@ _REVIEWER = _READ_ONLY_WORK | _pick(
     "test_cases.review",
     "project_ask.use",
     "actions.review",
+    "functional_tests.read",
+    "functional_tests.review",
     # Deciding an assigned action is never part of the Reviewer preset: it is granted explicitly
     # per membership (provisional policy: "Reviewers must receive explicit decision permissions").
 )
 _MEMBER = _READ_ONLY_WORK
 _QCOE = _READ_ONLY_WORK | _pick(
+    "functional_tests.report",
     "requirements.review",
     "test_scenarios.review",
     "test_cases.review",

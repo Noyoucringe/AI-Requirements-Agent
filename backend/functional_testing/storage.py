@@ -1,9 +1,10 @@
 """Plan, run and step records, in a database of their own.
 
 Every state change is a conditional update, so a run can only move forward:
-queued -> running -> passed | failed | error | interrupted. ``failed`` means the application did
-not behave as the scenario requires; ``error`` means the run could not be carried out. A plan moves
-from ready to used once; a blocked plan never moves.
+queued -> running -> passed | failed | blocked | cancelled. ``failed`` means the application did not
+behave as the scenario requires; ``blocked`` means the run could not be carried out, so it says
+nothing about the application; ``cancelled`` means a person stopped it. A plan moves from ready to
+used once; a blocked plan never moves.
 """
 
 from datetime import UTC, datetime
@@ -12,9 +13,13 @@ from uuid import uuid4
 from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.errors import DuplicateKeyError
 
-QUEUED, RUNNING, PASSED, FAILED, ERROR, INTERRUPTED = "queued", "running", "passed", "failed", "error", "interrupted"
-FINISHED = (PASSED, FAILED, ERROR, INTERRUPTED)
-READY, BLOCKED, USED = "ready", "blocked", "used"
+from .environments import ISOLATED
+
+QUEUED, RUNNING = "queued", "running"
+PASSED, FAILED, BLOCKED, CANCELLED = "passed", "failed", "blocked", "cancelled"
+FINISHED = (PASSED, FAILED, BLOCKED, CANCELLED)
+READY, USED = "ready", "used"  # a plan that may not run is BLOCKED
+REVIEWS_KEPT = 50
 
 
 class Busy(Exception):
@@ -23,6 +28,14 @@ class Busy(Exception):
 
 def now():
     return datetime.now(UTC)
+
+
+def scoped(organization_id, project_ids):
+    """With ``project_ids``, only records belonging to those projects; None means all of them."""
+    query = {"organization_id": organization_id}
+    if project_ids is not None:
+        query["project_id"] = {"$in": list(project_ids)}
+    return query
 
 
 class RunStore:
@@ -44,6 +57,7 @@ class RunStore:
         self.runs.create_index("organization_id", name="one_active", unique=True, partialFilterExpression={"active": True})
         self.steps.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
         self.plans.create_index("plan_id", unique=True)
+        self.plans.create_index([("organization_id", ASCENDING), ("status", ASCENDING), ("created_at", DESCENDING)])
 
     # Plans.
 
@@ -66,9 +80,15 @@ class RunStore:
     def link_plan(self, plan_id, run_id):
         self.plans.update_one({"plan_id": plan_id}, {"$set": {"run_id": run_id}})
 
+    def blocked_plans(self, organization_id, project_ids=None, limit=50):
+        """Instructions that were refused at planning, newest first."""
+        query = {**scoped(organization_id, project_ids), "status": BLOCKED}
+        return list(self.plans.find(query, {"_id": 0}).sort("created_at", DESCENDING).limit(limit))
+
     # Runs.
 
-    def create(self, organization_id, scenario, requested_by, project_id=None, plan_id=None):
+    def create(self, organization_id, scenario, requested_by, project_id=None, plan_id=None,
+               instruction="", environment=ISOLATED):
         row = {
             "run_id": "FTR-" + uuid4().hex,
             "organization_id": organization_id,
@@ -76,6 +96,8 @@ class RunStore:
             "project_id": project_id,
             "plan_id": plan_id,
             "scenario": scenario,
+            "environment": environment,
+            "instruction": instruction,
             "status": QUEUED,
             "active": True,
             "requested_by": requested_by,
@@ -88,6 +110,7 @@ class RunStore:
             "evidence": [],
             "checks": [],
             "criteria": [],
+            "reviews": [],
         }
         try:
             self.runs.insert_one(dict(row))
@@ -128,8 +151,15 @@ class RunStore:
             self.steps.update_many({"run_id": run_id, "status": RUNNING}, {"$set": {"status": "stopped"}})
         return finished
 
+    def add_review(self, run_id, review):
+        """A person's judgement of a finished result. False while the run is unfinished."""
+        return self.runs.update_one(
+            {"run_id": run_id, "status": {"$in": list(FINISHED)}},
+            {"$push": {"reviews": {"$each": [review], "$slice": -REVIEWS_KEPT}}},
+        ).modified_count == 1
+
     def interrupt_stale(self, organization_id):
-        """Close runs a stopped process left open, and say which test databases they were using.
+        """Close runs a stopped process left open. Returns (run_id, test database or None) for each.
 
         The caller must be the only process that executes this owner's runs."""
         stale = list(
@@ -139,20 +169,41 @@ class RunStore:
             )
         )
         for row in stale:
-            self.finish(row["run_id"], INTERRUPTED, "The process running this test stopped before it finished.")
-        return [row["target_database"] for row in stale if row.get("target_database")]
+            self.finish(row["run_id"], BLOCKED, "The process running this test stopped before it finished.")
+        return [(row["run_id"], row.get("target_database")) for row in stale]
 
     def get(self, run_id, organization_id=None):
         query = {"run_id": run_id, **({"organization_id": organization_id} if organization_id else {})}
         return self.runs.find_one(query, {"_id": 0, "active": 0})
 
     def list(self, organization_id, limit=50, project_ids=None):
-        """Newest first. With ``project_ids``, only runs belonging to those projects."""
-        query = {"organization_id": organization_id}
-        if project_ids is not None:
-            query["project_id"] = {"$in": list(project_ids)}
+        """Newest first."""
+        hidden = {"_id": 0, "active": 0, "evidence": 0, "checks": 0, "criteria": 0}
         return list(
-            self.runs.find(query, {"_id": 0, "active": 0, "evidence": 0, "checks": 0, "criteria": 0})
+            self.runs.find(scoped(organization_id, project_ids), hidden)
+            .sort("requested_at", DESCENDING)
+            .limit(limit)
+        )
+
+    def counts(self, organization_id, project_ids=None):
+        """How many runs each project has in each status, over all time."""
+        return [
+            (row["_id"].get("project_id"), row["_id"]["status"], row["count"])
+            for row in self.runs.aggregate(
+                [
+                    {"$match": scoped(organization_id, project_ids)},
+                    {"$group": {"_id": {"project_id": "$project_id", "status": "$status"}, "count": {"$sum": 1}}},
+                ]
+            )
+        ]
+
+    def results(self, organization_id, project_ids=None, limit=50):
+        """Finished runs with their criterion verdicts and reviews, and nothing that is evidence."""
+        query = {**scoped(organization_id, project_ids), "status": {"$in": list(FINISHED)}}
+        wanted = ["run_id", "project_id", "scenario", "status", "summary", "requested_at", "finished_at",
+                  "criteria", "reviews"]
+        return list(
+            self.runs.find(query, {"_id": 0, **dict.fromkeys(wanted, 1)})
             .sort("requested_at", DESCENDING)
             .limit(limit)
         )

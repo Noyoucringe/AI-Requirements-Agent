@@ -93,11 +93,16 @@ class Budget:
 
 
 class Ledger:
-    """Cumulative spend of this application, stored in MongoDB and updated atomically."""
+    """Cumulative spend against one allowance, stored in MongoDB and updated atomically.
 
-    def __init__(self, db, allowance=None):
+    The application-wide ledger is the default. A feature that needs its own tighter cumulative
+    limit keeps a second ledger under another name; its requests are held against both.
+    """
+
+    def __init__(self, db, allowance=None, name=LEDGER, setting="LLM_SPEND_ALLOWANCE_USD"):
         self.db = db
         self.allowance = allowance
+        self.name, self.setting = name, setting
 
     async def open(self):
         """Create the ledger. A newly configured allowance starts a new count.
@@ -105,16 +110,16 @@ class Ledger:
         Reservations left by an interrupted process count as spent: the provider may have billed.
         """
         await self.db.spend_ledger.update_one(
-            {"_id": LEDGER},
+            {"_id": self.name},
             {"$setOnInsert": {"allowance_usd": self.allowance, "spent_usd": 0.0, "reserved_usd": 0.0,
                               "lifetime_usd": 0.0}},
             upsert=True,
         )
-        row = await self.db.spend_ledger.find_one({"_id": LEDGER})
+        row = await self.db.spend_ledger.find_one({"_id": self.name})
         stale = row.get("reserved_usd", 0.0)
         renewed = self.allowance != row.get("allowance_usd")
         await self.db.spend_ledger.update_one(
-            {"_id": LEDGER},
+            {"_id": self.name},
             {
                 "$set": {
                     "allowance_usd": self.allowance,
@@ -132,11 +137,11 @@ class Ledger:
         if estimate is None:
             raise exhausted(
                 "No price is configured for this model, so the spending allowance cannot be enforced. "
-                "Add the model to LLM_PRICING_FILE or remove LLM_SPEND_ALLOWANCE_USD."
+                f"Add the model to LLM_PRICING_FILE or remove {self.setting}."
             )
         held = await self.db.spend_ledger.find_one_and_update(
             {
-                "_id": LEDGER,
+                "_id": self.name,
                 "$expr": {"$lte": [{"$add": ["$spent_usd", "$reserved_usd", estimate]}, self.allowance]},
             },
             {"$inc": {"reserved_usd": estimate}},
@@ -145,13 +150,13 @@ class Ledger:
         if held is None:
             raise exhausted(
                 "The configured spending allowance does not cover the next request. "
-                "Raise LLM_SPEND_ALLOWANCE_USD after checking your provider balance."
+                f"Raise {self.setting} after checking your provider balance."
             )
         return estimate
 
     async def settle(self, held, actual):
         spent = held if actual is None else actual
         await self.db.spend_ledger.update_one(
-            {"_id": LEDGER},
+            {"_id": self.name},
             {"$inc": {"reserved_usd": -held, "spent_usd": spent, "lifetime_usd": spent}},
         )
