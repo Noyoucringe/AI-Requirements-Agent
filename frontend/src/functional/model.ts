@@ -1,6 +1,7 @@
 import type { AccessMe } from "../access/model";
 
 export type StepDef = { step_id: string; title: string; actor: string };
+export type Scenario = { scenario_id: string; title: string; description: string; unavailable: string };
 export type Blocked = { reason: string; message: string; question: string; unsupported: string[] };
 export type Plan = {
   plan_id: string;
@@ -41,6 +42,7 @@ export type Run = {
   checks: { check: string; passed: boolean; detail: string }[];
   criteria: Verdict[];
   evidence: { name: string; bytes: number }[];
+  evidence_removed_at?: string;
   reviews: Review[];
   can_stop: boolean;
   can_review: boolean;

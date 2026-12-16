@@ -172,6 +172,20 @@ class RunStore:
             self.finish(row["run_id"], BLOCKED, "The process running this test stopped before it finished.")
         return [(row["run_id"], row.get("target_database")) for row in stale]
 
+    def set_evidence(self, run_id, manifest):
+        self.runs.update_one({"run_id": run_id, "status": {"$in": list(FINISHED)}}, {"$set": {"evidence": manifest}})
+
+    def with_evidence(self, organization_id):
+        """Finished runs whose evidence has not been removed, newest first."""
+        query = {"organization_id": organization_id, "status": {"$in": list(FINISHED)},
+                 "evidence_removed_at": {"$exists": False}}
+        return list(
+            self.runs.find(query, {"_id": 0, "run_id": 1, "finished_at": 1}).sort("finished_at", DESCENDING)
+        )
+
+    def evidence_removed(self, run_id):
+        self.runs.update_one({"run_id": run_id}, {"$set": {"evidence": [], "evidence_removed_at": now()}})
+
     def get(self, run_id, organization_id=None):
         query = {"run_id": run_id, **({"organization_id": organization_id} if organization_id else {})}
         return self.runs.find_one(query, {"_id": 0, "active": 0})

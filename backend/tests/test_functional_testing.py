@@ -199,7 +199,7 @@ def test_only_permitted_people_can_start_and_read_runs(provider_server, monkeypa
     with enabled_world(provider_server[0]) as world:
         assert not [route for route in unguarded(world.client.app) if BASE in route]
         su, qe = world.user("su"), world.user("qe")
-        assert [s["scenario_id"] for s in su.get(BASE + "/scenarios").json()] == ["onboarding"]
+        assert [s["scenario_id"] for s in su.get(BASE + "/scenarios").json()] == list(SCENARIOS)
         ask = {"instruction": "Check onboarding", "project_id": world.ids["PA1"]}
         for key in ("ba", "po", "ou", "qcoe", "rev", "mem", "outsider"):
             person = world.user(key)

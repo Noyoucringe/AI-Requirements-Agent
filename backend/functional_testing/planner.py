@@ -65,6 +65,7 @@ class PlanMatch(Strict):
 
 class State(TypedDict, total=False):
     instruction: str
+    selected: str  # a scenario the person picked: no model is asked
     permitted: bool
     requirements: list  # approved requirements of the chosen project the caller may read
     catalogue: dict  # scenario_id -> scenario, only those that can run here
@@ -140,12 +141,18 @@ class Planner:
         graph = StateGraph(State)
         graph.add_node("validate", self.validate)
         graph.add_node("retrieve", self.retrieve)
+        graph.add_node("choose", self.choose)
         graph.add_node("match", self.match)
         graph.add_node("review", self.review)
         graph.add_node("assemble", self.assemble)
         graph.add_edge(START, "validate")
         graph.add_conditional_edges("validate", lambda s: END if s.get("blocked") else "retrieve", ["retrieve", END])
-        graph.add_conditional_edges("retrieve", lambda s: END if s.get("blocked") else "match", ["match", END])
+        graph.add_conditional_edges(
+            "retrieve",
+            lambda s: END if s.get("blocked") else "choose" if s.get("selected") else "match",
+            ["choose", "match", END],
+        )
+        graph.add_conditional_edges("choose", lambda s: END if s.get("blocked") else "assemble", ["assemble", END])
         graph.add_conditional_edges("match", lambda s: END if s.get("blocked") else "review", ["review", END])
         graph.add_conditional_edges(
             "review",
@@ -161,6 +168,8 @@ class Planner:
         instruction = state["instruction"].strip()
         if not state["permitted"]:
             return blocked(NOT_PERMITTED, "Your role does not allow running functional tests in this scope.")
+        if state.get("selected"):
+            return {"instruction": "", "attempts": 0}
         if not instruction or len(instruction) > INSTRUCTION_LIMIT:
             return blocked(INVALID_INSTRUCTION, f"Describe the test in 1 to {INSTRUCTION_LIMIT} characters.")
         if ADDRESS.search(instruction):
@@ -178,6 +187,15 @@ class Planner:
             reasons = sorted({unavailable(scenario) for scenario in SCENARIOS.values()} - {""})
             return blocked(NOTHING_AVAILABLE, " ".join(reasons) or "No scenario is registered.")
         return {"catalogue": catalogue}
+
+    def choose(self, state):
+        """The person's own choice of a registered scenario, in place of the model's."""
+        if state["selected"] not in state["catalogue"]:
+            return blocked(NOTHING_AVAILABLE, "That scenario cannot run on this server now.")
+        answer = PlanMatch(
+            decision="match", scenario_ids=[state["selected"]], explanation="You chose this scenario. No model was asked."
+        )
+        return {"answer": answer}
 
     async def match(self, state):
         payload = {
@@ -291,12 +309,15 @@ class Planner:
         usage.budget, usage.ledger = self.budget(), ledger
         return usage
 
-    async def plan(self, instruction, *, permitted, requirements, preferences, usage=None):
+    async def plan(self, instruction, *, permitted, requirements, preferences, usage=None, selected=None):
         """Returns (blocked or plan, usage). Never raises for anything about the instruction or model."""
         usage = usage or self.usage(preferences)
         state = {"instruction": instruction, "permitted": permitted, "requirements": requirements, "usage": usage}
         try:
-            state["target"] = self.target(preferences)
+            if selected:  # needs no provider, so a server without one can still plan
+                state["selected"] = selected
+            else:
+                state["target"] = self.target(preferences)
             with tracing_context(enabled=False):
                 result = await asyncio.wait_for(
                     self.graph.ainvoke(state, {"recursion_limit": 6 + 2 * ATTEMPTS}),

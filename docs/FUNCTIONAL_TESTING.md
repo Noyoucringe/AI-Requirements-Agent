@@ -14,13 +14,13 @@ The command line runs a scenario without an instruction, an account or a model k
 .venv\Scripts\python.exe -m backend.functional_testing onboarding
 ```
 
-It prints each step and database check, ends with `PASSED` or the reason, and names the evidence folder. It exits 0 only for a pass.
+Scenario names: `onboarding`, `portfolio_reassignment`, `requirement_revisions`, `requirement_decisions`, `test_design`, `role_restrictions`. It prints each step and database check, ends with `PASSED` or the reason, and names the evidence folder. It exits 0 only for a pass.
 
 ## Using the page
 
 Instruction → planner → validated plan → your confirmation → Playwright → results and evidence. Nothing runs when a plan is made.
 
-1. Choose the project and testing environment and describe what to test.
+1. Choose the project and testing environment. Then either pick a registered **Scenario**, or leave it on the planner and describe what to test. A picked scenario is planned from the registry alone: no model is asked, and no instruction can be sent with it.
 2. **Generate test plan.** The plan shows the scenario, its steps, the acceptance criteria the run verifies, related criteria from that project's approved requirements (for comparison only), the environment, the time limit and what planning used. A **Blocked** plan says why and cannot be run.
 3. **Run test.** Steps update as they finish. **Stop test** saves what had happened, then removes the test environment.
 4. Read the result: each criterion as passed, failed or not verified, database checks, step notes, screenshots, traces and log files.
@@ -91,7 +91,7 @@ No other role holds any of them unless an administrator grants it on a membershi
 |---|---|
 | `GET /api/functional-tests/scenarios` | `read` somewhere |
 | `GET …/config` (environments, limits, spending) | `run` somewhere |
-| `POST …/plans` `{"instruction", "project_id"?, "environment_id"?}` | `run` in that scope |
+| `POST …/plans` `{"instruction" or "scenario_id", "project_id"?, "environment_id"?}` | `run` in that scope |
 | `GET …/plans/{plan_id}` | the requester, with `run` |
 | `POST …/plans/{plan_id}/run` | the requester, with `run`: the only way the API starts a run |
 | `GET …/runs[?project_id=]`, `GET …/history`, `GET …/runs/{run_id}` | `read` on the run's scope |
@@ -127,23 +127,38 @@ Evidence is in `.studio/functional-tests/<run_id>/`: screenshots (every particip
 npx playwright show-trace path\to\trace-colleague.zip
 ```
 
+**Retention.** Screenshots, traces and logs are deleted after `FUNCTIONAL_TESTS_EVIDENCE_DAYS` (30), or once `FUNCTIONAL_TESTS_EVIDENCE_RUNS` (100) newer finished runs have evidence. The run record, verdicts, steps and reviews are kept, and the report says the files were removed. The limit is applied when the worker starts and after each run; it covers only runs recorded in the configured results database.
+
+**Interrupted runs.** If the process running a test dies, the browser script and the test application end by themselves when their input closes. At the next start the run is closed as Blocked, its test database and uploads are removed, and its traces and logs are deleted because they were never cleaned of credentials. Screenshots are kept.
+
 **Credentials.** A trace as the browser writes it contains typed passwords, session cookies and CSRF tokens. `backend/functional_testing/redaction.py` rewrites each one before it is kept, and the same values are removed from logs, step errors and the summary. A trace that cannot be read and checked is discarded and the result says so. The unredacted files exist only in the run's `raw/` folder while it runs; they are removed when it ends, or at the next start if the process died. They are never listed or served. Screenshots are kept as taken: password fields are masked by the browser.
 
-## The onboarding scenario
+## Scenarios
 
-Three browser sessions with separate cookies: the Super User signs in; a colleague registers with a synthetic Google identity and can reach nothing; the Super User is notified without reloading and assigns Business Analyst on one project; the colleague's open page enters that workspace, sees only that project and signs in again without a new role prompt; a third registrant checks the waiting page at phone and tablet widths. Eleven database checks then confirm roles, memberships, the notification, audit events and that no model was called.
+Each run gets its own application and database, seeded with the Super User, one portfolio, two projects and only the people and requirements that scenario declares. Requirements are seeded through the real analysis pipeline with mock inference. The acceptance criteria, and which steps and database checks verify each, are in `backend/functional_testing/scenarios.py`.
 
-The script is `frontend/tests/functional/onboarding.mjs`. Read screen content with a retrying `expect`, not a one-off read: a one-off read of the role list failed once before the list had loaded.
+| Scenario | What it verifies | A fault the tests use to prove it can fail |
+|---|---|---|
+| `onboarding` | A new sign-in has no access until the Super User assigns one role and project; the waiting page then opens the workspace. | Self-registration switched off |
+| `portfolio_reassignment` | Create a portfolio; preview, cancel and confirm a project move; portfolio-level access follows it; a Business Analyst is refused. | Portfolio Owner cannot read projects |
+| `requirement_revisions` | Generate a requirement from text, edit it twice, read the history; an edit against an old version is refused. | Analyst cannot rewrite or edit |
+| `requirement_decisions` | An analyst cannot decide; a rejection needs a reason; an approved requirement is frozen. | Analyst granted approval |
+| `test_design` | A Quality Engineer writes, edits and submits a scenario and case; only a Reviewer approves, scenario first; coverage counts it. | Engineer granted approval |
+| `role_restrictions` | All eight roles: workspace entries, visible projects and server refusals, against a list written in the script. | Project Member granted editing |
+
+The faults are permissions granted or withheld in the throwaway copy through `execute(options=…)`, which only tests can set: the API accepts no such field.
+
+Scripts are in `frontend/tests/functional/`; `harness.mjs` holds what they share (step reports, evidence, traces, stop handling) and blocks the browser from any origin but the test application. Read screen content with a retrying `expect`, not a one-off read.
 
 ## Adding a scenario
 
-Write a script that reports the same `step_started`, `step` and `result` JSON lines. Add a `Scenario` in `backend/functional_testing/scenarios.py` with its steps, expected behaviour, acceptance criteria (each naming the steps and database checks that verify it) and a verify function, and include a case that proves it can fail. The planner offers it from then on. Claim in a criterion only what a named step or check looks at.
+Write a script that uses `harness.mjs` (`run`, `join`, `step`, `shot`, `note`). Add a `Scenario` in `scenarios.py` with its people, requirements, steps, expected behaviour, acceptance criteria and a verify function, and add a fault to `backend/tests/test_functional_scenarios.py` that proves it can fail. The selector and the planner offer it from then on. Claim in a criterion only what a named step or check looks at.
 
 ## Not built yet
 
-- More scenarios (requirement authoring and review, reviewer decisions, portfolio moves). With one scenario, most instructions are correctly Blocked.
 - A model-written summary of results.
-- Evidence, plan and run-record retention; nothing is deleted automatically.
+- Retention of plan and run records; only evidence files are removed.
 - A testing environment other than the throwaway copy (for example a shared staging server).
 - A way for one person to run another's plan.
+- Running several scenarios as one plan: choose them one at a time.
 - Running on another machine or in CI: Windows with Microsoft Edge is what has been exercised (`STUDIO_BROWSER_CHANNEL` selects another installed browser).

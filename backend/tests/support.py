@@ -183,11 +183,13 @@ def endpoint():
                     for s in data
                     if "renew" in s["text"].lower()
                 ][:30]
+                candidates = state["candidate"] or CANDIDATE
                 result = {
                     "session_title": "Library Management System",
                     "summary": "Members requested online library renewals.",
                     "requirements": [
-                        dict(state["candidate"] or CANDIDATE, evidence=evidence)
+                        dict(candidate, evidence=evidence)
+                        for candidate in (candidates if isinstance(candidates, list) else [candidates])
                     ],
                 }
             elif prompt.startswith("Propose a revision"):

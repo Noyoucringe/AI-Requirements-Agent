@@ -1,5 +1,11 @@
 # Implementation status
 
+## Functional testing agent: scenario expansion, selection and retention (16 December 2026, same branch, not published)
+
+Implemented: five more registered scenarios (portfolio reassignment, requirement creation, editing and revision history, approval and rejection, test design, access restrictions for all eight roles), a scenario selector on the page that plans without a model, evidence retention by age and count, and cleanup of interrupted runs. Two product defects found by the scenarios were fixed: test design forms opened before their lists loaded could not be saved, and a long dialog's Save button was off screen.
+
+Verified with the loopback mock model and isolated databases on a scratch MongoDB server: the full backend suite except the live-provider test, 473 passed and 1 failed on an assertion that still expected one scenario; corrected, and that test rerun passed. This includes the six-input browser, processor, schema, template and catalog tests. Each new scenario passed and failed when deliberately broken. 147 frontend tests, tsc, eslint, ruff, pip check, the build and the permission matrix check passed. Not verified: a real model; the workspace database.
+
 ## Functional testing agent: page, approval, roles and evidence (16 December 2026, same branch, not published)
 
 Implemented: a Functional testing page (project and testing environment, instruction, plan preview, run, stop, live progress, history filtered by Passed, Failed, Blocked and Cancelled, screenshots, traces, logs, review, quality report). A run starts only from a plan its requester confirmed: `POST /api/functional-tests/runs` was removed. Planning is held against its own cumulative allowance (`FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD`, 1.00) as well as the application's, and every request is recorded, including cancelled ones. Credentials are removed from traces and logs before they are kept. New permissions `functional_tests.review` (Super User, Reviewer) and `functional_tests.report` (Super User, QCoE Leader); the Reviewer also gained `functional_tests.read` (77 permissions: 34 administrative, 43 content). Run statuses `error` and `interrupted` were replaced by `blocked` and `cancelled`. See [FUNCTIONAL_TESTING.md](FUNCTIONAL_TESTING.md).

@@ -122,6 +122,11 @@ function serve(opts: { plan?: Plan; runs?: Run[]; history?: HistoryEntry[] } = {
           environments: [{ environment_id: "isolated", title: "Isolated test copy on this server", description: "A throwaway copy.", unavailable: "" }],
           spending: { planning: { allowance_usd: 1, spent_usd: 0.0012 }, application: { allowance_usd: 5, spent_usd: 1 } },
         });
+      if (url === "/api/functional-tests/scenarios")
+        return Response.json([
+          { scenario_id: "test_design", title: "Test scenario and test case management", description: "Engineer writes, reviewer approves.", unavailable: "" },
+          { scenario_id: "onboarding", title: "Multi-user onboarding", description: "A newcomer waits.", unavailable: "The web client is not built." },
+        ]);
       if (url === "/api/functional-tests/plans") return Response.json(opts.plan ?? plan(), { status: 201 });
       if (url.endsWith("/plans/FTP-1/run")) return Response.json({ run_id: "FTR-1", status: "queued" }, { status: 202 });
       if (url.endsWith("/stop")) return Response.json({ run_id: "FTR-1", stopping: true }, { status: 202 });
@@ -152,6 +157,35 @@ async function createPlan() {
 }
 
 describe("functional testing page", () => {
+  it("lets a registered scenario be chosen, sending its name and no instruction", async () => {
+    const calls = serve({ plan: plan({ instruction: "", planner: { model: null, requests: 0, retries: 0, tokens: null, cost_usd: null } }) });
+    render(<FunctionalTests me={me()} />);
+    const choose = await screen.findByLabelText("Scenario");
+    expect(screen.getByRole("option", { name: "Multi-user onboarding" })).toHaveProperty("disabled", true);
+    fireEvent.change(choose, { target: { value: "test_design" } });
+    expect(screen.queryByLabelText("What should be tested?")).toBeNull();
+    expect(screen.getByText(/Choosing it uses no model/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Generate test plan" }));
+    const preview = await screen.findByRole("region", { name: "Plan for review" });
+    expect(within(preview).getByText(/No model\. The run itself/)).toBeTruthy();
+    expect(within(preview).getByText("None: you chose the scenario.")).toBeTruthy();
+    const sent = calls.find((c) => c.url === "/api/functional-tests/plans")!.body;
+    expect(sent).toEqual({ scenario_id: "test_design", environment_id: "isolated", project_id: "P1" });
+    expect(calls.some((c) => c.url.endsWith("/run"))).toBe(false);
+  });
+
+  it("says when a run's evidence was removed instead of linking to missing files", async () => {
+    serve({
+      history: [entry({ status: "passed" })],
+      runs: [run({ status: "passed", evidence_removed_at: "2026-12-16T10:00:00Z", steps: [{ seq: 1, step_id: "one", status: "passed", screenshots: ["01.png"] }] })],
+    });
+    render(<FunctionalTests me={me()} />);
+    const row = (await screen.findByText("Multi-user onboarding", { selector: "b" })).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button"));
+    expect(await screen.findByText(/removed under the retention limit/)).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /Screenshot/ })).toBeNull();
+  });
+
   it("is offered only when the server runs the feature and the role holds a permission for it", () => {
     const keys = (role: string, value: AccessMe) =>
       visiblePages(workspaceFor(role)!, permissionsOf(value, role)).map((p) => p.key);

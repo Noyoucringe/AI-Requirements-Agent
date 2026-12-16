@@ -17,7 +17,7 @@ from ..app.rbac import resolve
 from ..app.rbac.principal import ResourceScope
 from .environment import drop_target
 from .environments import ENVIRONMENTS, ISOLATED
-from .runner import discard_raw, execute
+from .runner import execute, purge_evidence, salvage
 from .storage import BLOCKED, CANCELLED, QUEUED, READY, Busy, RunStore, now
 
 log = logging.getLogger("requirements_studio.functional_testing")
@@ -30,9 +30,12 @@ USAGE_KIND = "functional_test_plan"
 
 def recover(runs, mongodb_uri, organization_id):
     """Close this owner's unfinished runs and remove what they left behind: test databases, and
-    traces that were never cleaned of credentials."""
+    traces and logs that were never cleaned of credentials."""
     for run_id, name in runs.interrupt_stale(organization_id):
-        discard_raw(run_id)
+        try:
+            runs.set_evidence(run_id, salvage(run_id))
+        except OSError as exc:
+            log.warning("could not tidy evidence of %s: %s", run_id, type(exc).__name__)
         if not name:
             continue
         try:
@@ -61,7 +64,18 @@ class FunctionalTests:
         await self.ledger.open()
         await asyncio.to_thread(self.runs.setup)
         await asyncio.to_thread(recover, self.runs, self.uri, self.app_store.org_id)
+        await self.purge()
         self.task = asyncio.create_task(self.loop())
+
+    async def purge(self):
+        """Apply the evidence retention limits. A fault here never stops a run or the application."""
+        try:
+            await asyncio.to_thread(
+                purge_evidence, self.runs, self.app_store.org_id,
+                self.cfg.functional_tests_evidence_days, self.cfg.functional_tests_evidence_runs,
+            )
+        except Exception:
+            log.exception("could not apply evidence retention")
 
     async def stop(self):
         self.closing = True
@@ -100,7 +114,7 @@ class FunctionalTests:
 
         return {"planning": summary(PLANNING_LEDGER), "application": summary(LEDGER)}
 
-    async def plan(self, who, instruction, project, scope, environment=ISOLATED):
+    async def plan(self, who, instruction, project, scope, environment=ISOLATED, scenario_id=None):
         """Plan one instruction and keep the result, ready or blocked, for review. Nothing is run."""
         requirements = []
         if project and who.allows("requirements.read", scope):
@@ -129,6 +143,7 @@ class FunctionalTests:
                 requirements=requirements,
                 preferences=preferences,
                 usage=usage,
+                selected=scenario_id,
             )
         finally:
             # Kept even when planning is cancelled: a request that was sent may have been billed.
@@ -252,6 +267,7 @@ class FunctionalTests:
                     )
                 )
                 await asyncio.shield(self.current)
+                await self.purge()
             except Exception:
                 log.exception("functional test worker failed")
                 with suppress(Exception):

@@ -10,7 +10,7 @@ import sys
 from filelock import FileLock, Timeout
 
 from ..app.config import STATE, settings
-from .runner import EVIDENCE_ROOT, execute
+from .runner import EVIDENCE_ROOT, execute, purge_evidence
 from .scenarios import SCENARIOS
 from .service import recover
 from .storage import PASSED, Busy, RunStore
@@ -34,6 +34,7 @@ def main(argv=None):
     try:
         store.setup()
         recover(store, uri, "command-line")  # anything still open was left by a stopped run
+        purge_evidence(store, "command-line", cfg.functional_tests_evidence_days, cfg.functional_tests_evidence_runs)
         run = store.create("command-line", args.scenario, {"account_id": None, "name": "command line"})
         result = execute(store, run["run_id"], uri, args.timeout or cfg.functional_tests_timeout_seconds)
         for row in store.steps_of(run["run_id"]):

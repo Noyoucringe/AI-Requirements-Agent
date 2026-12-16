@@ -42,6 +42,18 @@ const scenario = (over = {}) => ({
 });
 
 describe("test design pages", () => {
+  it("applies the first approved requirement even when the form opened before the list arrived", async () => {
+    let arrive: (r: Response) => void = () => {};
+    const approved = new Promise<Response>((resolve) => (arrive = resolve));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("/api/requirements") ? approved : Response.json([]))));
+    render(<TestDesign me={me(["test_scenarios.read", "test_scenarios.edit", "requirements.read"])} panel="scenarios" held={new Set()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /New scenario/ }));
+    arrive(Response.json([{ requirement_id: "REQ-000001", title: "Renew", template: { criteria: [{ ref: "AC-1", title: "Due date" }] } }]));
+    expect(await screen.findByRole("checkbox", { name: /AC-1/ })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Renewal" } });
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", false);
+  });
+
   it("offers authoring only with the edit permission and says generation is not built", async () => {
     serve({ "/api/test-design/scenarios": () => Response.json([scenario()]), "/api/requirements": () => Response.json([]) });
     render(<TestDesign me={me(["test_scenarios.read"])} panel="scenarios" held={new Set()} />);

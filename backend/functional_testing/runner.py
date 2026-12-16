@@ -11,6 +11,7 @@ import secrets
 import shutil
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from queue import Empty
 
 from ..app.config import ROOT, STATE
@@ -44,9 +45,38 @@ def evidence_manifest(folder):
     return rows
 
 
-def discard_raw(run_id):
-    """Remove what an interrupted run left that still contains credentials."""
-    shutil.rmtree(EVIDENCE_ROOT / run_id / RAW, ignore_errors=True)
+def salvage(run_id):
+    """What an interrupted run may keep. Its traces and logs were never cleaned of credentials, and
+    the values needed to clean them are gone with the process, so they are removed. Screenshots,
+    which only ever show the screen, stay as evidence. Returns the manifest of what is left."""
+    folder = EVIDENCE_ROOT / run_id
+    if not folder.is_dir():
+        return []
+    shutil.rmtree(folder / RAW, ignore_errors=True)
+    for path in folder.iterdir():
+        if path.is_file() and path.suffix != ".png":
+            path.unlink(missing_ok=True)
+    return evidence_manifest(folder)
+
+
+def purge_evidence(store, organization_id, days, keep):
+    """Delete the files of finished runs that are older than ``days`` or beyond the newest ``keep``.
+    Records, verdicts and reviews stay. Returns the runs whose files were removed."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    removed = []
+    for position, row in enumerate(store.with_evidence(organization_id)):
+        if position < keep and row["finished_at"] >= cutoff:
+            continue
+        folder = EVIDENCE_ROOT / row["run_id"]
+        try:
+            if folder.is_dir():
+                shutil.rmtree(folder)
+        except OSError as exc:  # a file held open: tried again at the next purge
+            log.warning("could not remove evidence of %s: %s", row["run_id"], type(exc).__name__)
+            continue
+        store.evidence_removed(row["run_id"])
+        removed.append(row["run_id"])
+    return removed
 
 
 def keep_traces(folder, redactor):
@@ -166,7 +196,9 @@ def execute(store, run_id, mongodb_uri, timeout_seconds, cancel=None, options=No
             raise EnvironmentFailed(reason)
         if scenario is None:
             raise EnvironmentFailed("Unknown scenario.")
-        with Target(mongodb_uri, database, password, folder / "application.log", options, cancel) as target:
+        with Target(
+            mongodb_uri, database, password, folder / "application.log", scenario.scenario_id, options, cancel
+        ) as target:
             result = drive(
                 scenario, target.info["url"], folder, password, steps,
                 lambda step: store.add_step(run_id, redactor.data(step)), started + timeout_seconds, cancel,

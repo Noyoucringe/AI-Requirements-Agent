@@ -59,8 +59,11 @@ REPORT = Holds(*REPORT_PERMISSIONS)
 
 
 class PlanRequest(BaseModel):
+    """Either an instruction for the planner or the name of a registered scenario."""
+
     model_config = ConfigDict(extra="forbid")
-    instruction: str = Field(min_length=1, max_length=2000)
+    instruction: str = Field("", max_length=2000)
+    scenario_id: str | None = Field(None, min_length=1, max_length=64)
     project_id: ProjectId = None
     environment_id: str = Field(environments.ISOLATED, min_length=1, max_length=40)
 
@@ -200,10 +203,15 @@ async def scenarios():
 @router.post("/plans", status_code=201)
 async def make_plan(request: Request, body: PlanRequest, who=Depends(RUN)):
     project, scope = await scope_for(request, who, body.project_id, "functional_tests.run")
-    if not body.instruction.strip():
+    if body.scenario_id is None and not body.instruction.strip():
         raise Problem("Describe what to test.", 422)
+    if body.scenario_id is not None:
+        if body.instruction.strip():
+            raise Problem("Choose a scenario or describe the test, not both.", 422)
+        if body.scenario_id not in SCENARIOS:
+            raise Problem("Unknown test scenario.", 422)
     require_environment(request, body.environment_id)
-    plan = await service(request).plan(who, body.instruction, project, scope, body.environment_id)
+    plan = await service(request).plan(who, body.instruction, project, scope, body.environment_id, body.scenario_id)
     await record(
         request, who, "functional_test.planned", scope, "functional_test_plan", plan["plan_id"],
         {

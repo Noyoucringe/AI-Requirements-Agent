@@ -72,6 +72,16 @@ try {
   await expect(form.getByLabel("Testing environment").locator("option")).toHaveText(["Isolated test copy on this server"]);
   await expect(form).toContainText("Planning spend");
 
+  // A registered scenario can be chosen instead: planned without a model, and still only previewed.
+  await form.getByLabel("Scenario").selectOption({ label: "Role-based access restrictions across all eight roles" });
+  await expect(form.getByLabel("What should be tested?")).toHaveCount(0);
+  await form.getByRole("button", { name: "Generate test plan" }).click();
+  await expect(region("Plan for review")).toContainText("You chose this scenario. No model was asked.");
+  await expect(region("Plan for review")).toContainText("ROL-AC11");
+  await shot("chosen-scenario");
+  await region("Plan for review").getByRole("button", { name: "Discard plan" }).click();
+  await form.getByLabel("Scenario").selectOption("");
+
   // 1-3: instruction, plan, preview. Nothing has run.
   const onboarding = "Check that a new colleague has no access until a role is assigned";
   await plan(onboarding);

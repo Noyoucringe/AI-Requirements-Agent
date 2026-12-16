@@ -107,12 +107,13 @@ def lines_of(stream):
 class Target:
     """``with Target(...) as target`` gives a running application; leaving removes it."""
 
-    def __init__(self, mongodb_uri, database, password, log_path: Path, options=None, cancel=None):
+    def __init__(self, mongodb_uri, database, password, log_path: Path, scenario_id, options=None, cancel=None):
         require_loopback(mongodb_uri)
         if not TARGET_PATTERN.fullmatch(database):
             raise EnvironmentFailed("Invalid test database name.")
         self.uri, self.database, self.password = mongodb_uri, database, password
         self.log_path, self.options, self.cancel = log_path, options or {}, cancel
+        self.scenario_id = scenario_id
         self.process = self.log = self._client = None
         self.info, self.final = {}, {}
 
@@ -131,6 +132,7 @@ class Target:
                 "FT_MONGODB_URI": self.uri,
                 "FT_DATABASE": self.database,
                 "FT_PASSWORD": self.password,
+                "FT_SCENARIO": self.scenario_id,
                 "FT_OPTIONS": json.dumps(self.options),
                 "PYTHONUNBUFFERED": "1",
             }

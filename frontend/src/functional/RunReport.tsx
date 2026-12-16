@@ -26,7 +26,7 @@ function Steps({ run }: { run: Run }) {
               {status === "stopped" && <span className="meta"> · stopped before it finished</span>}
               {step?.error && <div className="meta">{step.error}</div>}
               {!!step?.observations?.length && <div className="meta">{step.observations.join(" ")}</div>}
-              {finished && !!step?.screenshots?.length && (
+              {finished && !run.evidence_removed_at && !!step?.screenshots?.length && (
                 <div className="row gap-sm" style={{ flexWrap: "wrap", marginTop: 6 }}>
                   {step.screenshots.map((name) => (
                     <a key={name} href={evidenceUrl(run.run_id, name)} target="_blank" rel="noreferrer">
@@ -51,6 +51,8 @@ function Steps({ run }: { run: Run }) {
 function Evidence({ run }: { run: Run }) {
   const traces = run.evidence.filter((f) => f.name.endsWith(".zip"));
   const files = run.evidence.filter((f) => !f.name.endsWith(".zip") && !f.name.endsWith(".png"));
+  if (run.evidence_removed_at)
+    return <p className="meta">The screenshots, traces and logs of this run were removed under the retention limit.</p>;
   return (
     <>
       {!!traces.length && (

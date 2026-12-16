@@ -50,7 +50,7 @@ export function PlanPreview({ plan, busy, onRun, onDiscard }: { plan: Plan; busy
         </div>
         <dl className="kv">
           <dt>Instruction</dt>
-          <dd>{plan.instruction}</dd>
+          <dd>{plan.instruction || "None: you chose the scenario."}</dd>
           <dt>Project</dt>
           <dd>{plan.project_name ?? "Whole organization"}</dd>
           <dt>Environment</dt>
@@ -60,7 +60,7 @@ export function PlanPreview({ plan, busy, onRun, onDiscard }: { plan: Plan; busy
           <dt>Time limit</dt>
           <dd>{Math.ceil(plan.limits.run_timeout_seconds / 60)} min</dd>
           <dt>Planning used</dt>
-          <dd>{used.filter(Boolean).join(" · ")}. The run itself calls no model.</dd>
+          <dd>{planner.requests ? used.filter(Boolean).join(" · ") : "No model"}. The run itself calls no live model.</dd>
         </dl>
         <div className="tbl-wrap">
           <table className="tbl">

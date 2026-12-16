@@ -151,7 +151,9 @@ function ScenarioForm({
 }: {
   project: string; approved: RecordItem[]; initial: Scenario | null; onClose: () => void; onDone: (m: string) => void;
 }) {
-  const [requirementId, setRequirementId] = useState(initial?.requirement_id ?? approved[0]?.requirement_id ?? "");
+  // The list may still be loading when the form opens; until a choice is made, the first one applies.
+  const [picked, setRequirementId] = useState(initial?.requirement_id ?? "");
+  const requirementId = picked || (approved[0]?.requirement_id ?? "");
   const [title, setTitle] = useState(initial?.title ?? "");
   const [objective, setObjective] = useState(initial?.objective ?? "");
   const [kind, setKind] = useState(initial?.kind ?? "functional");
@@ -215,7 +217,8 @@ function CaseForm({
 }: {
   project: string; scenarios: Scenario[]; initial: TestCase | null; onClose: () => void; onDone: (m: string) => void;
 }) {
-  const [scenarioId, setScenarioId] = useState(initial?.scenario_id ?? scenarios[0]?.scenario_id ?? "");
+  const [picked, setScenarioId] = useState(initial?.scenario_id ?? "");
+  const scenarioId = picked || (scenarios[0]?.scenario_id ?? "");
   const [title, setTitle] = useState(initial?.title ?? "");
   const [pre, setPre] = useState((initial?.preconditions ?? []).join("\n"));
   const [steps, setSteps] = useState<Step[]>(initial?.steps ?? [{ action: "", expected: "" }]);

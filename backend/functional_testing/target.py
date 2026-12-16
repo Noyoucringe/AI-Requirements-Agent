@@ -7,10 +7,10 @@ the run that started it.
 """
 
 import asyncio
+import copy
 import json
 import os
 import socket
-import sys
 import time
 from datetime import UTC, datetime
 from threading import Thread
@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import SecretStr
 from pymongo import AsyncMongoClient
 
-from backend.tests.support import endpoint
+from backend.tests.support import CANDIDATE, endpoint
 from backend.tests.test_federated import User, claims
 
 from ..app.auth import hash_password
@@ -31,7 +31,9 @@ from ..app.federated import GOOGLE, Verifier
 from ..app.main import make_app
 from ..app.models import Problem
 from ..app.rbac import migration
+from ..app.rbac import permissions as p
 from .environment import TARGET_PATTERN, require_loopback
+from .scenarios import PRIMARY_PROJECT, PROJECTS, SCENARIOS
 
 SUPER_USER = "su@example.test"
 TOKEN_PREFIX = "synthetic:"
@@ -72,8 +74,12 @@ def settings(uri, database, provider_url, port, options):
     )
 
 
-async def seed(cfg, base, password):
-    """The organization a scenario starts from, built by its Super User through the real API."""
+async def seed(cfg, base, password, scenario, provider_state, options):
+    """The organization a scenario starts from: its Super User, its projects, and only the people and
+    requirements the scenario declares.
+
+    ``options`` is set by tests alone, to break the application on purpose: ``grant`` and ``restrict``
+    give or withhold a person's permissions, so a scenario can be shown to fail."""
     async with AsyncMongoClient(cfg.mongodb_uri.get_secret_value(), tz_aware=True) as client:
         db = client[cfg.mongodb_database]
         at = datetime.now(UTC)
@@ -97,16 +103,98 @@ async def seed(cfg, base, password):
             return answer.json()
 
         portfolio = await post("/api/organization/portfolios", {"name": "Library Systems", "description": ""})
-        for name in ("Library Catalogue", "Member Loans"):
+        projects = {}
+        for name in PROJECTS:
             project = await post("/api/catalog/projects", {"name": name, "portfolio_id": portfolio["portfolio_id"]})
             pid = project["project_id"]
             await post(f"/api/catalog/projects/{pid}/lifecycle", {"status": "active"})
-            await post("/api/catalog/features", {"name": "Lending", "project_id": pid})
-            await post("/api/catalog/releases", {"name": "v1", "project_id": pid})
+            feature = await post("/api/catalog/features", {"name": "Lending", "project_id": pid})
+            release = await post("/api/catalog/releases", {"name": "v1", "project_id": pid})
+            projects[name] = {"project_id": pid, "feature_id": feature["feature_id"], "release_id": release["release_id"]}
+
+        scopes = {p.PROJECT: projects[PRIMARY_PROJECT]["project_id"], p.PORTFOLIO: portfolio["portfolio_id"]}
+        await people(db_of=cfg, password=password, scenario=scenario, scopes=scopes, options=options)
+        await requirements(api, post, scenario, projects[PRIMARY_PROJECT], provider_state)
+
+
+async def people(db_of, password, scenario, scopes, options):
+    """One account per declared person, each holding exactly one role."""
+    async with AsyncMongoClient(db_of.mongodb_uri.get_secret_value(), tz_aware=True) as client:
+        db = client[db_of.mongodb_database]
+        organization = await db.organizations.find_one({"status": "active"})
+        at = datetime.now(UTC)
+        for person in scenario.people:
+            account = {
+                "_id": person.email, "account_id": "ACC-" + uuid4().hex, "password_hash": hash_password(password),
+                "name": person.name, "status": "active", "primary_role": person.role,
+                "created_at": at, "updated_at": at,
+            }
+            await db.accounts.insert_one(account)
+            extra = set(person.extra) | set(options.get("grant", {}).get(person.key, ()))
+            row = migration._row(
+                account, organization["organization_id"], person.scope_type, scopes[person.scope_type],
+                person.role, extra, "manual", "functional-test",
+            )
+            row["restricted_permissions"] = sorted(options.get("restrict", {}).get(person.key, ()))
+            await db.memberships.insert_one(row)
+
+
+def candidate(title):
+    """The mock model's requirement under another title, different enough not to be merged."""
+    if title == CANDIDATE["title"]:
+        return CANDIDATE
+    wording = f"Members can {title[0].lower()}{title[1:]} online."
+    template = copy.deepcopy(CANDIDATE["template"])
+    template["story"]["i_want_to"] = {"value": title.lower(), "state": "stated", "note": ""}
+    template["functional"][0]["behaviour"] = f"The system lets a member {title[0].lower()}{title[1:]}."
+    template["criteria"][0].update(title=title, when=f"the member asks to {title.lower()}", then="the request is recorded")
+    return dict(CANDIDATE, title=title, description=wording, template=template)
+
+
+async def requirements(api, post, scenario, project, provider_state):
+    """Requirements a scenario starts from, made by the real analysis pipeline with mock inference."""
+    if not scenario.requirements:
+        return
+    provider_state["candidate"] = [candidate(seeded.title) for seeded in scenario.requirements]
+    answer = await api.post("/api/analyses", data={**project, "context": "Members renew library books online."})
+    answer.raise_for_status()
+    session = answer.json()["session_id"]
+    for _ in range(600):
+        answer = await api.get("/api/analyses/" + session, params={"project_id": project["project_id"]})
+        session_row = answer.raise_for_status().json()
+        state = session_row["status"]
+        if state in ("completed", "failed"):
+            break
+        await asyncio.sleep(0.1)
+    if state != "completed":
+        raise RuntimeError(f"The seeded analysis did not complete: {state} {session_row.get('error', '')}")
+    found = await api.get("/api/requirements", params={"session_id": session, "project_id": project["project_id"]})
+    rows = {row["title"]: row for row in found.raise_for_status().json()}
+    if sorted(rows) != sorted(seeded.title for seeded in scenario.requirements):
+        raise RuntimeError("The seeded analysis did not produce the declared requirements.")
+    for seeded in scenario.requirements:
+        if seeded.status == "approved":
+            row = rows[seeded.title]
+            await post(
+                f"/api/requirements/{row['requirement_id']}/decision?project_id={project['project_id']}",
+                {"status": "approved", "version": row["version"], "sequence": row["sequence"],
+                 "expected_status": row["status"]},
+            )
+    provider_state["candidate"] = None
 
 
 def say(kind, payload):
     print(f"{kind} {json.dumps(payload)}", flush=True)
+
+
+def control_channel():
+    """The runner's pipe, moved off standard input. On Windows a child process (source extraction)
+    hangs at start while another thread is reading the pipe it would inherit."""
+    control = os.fdopen(os.dup(0), "rb", buffering=0)
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+    return control
 
 
 def main():
@@ -114,8 +202,10 @@ def main():
     if not TARGET_PATTERN.fullmatch(database):
         raise SystemExit("Refusing to serve: not a functional test database.")
     require_loopback(uri)
+    control = control_channel()
     password = os.environ["FT_PASSWORD"]
     options = json.loads(os.environ.get("FT_OPTIONS") or "{}")
+    scenario = SCENARIOS[os.environ["FT_SCENARIO"]]
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
@@ -131,12 +221,14 @@ def main():
             if not thread.is_alive():
                 raise SystemExit("The test application failed to start.")
             time.sleep(0.05)
-        asyncio.run(seed(cfg, base, password))
+        asyncio.run(seed(cfg, base, password, scenario, provider_state, options))
+        seeded = provider_state["requests"]
         say("READY", {"url": base, "super_user": SUPER_USER})
-        sys.stdin.read()  # until the runner closes the pipe or goes away
+        while control.read(1024):  # until the runner closes the pipe or goes away
+            pass
         server.should_exit = True
         thread.join(20)
-        say("DONE", {"inference_requests": provider_state["requests"]})
+        say("DONE", {"inference_requests": provider_state["requests"] - seeded})
 
 
 if __name__ == "__main__":

@@ -158,6 +158,10 @@ class Settings(BaseSettings):
     functional_tests_enabled: bool = False
     functional_tests_database: str = Field("", max_length=63, pattern=r"^[a-zA-Z0-9_-]*$")
     functional_tests_timeout_seconds: int = Field(300, ge=30, le=1800)
+    # Screenshots, traces and logs are deleted after this many days, or once this many newer runs
+    # have evidence. The run's record, verdicts and reviews are kept.
+    functional_tests_evidence_days: int = Field(30, ge=1, le=3650)
+    functional_tests_evidence_runs: int = Field(100, ge=1, le=10000)
     # Limits for planning one test from an instruction, on top of the application's spend allowance.
     functional_tests_plan_timeout_seconds: int = Field(90, ge=5, le=600)
     functional_tests_plan_max_requests: int = Field(3, ge=1, le=10)

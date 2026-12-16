@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, json } from "../api";
 import type { AccessMe } from "../access/model";
 import { Empty, Note, PageHeader, Panel, Spinner } from "../ui";
-import { active, BASE, holds, money, scopes, type Config, type HistoryEntry, type Plan, type Report, type Review, type Run } from "./model";
+import { active, BASE, holds, money, scopes, type Config, type HistoryEntry, type Plan, type Report, type Review, type Run, type Scenario } from "./model";
 import { PlanPreview } from "./PlanPreview";
 import { QualityReport } from "./QualityReport";
 import { RunHistory } from "./RunHistory";
@@ -22,6 +22,8 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
   const [scope, setScope] = useState(options[0]?.id ?? "");
   const [environment, setEnvironment] = useState(ISOLATED);
   const [instruction, setInstruction] = useState("");
+  const [selected, setSelected] = useState(""); // a registered scenario; empty means the planner chooses
+  const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [config, setConfig] = useState<Config | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [run, setRun] = useState<Run | null>(null);
@@ -48,11 +50,12 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
   // A run in progress is picked up again after a reload or a visit to another page.
   useEffect(() => {
     void loadConfig();
+    if (canRun) void api<Scenario[]>(`${BASE}/scenarios`).then(setScenarios).catch(() => setScenarios([]));
     void refresh().then((found) => {
       const current = found.find((e) => e.kind === "run" && active(e.status));
       if (current) void open(current.id);
     });
-  }, [loadConfig, refresh, open]);
+  }, [canRun, loadConfig, refresh, open]);
 
   // Progress: ask again while the shown run is unfinished.
   useEffect(() => {
@@ -88,7 +91,11 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
       setPlan(
         await api<Plan>(
           `${BASE}/plans`,
-          json({ instruction: instruction.trim(), environment_id: environment, ...(scope ? { project_id: scope } : {}) }),
+          json({
+            ...(selected ? { scenario_id: selected } : { instruction: instruction.trim() }),
+            environment_id: environment,
+            ...(scope ? { project_id: scope } : {}),
+          }),
         ),
       );
       void loadConfig();
@@ -115,6 +122,7 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
 
   const chosen = config?.environments.find((e) => e.environment_id === environment);
   const spend = config?.spending.planning;
+  const scenario = scenarios.find((s) => s.scenario_id === selected);
 
   return (
     <>
@@ -181,7 +189,29 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
                     </span>
                   </div>
                 </div>
-                <div className="field">
+                {scenarios.length > 0 && (
+                  <div className="field" style={{ maxWidth: 732 }}>
+                    <label htmlFor="ft-scenario">Scenario</label>
+                    <select
+                      id="ft-scenario"
+                      className="select"
+                      value={selected}
+                      onChange={(e) => {
+                        setSelected(e.target.value);
+                        setPlan(null);
+                      }}
+                    >
+                      <option value="">Let the planner choose from my description</option>
+                      {scenarios.map((s) => (
+                        <option key={s.scenario_id} value={s.scenario_id} disabled={!!s.unavailable}>
+                          {s.title}
+                        </option>
+                      ))}
+                    </select>
+                    {scenario && <span className="hint">{scenario.description} Choosing it uses no model.</span>}
+                  </div>
+                )}
+                {!selected && <div className="field">
                   <label htmlFor="ft-instruction">What should be tested?</label>
                   <textarea
                     id="ft-instruction"
@@ -192,11 +222,11 @@ export function FunctionalTests({ me }: { me: AccessMe }) {
                     value={instruction}
                     onChange={(e) => setInstruction(e.target.value)}
                   />
-                </div>
+                </div>}
                 <div className="row gap-sm" style={{ flexWrap: "wrap" }}>
                   <button
                     className="btn primary"
-                    disabled={!!busy || !instruction.trim() || !!chosen?.unavailable}
+                    disabled={!!busy || (!selected && !instruction.trim()) || !!chosen?.unavailable}
                     onClick={() => void generate()}
                   >
                     Generate test plan
