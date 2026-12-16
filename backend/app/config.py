@@ -152,6 +152,12 @@ class Settings(BaseSettings):
     demo_mode_enabled: bool = False
     demo_public_origin: str = Field("", max_length=300)
     demo_allowed_host: str = Field("", max_length=253)
+    # Functional testing. Off by default: when off, its API does not exist and no worker starts.
+    # Runs execute against a throwaway application and database; results are kept in a database of
+    # their own, never among the product's collections.
+    functional_tests_enabled: bool = False
+    functional_tests_database: str = Field("", max_length=63, pattern=r"^[a-zA-Z0-9_-]*$")
+    functional_tests_timeout_seconds: int = Field(300, ge=30, le=1800)
     # The port of the local web entry (the built client and the /api proxy). Loopback only.
     gateway_port: int = Field(5173, ge=1, le=65535)
 
@@ -229,6 +235,10 @@ class Settings(BaseSettings):
     @property
     def origins(self):
         return [s.strip() for s in self.cors_origins.split(",")]
+
+    @property
+    def functional_results_database(self):
+        return self.functional_tests_database or (self.mongodb_database[:60] + "_ft")
 
     @property
     def demo_origin(self):
@@ -319,6 +329,9 @@ class Settings(BaseSettings):
             raise ValueError("CORS origins must use loopback addresses.")
         if self.demo_mode_enabled:
             self._check_demo()
+            if self.functional_tests_enabled:
+                # Starting browsers and servers must not be reachable through a forwarded address.
+                raise ValueError("Functional testing cannot be enabled together with demonstration mode.")
         return self
 
     def _check_demo(self):

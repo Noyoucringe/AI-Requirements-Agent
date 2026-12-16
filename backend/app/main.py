@@ -16,6 +16,8 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ..functional_testing import router as functional_routes
+from ..functional_testing.service import FunctionalTests
 from . import quality, testdesign
 from .access import FORBIDDEN, Authorize, ProjectAccess, ProjectContext, principal_of
 from .ai import Provider, Usage
@@ -116,6 +118,8 @@ def make_app(cfg=None, provider=None, verifier=None):
         jobs = Jobs(store, provider)
         app.state.store = store
         app.state.jobs = jobs
+        functional = FunctionalTests(store) if cfg.functional_tests_enabled else None
+        app.state.functional = functional
         try:
             app.state.migration = await store.setup(migrate)
             provider.ledger = Ledger(store.db, cfg.llm_spend_allowance_usd)
@@ -126,8 +130,12 @@ def make_app(cfg=None, provider=None, verifier=None):
             await onboarding.recover_activations(store.db, store.org_id, everything=True)
             await onboarding.pending_accounts(store.db, store.org_id)
             await jobs.start()
+            if functional:
+                await functional.start()
             yield
         finally:
+            if functional:
+                await functional.stop()
             await jobs.stop()
             await provider.close()
             await store.client.close()
@@ -142,6 +150,8 @@ def make_app(cfg=None, provider=None, verifier=None):
     app.include_router(organization_routes.router)
     app.include_router(notification_routes.router)
     app.include_router(testdesign.router)
+    if cfg.functional_tests_enabled:
+        app.include_router(functional_routes.router)
     # Authorization runs inside the origin and size checks.
     app.add_middleware(RequireSession, cfg=cfg)
     app.add_middleware(LocalRequests, cfg=cfg)

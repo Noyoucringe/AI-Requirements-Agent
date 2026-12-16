@@ -1,0 +1,292 @@
+"""The functional testing agent: its safety rules, records, API permissions and one real run.
+
+Inference is the loopback mock and identities are synthetic. The end-to-end tests start a real
+application and real browsers; they are skipped when the client is not built or Node is absent.
+"""
+
+import shutil
+import threading
+import time
+from contextlib import contextmanager
+
+import pytest
+from fastapi.testclient import TestClient
+from pymongo import MongoClient
+
+from backend.app.config import ROOT, Settings
+from backend.app.main import make_app
+from backend.functional_testing import environment, runner, service, storage
+from backend.functional_testing.scenarios import SCENARIOS
+
+from .rbac_world import World, populate, seed_accounts, settings
+from .route_audit import unguarded
+
+browser = pytest.mark.skipif(
+    not (ROOT / "frontend" / "dist" / "index.html").is_file() or not shutil.which("node"),
+    reason="Build frontend (npm run build) and install Node to run the browser scenario",
+)
+BASE = "/api/functional-tests"
+
+
+def drop(uri, *names):
+    with MongoClient(uri) as client:
+        for name in names:
+            assert name.startswith("requirements_studio_test_")
+            client.drop_database(name)
+
+
+@contextmanager
+def enabled_world(provider_url):
+    cfg = settings(provider_url, functional_tests_enabled=True)
+    seed_accounts(cfg)
+    try:
+        with TestClient(make_app(cfg), base_url="http://localhost") as client:
+            yield populate(World(cfg, client))
+    finally:
+        drop(cfg.mongodb_uri.get_secret_value(), cfg.mongodb_database, cfg.functional_results_database)
+
+
+@pytest.fixture
+def results():
+    """A run store in its own throwaway database."""
+    cfg = Settings(_env_file=None)
+    uri = cfg.mongodb_uri.get_secret_value()
+    name = "requirements_studio_test_results_" + environment.uuid4().hex[:16]
+    store = storage.RunStore(uri, name)
+    store.setup()
+    try:
+        yield store, uri
+    finally:
+        store.close()
+        drop(uri, name)
+
+
+def databases(uri):
+    with MongoClient(uri) as client:
+        return set(client.list_database_names())
+
+
+# --- safety rules -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "mongodb://db.example.com:27017",
+        "mongodb://user:pw@10.0.0.5:27017/?authSource=admin",
+        "mongodb://127.0.0.1:27017,db.example.com:27017",
+        "mongodb+srv://cluster.example.mongodb.net",
+    ],
+)
+def test_only_a_local_database_server_is_accepted(uri):
+    with pytest.raises(environment.EnvironmentFailed):
+        environment.require_loopback(uri)
+
+
+@pytest.mark.parametrize(
+    "name", ["requirements_agent", "requirements_studio_test_" + "a" * 32, "requirements_studio_ft_short", "admin", ""]
+)
+def test_teardown_drops_only_its_own_databases(name):
+    with pytest.raises(environment.EnvironmentFailed):
+        environment.drop_target("mongodb://127.0.0.1:27017", name)
+
+
+def test_the_application_under_test_inherits_no_configuration_or_credentials(monkeypatch):
+    for name in ("LLM_API_KEY", "GROQ_API_KEY", "MONGODB_URI", "GOOGLE_APPLICATION_CREDENTIALS", "SOME_TOKEN"):
+        monkeypatch.setenv(name, "private")
+    env = environment.child_environment({"FT_DATABASE": "x"})
+    assert "private" not in env.values()
+    assert env["FT_DATABASE"] == "x" and ("PATH" in env or "Path" in env)
+
+
+def test_it_cannot_be_enabled_on_a_forwarded_address():
+    with pytest.raises(ValueError, match="Functional testing"):
+        Settings(
+            _env_file=None,
+            functional_tests_enabled=True,
+            demo_mode_enabled=True,
+            demo_public_origin="https://abc-5173.inc1.devtunnels.ms",
+            demo_allowed_host="abc-5173.inc1.devtunnels.ms",
+        )
+
+
+# --- judging and records ------------------------------------------------------------------------
+
+
+def test_a_run_passes_only_when_every_step_and_check_passes():
+    scenario = SCENARIOS["onboarding"]
+    steps = [{"step_id": s, "title": s, "status": "passed"} for s in scenario.steps]
+    result = {"status": "passed", "page_errors": [], "server_errors": []}
+    checks = [{"check": "c", "passed": True}]
+    assert runner.judge(scenario, steps, result, checks)[0] == storage.PASSED
+    broken = [*steps[:-1], {**steps[-1], "status": "failed", "error": "boom"}]
+    assert runner.judge(scenario, broken, result, checks)[0] == storage.FAILED
+    assert runner.judge(scenario, steps[:-1], result, checks)[0] == storage.ERROR  # a step never ran
+    assert runner.judge(scenario, steps, None, checks)[0] == storage.ERROR  # the script died
+    assert runner.judge(scenario, steps, {**result, "page_errors": ["x"]}, checks)[0] == storage.FAILED
+    assert runner.judge(scenario, steps, {**result, "server_errors": ["x"]}, checks)[0] == storage.FAILED
+    assert runner.judge(scenario, steps, result, [{"check": "c", "passed": False}])[0] == storage.FAILED
+
+
+def test_runs_move_only_forward_and_one_at_a_time(results):
+    store, _ = results
+    who = {"account_id": None, "name": "test"}
+    first = store.create("org-a", "onboarding", who)
+    with pytest.raises(storage.Busy):
+        store.create("org-a", "onboarding", who)
+    other = store.create("org-b", "onboarding", who)  # each owner has its own slot
+    assert store.start(first["run_id"], "db-a") and not store.start(first["run_id"], "db-a")
+
+    assert store.interrupt_stale("org-a") == ["db-a"]
+    assert store.get(first["run_id"])["status"] == storage.INTERRUPTED
+    assert store.get(other["run_id"])["status"] == storage.QUEUED  # another owner's run is untouched
+    assert not store.finish(first["run_id"], storage.PASSED, "too late")
+    assert store.get(first["run_id"])["status"] == storage.INTERRUPTED
+    assert store.create("org-a", "onboarding", who)["status"] == storage.QUEUED
+    assert store.get(first["run_id"], "org-b") is None
+
+
+def test_an_environment_that_cannot_start_is_an_error_not_a_pass(results, monkeypatch, tmp_path):
+    store, uri = results
+    monkeypatch.setattr(environment, "ROOT", tmp_path)  # no built client there
+    monkeypatch.setattr(runner, "EVIDENCE_ROOT", tmp_path / "evidence")
+    run = store.create("org", "onboarding", {"account_id": None, "name": "test"})
+    before = databases(uri)
+    final = runner.execute(store, run["run_id"], uri, 60)
+    assert final["status"] == storage.ERROR and "not built" in final["summary"]
+    assert databases(uri) <= before
+
+
+# --- API permissions ----------------------------------------------------------------------------
+
+
+def test_the_api_does_not_exist_unless_enabled(provider_server):
+    cfg = settings(provider_server[0])
+    seed_accounts(cfg)
+    try:
+        app = make_app(cfg)
+        with TestClient(app, base_url="http://localhost") as client:
+            world = populate(World(cfg, client))
+            assert world.user("su").get(BASE + "/runs").status_code == 404
+            assert app.state.functional is None
+        assert cfg.functional_results_database not in databases(cfg.mongodb_uri.get_secret_value())
+    finally:
+        drop(cfg.mongodb_uri.get_secret_value(), cfg.mongodb_database)
+
+
+@pytest.mark.explicit_scope
+def test_only_permitted_people_can_start_and_read_runs(provider_server, monkeypatch):
+    release = threading.Event()
+
+    def held(store, run_id, uri, timeout, cancel):
+        """Stands in for the browser run: this test is about who may ask for one."""
+        store.start(run_id, None)
+        release.wait(30)
+        store.finish(run_id, storage.ERROR, "not executed by this test")
+
+    monkeypatch.setattr(service, "execute", held)
+    with enabled_world(provider_server[0]) as world:
+        assert not [route for route in unguarded(world.client.app) if BASE in route]
+        su = world.user("su")
+        assert [s["scenario_id"] for s in su.get(BASE + "/scenarios").json()] == ["onboarding"]
+        for key in ("ba", "qe", "po", "ou", "qcoe", "rev", "mem", "outsider"):
+            person = world.user(key)
+            assert person.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 403, key
+            assert person.get(BASE + "/runs").status_code == 403, key
+        world.client.cookies.clear()
+        assert world.client.get(BASE + "/runs").status_code == 401
+        world.client.cookies.update(su.cookies)
+        assert world.client.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 403  # no CSRF
+
+        assert su.post(BASE + "/runs", json={"scenario": "other"}).status_code == 422
+        extra = su.post(BASE + "/runs", json={"scenario": "onboarding", "url": "https://example.com"})
+        assert extra.status_code == 422
+        started = su.post(BASE + "/runs", json={"scenario": "onboarding"})
+        assert started.status_code == 202, started.text
+        run_id = started.json()["run_id"]
+        assert su.post(BASE + "/runs", json={"scenario": "onboarding"}).status_code == 409
+        assert world.count("audit_logs", {"action": "functional_test.requested", "resource_id": run_id}) == 1
+        assert su.get(f"{BASE}/runs/{run_id}/evidence/summary.json").status_code == 404  # not in the manifest
+        assert su.get(f"{BASE}/runs/FTR-{'0' * 32}").status_code == 404
+        release.set()
+
+
+# --- the real thing -----------------------------------------------------------------------------
+
+
+def wait_for(person, run_id, seconds=300):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        run = person.get(f"{BASE}/runs/{run_id}").json()
+        if run["status"] in storage.FINISHED:
+            return run
+        time.sleep(1)
+    raise AssertionError("the run did not finish")
+
+
+@browser
+@pytest.mark.explicit_scope
+def test_multi_user_onboarding_runs_end_to_end(provider_server):
+    with enabled_world(provider_server[0]) as world:
+        uri = world.cfg.mongodb_uri.get_secret_value()
+        accounts, memberships = world.count("accounts"), world.count("memberships")
+        su = world.user("su")
+        run = wait_for(su, su.post(BASE + "/runs", json={"scenario": "onboarding"}).json()["run_id"])
+
+        assert run["status"] == storage.PASSED, run["summary"]
+        assert [s["step_id"] for s in run["steps"]] == list(SCENARIOS["onboarding"].steps)
+        assert run["checks"] and all(c["passed"] for c in run["checks"])
+        names = {row["name"] for row in run["evidence"]}
+        assert "summary.json" in names and len([n for n in names if n.endswith(".png")]) >= 8
+        picture = next(n for n in sorted(names) if n.endswith(".png"))
+        served = su.get(f"{BASE}/runs/{run['run_id']}/evidence/{picture}")
+        assert served.status_code == 200 and served.content.startswith(b"\x89PNG")
+        assert world.user("ba").get(f"{BASE}/runs/{run['run_id']}/evidence/{picture}").status_code == 403
+
+        # The run had a database of its own, which is gone; the product data is as it was.
+        assert run["target_database"] not in databases(uri)
+        assert (world.count("accounts"), world.count("memberships")) == (accounts, memberships)
+        assert world.count("accounts", {"_id": "colleague@example.test"}) == 0
+
+
+@browser
+def test_a_broken_application_fails_the_run_with_evidence(results):
+    """With self-registration off the colleague cannot join, and the scenario must say so."""
+    store, uri = results
+    run = store.create("org", "onboarding", {"account_id": None, "name": "test"})
+    final = runner.execute(store, run["run_id"], uri, 300, options={"self_registration": False})
+    try:
+        assert final["status"] == storage.FAILED, final["summary"]
+        steps = {s["step_id"]: s for s in store.steps_of(run["run_id"])}
+        assert steps["colleague_registers"]["status"] == "failed"
+        assert "super_user_assigns_role" not in steps  # nothing runs past a failed step
+        assert any("failure-colleague_registers-colleague" in row["name"] for row in final["evidence"])
+        assert final["target_database"] not in databases(uri)
+    finally:
+        shutil.rmtree(runner.EVIDENCE_ROOT / run["run_id"], ignore_errors=True)
+
+
+@browser
+@pytest.mark.parametrize(
+    "how, expected, message",
+    [("cancel", storage.INTERRUPTED, "stopped before"), ("timeout", storage.ERROR, "time limit")],
+)
+def test_a_run_stopped_part_way_is_recorded_and_cleaned_up(results, how, expected, message):
+    store, uri = results
+    run = store.create("org", "onboarding", {"account_id": None, "name": "test"})
+    cancel = threading.Event()
+    if how == "cancel":
+        record = store.add_step
+
+        def cancel_after_first_step(run_id, step):
+            record(run_id, step)
+            cancel.set()
+
+        store.add_step = cancel_after_first_step
+    final = runner.execute(store, run["run_id"], uri, 300 if how == "cancel" else 1, cancel)
+    try:
+        assert final["status"] == expected and message in final["summary"], final["summary"]
+        assert final["target_database"] not in databases(uri)
+        assert store.create("org", "onboarding", {"account_id": None, "name": "test"})  # the slot is free
+    finally:
+        shutil.rmtree(runner.EVIDENCE_ROOT / run["run_id"], ignore_errors=True)

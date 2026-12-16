@@ -106,6 +106,10 @@ _GROUPS = {
         "reports.read": "View reports.",
         "reports.export": "Export reports.",
     },
+    "Functional testing": {
+        "functional_tests.read": "View functional test runs, their results and evidence.",
+        "functional_tests.run": "Start functional test runs against an isolated test environment.",
+    },
     "Governance": {
         "actions.read": "View assigned actions and approvals.",
         "actions.assign": "Assign review and approval actions.",
@@ -126,7 +130,7 @@ ADMIN_PERMISSIONS = frozenset(
     p
     for p in PERMISSIONS
     if p.split(".")[0]
-    in {"organization", "organization_users", "portfolios", "portfolio_users", "project_users"}
+    in {"organization", "organization_users", "portfolios", "portfolio_users", "project_users", "functional_tests"}
     or p
     in {
         "projects.read",
