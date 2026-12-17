@@ -1,20 +1,51 @@
-"""Derive candidate experiments from observations. Only these independent checks assign verdicts."""
+"""Derive candidate experiments from observations. Only these checks assign verdicts.
+
+A verdict rests on evidence the model did not produce: the page's declared field constraints, the
+permissions declared on the server's routes, the synthetic account's memberships, the documents in
+the disposable database, the write requests an action sent and browser errors. The model chooses
+what to try, and may quote an approved criterion as a further expectation. It never decides a verdict.
+
+Nothing here names a screen, a field or an endpoint of any application.
+"""
 
 import re
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError, field_validator
 
 from ...app.models import Strict
 
 Tool = Literal["click", "navigate", "submit", "fill", "select", "toggle", "refresh", "back",
-               "dismiss", "read", "switch", "inspect"]
+               "dismiss", "read", "switch", "inspect", "return"]
+
+
+class Expectation(Strict):
+    """What a quoted approved criterion says should be visible. Code checks the quote and the screen."""
+
+    ref: int = Field(ge=1, le=6)
+    quote: str = Field(min_length=3, max_length=240)
+    text: str = Field(min_length=1, max_length=80)
 
 
 class Choice(Strict):
     id: int = Field(ge=1, le=40)
     tool: Tool
     objective: str = Field(min_length=3, max_length=160)
+    expect: Expectation | None = None
+
+    # The id and tool stay strict. A long objective or a badly formed quote is not worth losing a reply over.
+    @field_validator("objective", mode="before")
+    @classmethod
+    def brief(cls, value):
+        return value[:160] if isinstance(value, str) else value
+
+    @field_validator("expect", mode="wrap")
+    @classmethod
+    def usable(cls, value, handler):
+        try:
+            return handler(value)
+        except ValidationError:
+            return None
 
 
 class Diagnosis(Strict):
@@ -24,32 +55,72 @@ class Diagnosis(Strict):
 
 # Trusted invariants, independent of model judgments and of text in the page.
 RULES = {
-    "scope": ("projects.read · seeded project membership", "The project list contains only the assigned project."),
+    "permission": ("Permission declared on the route", "An account without the permission is refused."),
+    "scope": ("Project membership", "Only records of the account's own projects are returned."),
+    "consistency": ("Stored data", "Data returned by the application matches what it stored."),
+    "persist": ("Acknowledged write", "A value the application says it saved is stored."),
+    "duplicate": ("Acknowledged write", "One submission creates one record."),
+    "phantom": ("Success message", "Success is reported only after the change was sent to the server."),
+    "rejected": ("Success message", "A change the server refused is not reported as successful."),
+    "requirement": ("Approved criterion", "The quoted outcome is visible after the action."),
     "deny": ("Organization-level authorization", "A project-only account receives HTTP 403."),
-    "invalid": ("HTML field constraints", "Reject the invalid submission without a successful write."),
-    "save": ("Catalog create contract", "A successful named create persists exactly one matching record in scope."),
+    "invalid": ("HTML field constraints", "An invalid submission is rejected without a successful write."),
+    "save": ("Form submission", "A submitted value is stored exactly once and reported truthfully."),
     "link": ("Same-origin link destination", "Open the declared destination without a document error."),
     "toggle": ("Native checkbox semantics", "The checked state changes."),
     "select": ("Native select semantics", "The selected option matches the choice."),
     "fill": ("Editable field semantics", "The control retains the generated input."),
     "switch": ("Synthetic fixture", "Open a separate authenticated browser context for the chosen role."),
+    "return": ("Previously observed page", "The page seen earlier opens again."),
     "unknown": ("Specification gap", "Observe effects. Business outcome requires human review."),
     "runtime": ("Browser invariant", "No uncaught application exception during this action."),
     "server": ("API invariant", "The application handles this action without a server error."),
 }
 FIXES = {
-    "scope": "Apply the authenticated project filter before listing projects.",
+    "permission": "Enforce the declared permission in the request handler.",
+    "scope": "Apply the authenticated project filter before returning records.",
+    "consistency": "Return the stored values; check the mapping or cache that changes them.",
+    "persist": "Check the write, its filter and the transaction before acknowledging success.",
+    "duplicate": "Make the create idempotent and enforce a unique key.",
+    "phantom": "Send the change to the server and report success only from its response.",
+    "rejected": "Show the server's refusal instead of a success message.",
+    "requirement": "Compare the behaviour with the quoted criterion, then correct whichever is wrong.",
     "deny": "Enforce the declared organization permission in the request handler.",
     "invalid": "Apply the declared constraints before accepting or saving the form.",
-    "save": "Verify the write, scope and unique key before acknowledging creation.",
     "link": "Check the link target and the route serving it.",
     "runtime": "Inspect the first application frame of the exception and guard the failing operation.",
     "server": "Correlate the failing request with the server log and handle the error.",
 }
+CRITICAL = frozenset({"permission", "scope", "deny"})
+MINOR = frozenset({"link", "requirement"})
+# Safe to repeat from a reloaded page to see whether the same symptom happens again.
+REPRODUCIBLE = frozenset({"runtime", "server", "permission", "scope", "consistency", "persist", "duplicate",
+                          "phantom", "rejected", "deny", "invalid"})
+
+# Controls that are only repeated or offered again with care.
+DESTRUCTIVE = re.compile(r"\b(delete|remove|revoke|deactivate|suspend|retire)\b", re.I)
+SKIPPED = re.compile(r"\b(log out|sign out|download|export|upload|password|api key)\b", re.I)
+CHANGING = re.compile(r"\b(create|add|new|edit|save|delete|cancel|manage|update|submit|send|apply|approve|"
+                      r"reject|register|record|book|renew|close|complete|archive|confirm)\b", re.I)
+# Buttons that ask for a stored change. Opening, editing and cancelling are left out: they may
+# report "cancelled" or "updated" without sending anything.
+CLAIMING = re.compile(r"\b(create|add|save|delete|remove|update|submit|send|apply|approve|reject|register|"
+                      r"record|book|renew|close|complete|archive|confirm)\b", re.I)
+SUCCESS = re.compile(r"\b(saved|created|added|updated|submitted|registered|recorded|sent|approved|booked|"
+                     r"renewed|cancelled|deleted|removed|closed|completed|archived|success\w*)\b", re.I)
+FAILURE = re.compile(r"\b(not|no|fail\w*|error|unable|could ?n.t|cannot|invalid|required|denied|refused|"
+                     r"must|already)\b", re.I)
+# Going back over ground already covered, rather than testing something on the current page.
+TRAVEL = frozenset({"switch", "return", "refresh", "back", "dismiss"})
 
 
 def identity(page):
     return f"{page['actor']} · {page['path']} · {page['heading']}"
+
+
+def place(page, chrome=False):
+    """The navigation frame is the same on every page of a role, so it is listed and tried once."""
+    return f"{page['actor']} · navigation" if chrome else identity(page)
 
 
 def describe(page):
@@ -65,18 +136,24 @@ def describe(page):
     return features
 
 
-def options(page, restricted, marker, depth, max_depth):
-    """Offer one action at a time. The planner can change course on each fresh observation."""
+def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), entry="/"):
+    """Offer one action at a time. The planner can change course on each fresh observation.
+
+    ``marker`` prefixes every typed value, and ``step`` makes each value new, so what reached storage
+    can be told apart. ``frontier`` lists other observed pages that still have untried actions.
+    """
     options = []
     controls = page["controls"]
+    typed = f"{marker}-{step}"
 
     def offer(name, tool, rule, priority, *, item=None, variant="", **args):
         source, expected = RULES[rule]
         if rule == "deny":
             source += " · Authorize(" + restricted[args["path"]] + ")"
-        if rule == "invalid":
+        if rule == "invalid":  # each way of being wrong is its own experiment
             variant = "invalid " + ", ".join(
-                c["name"] for c in controls if c["form"] == item["form"] and c.get("invalid")
+                (c["name"] + " " + c.get("problem", "")).strip()
+                for c in controls if c["form"] == item["form"] and c.get("invalid")
             )
         if tool == "navigate":
             expected += " " + item["to"]
@@ -85,7 +162,8 @@ def options(page, restricted, marker, depth, max_depth):
         if item is not None:
             args["index"] = item["index"]
         options.append({"feature": name, "tool": tool, "rule": rule, "source": source, "expected": expected,
-                        "variant": variant, "priority": priority, "args": args})
+                        "variant": variant, "priority": priority, "args": args,
+                        "chrome": bool(item and item.get("chrome"))})
 
     if not page["modal"]:
         if page.get("catalog"):
@@ -94,10 +172,13 @@ def options(page, restricted, marker, depth, max_depth):
             for path in restricted:
                 offer("GET " + path, "read", "deny", 8, path=path)
         other = "super_user" if page["actor"] == "analyst" else "analyst"
-        offer("Switch to " + other, "switch", "switch", 2, actor=other)
+        offer("Switch to " + other, "switch", "switch", 2, actor=other, entry=entry)
         if depth:
             offer("Previous page", "back", "unknown", 1)
         offer("Refresh", "refresh", "unknown", 1)
+        for known in frontier:
+            offer("Return to " + known["page"], "return", "return", 3, actor=known["actor"], path=known["path"],
+                  entry=entry)
     else:
         offer("Dismiss dialog", "dismiss", "unknown", 2)
 
@@ -109,8 +190,8 @@ def options(page, restricted, marker, depth, max_depth):
             if item["type"] not in ("text", "search", "textarea", "email", "number", "tel", "url"):
                 continue
             if not item["filled"]:
-                value = {"number": item["min"] or "1", "email": "agent@example.test",
-                         "tel": "5550100", "url": "http://127.0.0.1/"}.get(item["type"], marker)
+                value = {"number": item["min"] or "1", "email": typed + "@example.test",
+                         "tel": "5550100", "url": "http://127.0.0.1/"}.get(item["type"], typed)
                 offer(name, "fill", "fill", 9 if item["required"] else 5, item=item, variant="valid", value=value)
             if item["type"] == "email":
                 offer(name, "fill", "fill", 4, item=item, variant="malformed", value="invalid")
@@ -133,28 +214,97 @@ def options(page, restricted, marker, depth, max_depth):
             rule = "invalid" if invalid else "save" if any(c.get("synthetic") for c in fields) else "unknown"
             offer(name, "submit", rule, 10, item=item)
         elif role in ("button", "tab", "menuitem", "radio", "link") and depth < max_depth:
-            if re.search(r"\b(log out|sign out|download|export|upload|password|api key)\b", name, re.I):
+            if SKIPPED.search(name):
                 continue
-            offer(name, "click", "unknown", 7 if re.search(
-                r"\b(create|add|new|edit|save|delete|cancel|manage|update)\b", name, re.I) else 5, item=item)
+            offer(name, "click", "unknown", 7 if CHANGING.search(name) else 5, item=item)
+    if not any(row["tool"] not in TRAVEL for row in options) and any(row["tool"] == "return" for row in options):
+        options = [row for row in options if row["tool"] in ("return", "switch", "dismiss")]
     return sorted(options, key=lambda row: -row["priority"])
 
 
+def shared(option):
+    """Offered on every page of a role, so tried once per role: the navigation frame and permission probes."""
+    return bool(option.get("chrome")) or option["tool"] == "read"
+
+
 def signature(page, option):
-    return (identity(page), option["feature"], option["tool"], option["rule"], option["variant"])
+    where = f"{page['actor']} · every page" if shared(option) else identity(page)
+    return (where, option["feature"], option["tool"], option["rule"], option["variant"])
 
 
-def evaluate(option, before, after, events, counts):
-    """Return (verdict, checked rule, observation). No proof means no pass or confirmed defect."""
+def succeeded(write):
+    return 200 <= write["status"] < 300
+
+
+def success_message(before, after):
+    """A new message that reports success, or an empty string."""
+    fresh = [m for m in after["messages"] if m not in before["messages"]]
+    return next((m for m in fresh if SUCCESS.search(m) and not FAILURE.search(m)), "")
+
+
+def may_claim(option):
+    """Whether this action asks for a change, so that a success message is a claim about it.
+
+    The verb has to lead the label: "Save notes" asks for a change, "Requirements register" is a place.
+    """
+    name = option["feature"].split(" ", 1)[-1]  # the label without its role
+    return option["tool"] == "submit" or (option["tool"] == "click" and bool(CLAIMING.match(name)))
+
+
+def evaluate(option, before, after, events, facts):
+    """Return (verdict, checked rule, observation). No proof means no pass and no defect.
+
+    ``facts`` is what the worker established outside the browser: the write requests of this action,
+    which typed values reached storage, whether stored data changed, and permission, scope or
+    consistency violations in the responses.
+    """
     rule, args = option["rule"], option["args"]
     for event in events:
         if event["kind"] == "exception":
+            if after.get("blocked"):
+                return "unverified", "runtime", ("The test copy refused a request the page needed: "
+                                                 + event["message"])[:350]
             return "failed", "runtime", event["message"][:350]
         if event["kind"] == "network" and event.get("status", 0) >= 500:
             return "failed", "server", f"{event['method']} {event['path']} returned HTTP {event['status']}."
+        if event["kind"] == "network" and event.get("type") == "Document" and event.get("status") in (404, 410):
+            return "failed", "link", f"{event['path']} returned HTTP {event['status']}."
     if after["error"]:
         return "blocked", rule, after["error"]
+    for violation in ("permission", "scope", "consistency"):
+        if facts.get(violation):
+            return "failed", violation, facts[violation][0]
+    writes = facts.get("writes", [])
+    done = [write for write in writes if succeeded(write)]
+    claim = success_message(before, after) if may_claim(option) else ""
     messages = " ".join(m for m in after["messages"] if m not in before["messages"])[:300]
+    if claim and writes and not done:
+        first = writes[0]
+        return "failed", "rejected", (f"The page reported \"{claim}\" although {first['method']} {first['path']} "
+                                      f"returned HTTP {first['status']}.")[:350]
+    if rule == "invalid":
+        accepted = [w for w in done if w["ack"] or claim or facts.get("changed")]
+        if accepted:
+            return "failed", "invalid", (f"Invalid input accepted. {accepted[0]['method']} {accepted[0]['path']} "
+                                         f"returned HTTP {accepted[0]['status']}.")
+        if done:
+            return "unverified", rule, "A request succeeded, but nothing shows that the input was accepted."
+        if after.get("validation") or any(w["status"] in (400, 422) for w in writes):
+            return "passed", rule, "Validation rejected the input. " + messages
+    marks = facts.get("marks", {})
+    if done and marks:
+        path, status = done[0]["path"], done[0]["status"]
+        if 0 in marks.values() and (claim or any(w["stored"] for w in done)):
+            return "failed", "persist", (f"HTTP {status} for {path} was acknowledged, but no stored record holds "
+                                         "the submitted value.")
+        most = max(marks.values())
+        if most > 1:
+            return "failed", "duplicate", f"One submission to {path} left {most} records holding the same value."
+        if most == 1 and 0 not in marks.values():
+            return "passed", "persist", f"{path} returned HTTP {status} and the submitted value is stored once."
+    # "Nothing was sent" cannot be said when the test copy itself refused one of the page's requests.
+    if claim and not (writes or facts.get("changed") or after.get("client_storage") or after.get("blocked")):
+        return "failed", "phantom", f"The page reported \"{claim}\", but nothing was sent to the server."[:350]
     if rule == "scope":
         scope = after["scope"]
         if not scope:
@@ -166,26 +316,6 @@ def evaluate(option, before, after, events, counts):
         code = after["status"]
         verdict = "passed" if code == 403 else "failed" if code and 200 <= code < 300 else "unverified"
         return verdict, rule, f"GET {args['path']} returned HTTP {code}."
-    if rule == "invalid":
-        writes = [e for e in events if e["kind"] == "network" and e["method"] in ("POST", "PUT", "PATCH")]
-        accepted = [e for e in writes if 200 <= e.get("status", 0) < 300]
-        endpoint = describe(before)[option["feature"]].get("endpoint")
-        if accepted and endpoint and after.get("accepted") and any(e["path"] == endpoint for e in accepted):
-            return "failed", rule, "Invalid input accepted at " + endpoint
-        if accepted:
-            return "unverified", rule, "Write observed but not independently tied to this form."
-        if after.get("validation") or any(
-                endpoint and e["path"] == endpoint and e.get("status") in (400, 422) for e in writes):
-            return "passed", rule, "Validation rejected the input. " + messages
-        return "unverified", rule, messages or "No validation or write was verified."
-    if rule == "save":
-        for receipt in after["receipts"]:
-            path = receipt["path"]
-            if 200 <= receipt["status"] < 300 and path in counts:
-                count = counts[path]
-                return ("passed" if count == 1 else "failed"), rule, (
-                    f"HTTP {receipt['status']} for {path}. {count} matching records in scope.")
-        return "unverified", rule, messages or "No acknowledged create matched a supported storage contract."
     if rule == "link":
         failed = any(e.get("type") == "Document" and e.get("status", 0) >= 400 for e in events)
         target = next(c["to"] for c in before["controls"] if c["index"] == args["index"])
@@ -205,5 +335,31 @@ def evaluate(option, before, after, events, counts):
         return "unverified", rule, "Value transformed, unchanged or control replaced. Verify the intended behavior."
     if rule == "switch" and after["actor"] == args["actor"]:
         return "passed", rule, "Opened synthetic " + after["actor"] + " context."
+    if rule == "return":
+        arrived = after["actor"] == args["actor"] and after["path"] == args["path"]
+        return ("passed" if arrived else "unverified"), rule, "Reached " + after["path"] + "."
     changes = sorted(set(describe(after)) - set(describe(before)))[:3]
     return "unverified", rule, (messages or " · ".join([identity(after), *changes]))[:350]
+
+
+def check_expectation(expect, references, before, after):
+    """Test a model-proposed expectation against the screen, only if its quote really is in the
+    referenced approved criterion. Returns (verdict, quote details) or None when it is unsupported.
+
+    ``met`` needs the text to have appeared through this action. ``unmet`` means it is not there.
+    Neither establishes that the model read the criterion correctly.
+    """
+    if not expect or not 0 < expect["ref"] <= len(references):
+        return None
+    reference = references[expect["ref"] - 1]
+    norm = lambda value: " ".join(value.split()).casefold()  # noqa: E731
+    quote, wanted = norm(expect["quote"]), norm(expect["text"])
+    if quote not in norm(reference["text"]) or wanted not in quote:
+        return None
+    detail = {"requirement_id": reference["requirement_id"], "ref": reference["ref"],
+              "version": reference["version"], "quote": expect["quote"], "text": expect["text"]}
+    shown = lambda page: norm(" ".join([page.get("text", ""), *page.get("messages", [])]))  # noqa: E731
+    if wanted not in shown(after):
+        # A long page is only partly read, so nothing can be said to be missing from it.
+        return None if len(after.get("text", "")) >= 3900 else ("unmet", detail)
+    return ("met" if wanted not in shown(before) else "uninformative"), detail

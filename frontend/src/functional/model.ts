@@ -197,14 +197,20 @@ export type Exploration = {
   counts: Record<"passed" | "failed" | "blocked" | "unverified" | "running", number>;
   usage: { attempts: number; total_tokens: number | null; estimated_cost_usd: number | null; token_coverage: string };
   inventory: { page: string; role: string; feature: string; fields: string[]; status: string; reason: string; expectations: string[] }[];
+  /** Absent on runs recorded before these were kept. */
+  pages?: { page: string; open: number }[];
+  errors?: { text: string; test: string; expected: boolean }[];
   history: { step: string; test: string; action: string; tool: string; result?: { actual: string }; reproduction: boolean }[];
   tests: {
     id: string; feature: string; objective: string; status: string; expected: string; actual: string; source: string;
     preconditions: string; decision: string; action: string; screenshots: string[]; assertion: string;
+    /** "input" and "navigation" steps are not behaviour checks unless they fail. */
+    kind?: "test" | "input" | "navigation";
     references: { requirement_id: string; ref: string; version: number; text: string }[];
+    expectation?: { requirement_id: string; ref: string; version: number; quote: string; result: "met" | "unmet" | "uninformative" };
   }[];
   defects: {
-    id: string; feature: string; role: string; status: string; severity: string; description: string;
+    id: string; rule?: string; feature: string; role: string; status: string; severity: string; description: string;
     preconditions: string; expected: string; actual: string; steps: string[]; screenshots: string[];
     diagnostics: Record<string, string>; cause: string; recommendation: string; lead?: string; reproduction?: { actual: string };
   }[];
@@ -223,6 +229,7 @@ export type Session = SessionBrief & {
 };
 export type SessionSetup = {
   autonomous?: boolean;
+  autonomous_unavailable?: string;
   cost_limit?: number;
   unavailable: string;
   scenarios: { scenario_id: string; title: string; unavailable: string }[];

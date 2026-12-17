@@ -133,18 +133,72 @@ describe("one-click functional testing", () => {
     expect(screen.queryByRole("button", { name: "Stop Test" })).toBeNull();
   });
 
-  it("offers one-click discovery and separate regression with no fabricated progress", async () => {
+  it("offers autonomous and regression testing as two separate buttons, with no invented progress", async () => {
     setCsrf("token");
     const next = session({ strategy: "autonomous", scenarios: [] });
     const calls = serve({ setup: setup({ autonomous: true, cost_limit: 0.1 }), session: next });
     render(<TestingSession />);
-    const mode = await screen.findByRole("combobox", { name: "Testing mode" });
-    expect(mode).toHaveProperty("value", "autonomous");
-    expect(screen.getByRole("option", { name: "Regression Testing" })).toBeTruthy();
+    const modes = within(await screen.findByRole("group", { name: "Testing mode" }));
+    const [autonomous, regression] = ["Autonomous AI Testing", "Regression Testing"].map((name) => modes.getByRole("button", { name }));
+    expect([autonomous.getAttribute("aria-pressed"), regression.getAttribute("aria-pressed")]).toEqual(["true", "false"]);
+    expect(screen.getByText(/model spend is capped at \$0\.10 per run/)).toBeTruthy();
+    fireEvent.click(regression);
+    expect(screen.getByText("Runs the 1 registered scenarios, the same way each time.")).toBeTruthy();
+    fireEvent.click(autonomous);
     fireEvent.click(screen.getByRole("button", { name: "Run Functional Testing" }));
     expect(await screen.findByRole("button", { name: "Stop Testing" })).toBeTruthy();
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({ strategy: "autonomous" });
     expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
+  it.each([
+    ["the reason the server gives", "Autonomous testing is switched off.", /not available: Autonomous testing is switched off\./],
+    ["a server from before it", undefined, /This server does not offer autonomous testing yet/],
+  ])("says why autonomous testing cannot run: %s", async (_, reason, shown) => {
+    serve({ setup: setup({ autonomous_unavailable: reason }), session: session() });
+    render(<TestingSession />);
+    const modes = within(await screen.findByRole("group", { name: "Testing mode" }));
+    expect(modes.getByRole("button", { name: "Regression Testing" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Run Functional Testing" })).toHaveProperty("disabled", false);
+    fireEvent.click(modes.getByRole("button", { name: "Autonomous AI Testing" }));
+    expect(screen.getByText(shown)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run Functional Testing" })).toHaveProperty("disabled", true);
+  });
+
+  it("reports a finished exploration as partial, without counting typing or page changes as checks", async () => {
+    const step = { feature: "f", expected: "e", actual: "a", source: "s", preconditions: "p", decision: "d",
+      action: "c", screenshots: [], assertion: "x", references: [] };
+    const item = { page: "analyst · /#/home", role: "analyst", fields: [], reason: "", expectations: [] };
+    const explored = session({
+      strategy: "autonomous", status: "blocked", finished: true, current_run_id: null, scenarios: [],
+      summary: "Browser action limit reached.",
+      exploration: {
+        page: item.page, run_id: "FTR-9", version: "abc", reason: "Browser action limit reached.", elapsed: 72,
+        remaining: { actions: 0, requests: 8, tokens: 1, seconds: 10, usd: 0.1 },
+        counts: { passed: 0, failed: 0, blocked: 0, unverified: 1, running: 0 },
+        usage: { attempts: 2, total_tokens: 36, estimated_cost_usd: null, token_coverage: "complete" },
+        inventory: [{ ...item, feature: "textbox Search", status: "tested" }, { ...item, feature: "button Save", status: "untested" }],
+        pages: [{ page: item.page, open: 1 }],
+        errors: [{ text: "GET /api/users returned HTTP 403", test: "T002", expected: true }],
+        history: [{ step: "A1", test: "T001", tool: "fill", action: "fill textbox Search", reproduction: false }],
+        tests: [
+          { ...step, id: "T001", objective: "Type a search", status: "passed", kind: "input" },
+          { ...step, id: "T002", objective: "Open the register", status: "unverified", kind: "navigation" },
+          { ...step, id: "T003", objective: "Load the first page", status: "failed", kind: "test" },
+        ],
+        defects: [],
+      },
+    });
+    serve({ setup: setup({ autonomous: true, sessions: [explored] }), session: explored });
+    render(<TestingSession />);
+    expect(await screen.findByText("No defects identified within the checks completed. Coverage is partial.")).toBeTruthy();
+    expect(screen.getByText(/1 of 2 discovered features were not tested, and 1 page still had untried actions/)).toBeTruthy();
+    expect(screen.getByText("Entered")).toBeTruthy();
+    expect(screen.getByText("Visited")).toBeTruthy();
+    expect(screen.queryByText("Passed")).toBeNull();
+    expect(screen.getByText("Errors observed: 0 unexpected, 1 expected")).toBeTruthy();
+    // Only a test with recorded actions can be replayed, so the first page load is not offered.
+    expect(screen.getAllByText("Approve for reuse")).toHaveLength(1);
   });
 
   it("says why it cannot run, and does not offer to", async () => {

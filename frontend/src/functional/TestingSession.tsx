@@ -9,6 +9,7 @@ import {
   active,
   BASE,
   evidenceUrl,
+  money,
   sessionReportUrl,
   tone,
   type Bug,
@@ -18,6 +19,8 @@ import {
 } from "./model";
 
 const POLL_MS = 1500;
+type Mode = "autonomous" | "regression";
+const MODES: [Mode, string][] = [["autonomous", "Autonomous AI Testing"], ["regression", "Regression Testing"]];
 const SEVERITY = { critical: "bad", high: "bad", medium: "warn", low: "" } as const;
 const WAITING: Record<string, string> = { pending: "waiting", not_run: "not run" };
 const COVERED = {
@@ -104,7 +107,7 @@ const Finding = ({ bug }: { bug: Bug }) => (
 
 /** One action that runs every functional test, and what it found. Offered to the Organization Super User. */
 export function TestingSession() {
-  const [strategy, setStrategy] = useState<"autonomous" | "regression" | null>(null);
+  const [strategy, setStrategy] = useState<Mode | null>(null);
   const [setup, setSetup] = useState<SessionSetup | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [watched, setWatched] = useState("");
@@ -143,6 +146,9 @@ export function TestingSession() {
   }, [session, show]);
 
   const selected = strategy ?? (setup?.autonomous ? "autonomous" : "regression");
+  // A server from before autonomous testing says nothing about it.
+  const blocked = selected === "regression" ? setup?.unavailable : setup?.autonomous ? ""
+    : setup?.autonomous_unavailable ?? "This server does not offer autonomous testing yet. Restart it on this version.";
   const start = async () => {
     setBusy("start");
     setError("");
@@ -203,18 +209,12 @@ export function TestingSession() {
     <div className="stack-v gap-md ft-session">
       <Panel
         title="Functional testing"
-        description={setup?.autonomous ? "Explore a disposable copy using synthetic accounts. Only tested behavior is reported."
+        description={selected === "autonomous"
+          ? "An AI agent explores a throwaway copy with synthetic accounts, decides what to test from what it sees, and reports only what it checked."
           : "Runs every test against a throwaway copy of the application, with synthetic accounts. Your data and your sign-in are not touched."}
         id="ft-session"
         actions={
           <div className="row gap-sm" style={{ flexWrap: "wrap" }}>
-            {!running && setup?.autonomous && (
-              <select className="select" aria-label="Testing mode" style={{ width: "auto" }} value={selected}
-                onChange={(event) => setStrategy(event.target.value as "autonomous" | "regression")}>
-                <option value="autonomous" disabled={!setup.autonomous}>Autonomous AI Testing</option>
-                <option value="regression">Regression Testing</option>
-              </select>
-            )}
             {running ? (
               <button
                 type="button"
@@ -229,7 +229,7 @@ export function TestingSession() {
               <button
                 type="button"
                 className="btn lg primary"
-                disabled={!setup || (selected === "regression" && !!setup.unavailable) || busy === "start"}
+                disabled={!setup || !!blocked || busy === "start"}
                 onClick={() => void start()}
               >
                 <Play aria-hidden />
@@ -251,11 +251,22 @@ export function TestingSession() {
               {error}
             </Note>
           )}
-          {setup && !running && <p className="meta">{selected === "autonomous"
-            ? "Discover features and decide each action from the live page. Approved model spend up to $" + setup.cost_limit + " per session."
-            : "Run all registered scenarios." + (setup.autonomous === false ? " Autonomous testing needs server approval." : "")}</p>}
-          {exploring && session && <div role="status"><Status value={session.status} tone={tone(session.status)} /> {session.summary || "Preparing isolated exploration…"}</div>}
-          {setup?.unavailable && selected === "regression" && <Note tone="warn">Testing cannot run on this server: {setup.unavailable}</Note>}
+          {setup && !running && (
+            <div className="stack-v gap-sm">
+              <div className="seg" role="group" aria-label="Testing mode" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
+                {MODES.map(([mode, label]) => (
+                  <button key={mode} type="button" className={selected === mode ? "on" : ""} aria-pressed={selected === mode}
+                    onClick={() => setStrategy(mode)}>{label}</button>
+                ))}
+              </div>
+              <p className="meta">{selected === "autonomous"
+                ? "Discovers features and chooses every action itself. Coverage is partial, and model spend is capped at " + money(setup.cost_limit ?? 0) + " per run."
+                : "Runs the " + setup.scenarios.length + " registered scenarios, the same way each time."}</p>
+            </div>
+          )}
+          {exploring && session && <div role="status"><Status value={session.status} tone={tone(session.status)} /> {session.summary || (session.exploration?.tests.length ? "Exploring the test copy…" : "Preparing isolated exploration…")}</div>}
+          {setup && !running && blocked && <Note tone="warn">{selected === "regression"
+            ? "Testing cannot run on this server: " : "Autonomous AI Testing is not available: "}{blocked}</Note>}
           {setup && !session && selected === "regression" && (
             <p className="meta">No test has run yet. {setup.scenarios.length} scenarios are ready to run.</p>
           )}

@@ -15,7 +15,7 @@ from ..redaction import Redactor
 from ..runner import EVIDENCE_ROOT, PREVIEW, BrowserLost, TimedOut, salvage
 from ..storage import BLOCKED, CANCELLED, FAILED, PASSED
 from .browser import Browser
-from .graph import Explorer
+from .graph import EXPLORED, REPLAYED, Explorer
 
 log = logging.getLogger("requirements_studio.functional_testing")
 
@@ -29,7 +29,8 @@ def provider_target(service, preferences):
     if not target.local and (address.scheme != "https" or address.hostname != "api.deepseek.com"
                              or not cfg.configured(target.provider) or rates(cfg, target) is None):
         raise Problem("Select the configured, priced DeepSeek model or a loopback testing provider.", 409)
-    return target.using(retries=0, transient_retries=0)
+    # Planning replies are small, and every request reserves its whole budget before it is sent.
+    return target.using(retries=0, transient_retries=0, token_budget=min(target.token_budget, 4096))
 
 
 class StartupGuard:
@@ -56,14 +57,16 @@ async def explore(service, session, cancel):
     rid, database = run["run_id"], target_name()
     folder = EVIDENCE_ROOT / rid
     status, summary, explorer = BLOCKED, "Exploration interrupted.", None
-    usage = Usage(None, sid)
+    preferences = await service.app_store.prefs()
+    # Not an analysis session: the request rows must not point at one.
+    usage = Usage(preferences.get("provider"), None)
     usage.budget = Budget(cfg.functional_tests_agent_requests, cfg.functional_tests_agent_tokens,
                           cfg.functional_tests_agent_cost_usd)
     usage.ledger = service.ledger
     try:
         await asyncio.to_thread(store.start, rid, database)
         (folder / PREVIEW).mkdir(parents=True, exist_ok=True)
-        model = None if session.get("replay") else provider_target(service, await service.app_store.prefs())
+        model = None if session.get("replay") else provider_target(service, preferences)
         password = secrets.token_urlsafe(24)
         deadline = time.monotonic() + cfg.functional_tests_timeout_seconds
         async with AsyncExitStack() as stack:
@@ -78,7 +81,7 @@ async def explore(service, session, cancel):
             stack.push_async_callback(asyncio.to_thread, browser.__exit__, None, None, None)
             explorer = Explorer(browser, service, session, model, usage)
             summary = await explorer.run()
-            if summary in ("No further safe, distinct actions on this page.", "Reviewed test replay finished."):
+            if summary in (EXPLORED, REPLAYED):
                 status = PASSED
     except InterruptedError:
         status, summary = CANCELLED, "Testing stopped."
@@ -111,7 +114,7 @@ async def explore(service, session, cancel):
                            f"{tally['unverified']} unverified. {summary}")
             if usage.records:
                 await service.app_store.db.llm_requests.insert_many([
-                    dict(row, kind="functional_exploration", run_id=rid,
+                    dict(row, kind="functional_exploration", run_id=rid, exploration_session_id=sid,
                          account_id=session["requested_by"]["account_id"]) for row in usage.records
                 ])
         finally:

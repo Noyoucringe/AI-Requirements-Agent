@@ -11,16 +11,21 @@ const { origin } = new URL(process.argv[2]);
 assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
 const folder = process.env.STUDIO_TEST_EVIDENCE;
 const mode = process.env.STUDIO_TEST_MODE;
+const prefix = process.env.STUDIO_MARKER;
+assert(/^[a-z0-9-]+$/.test(prefix));
+const marks = new RegExp(prefix + "-\\d+", "g");
 const identities = { analyst: "analyst@example.test", super_user: "su@example.test" };
+// Outside what a test copy offers: refused, so the page handles it like any other refusal.
+const outside = /^\/api\/(functional-tests|integrations|settings\/test|auth\/(?!session))/;
+const writing = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const emit = (row) => process.stdout.write(JSON.stringify(row) + "\n");
 const watch = observer({ emit, mode, folder });
 let step = null;
 const inspect = diagnostics({ emit, origin, step: () => step });
 const pages = new Map();
-let page, actor, state, dialog, marker;
-const writes = new WeakMap();
-let receipts = [];
-let outcome = null;
+const traffic = new Map();
+let page, actor, state, dialog;
+let writes = [], records = [], reading = [], refused = [];
 const browser = await chromium.launch({
   channel: process.env.STUDIO_BROWSER_CHANNEL || "msedge", headless: mode !== "visible",
   slowMo: mode === "headless" ? 0 : Number(process.env.STUDIO_TEST_SLOW_MO),
@@ -28,8 +33,43 @@ const browser = await chromium.launch({
 });
 emit({ event: "browser", headless: mode !== "visible" });
 
+/** Named records in a response, with their identifiers. Nothing else of a body leaves this process. */
+function collect(value, from, nested = false, depth = 0) {
+  if (records.length >= 300 || depth > 4 || !value || typeof value !== "object") return;
+  if (Array.isArray(value)) return value.slice(0, 100).forEach((item) => collect(item, from, nested, depth + 1));
+  const ids = Object.fromEntries(Object.entries(value)
+    .filter(([key, item]) => key.endsWith("_id") && typeof item === "string").slice(0, 8));
+  const row = { path: from, ids, nested };
+  for (const key of ["name", "title"]) if (typeof value[key] === "string") row[key] = value[key].slice(0, 200);
+  // What sits inside a named record is something else: its ids also name the record around it.
+  const named = Object.keys(ids).length > 0 && ("name" in row || "title" in row);
+  if (named) records.push(row);
+  Object.values(value).forEach((item) => collect(item, from, nested || named, depth + 1));
+}
+
+function answered(response) {
+  const request = response.request();
+  const url = new URL(request.url());
+  if (url.origin !== origin || !url.pathname.startsWith("/api/") || url.pathname.startsWith("/api/auth/")
+    || outside.test(url.pathname)) return;
+  const during = step, method = request.method(), status = response.status();
+  reading.push((async () => {
+    const json = (response.headers()["content-type"] || "").includes("json")
+      ? await response.json().catch(() => null) : null;
+    if (during !== step) return;
+    if (writing.has(method)) {
+      // Only whether a value typed by this run was sent, never the body.
+      const sent = (request.postData() || "").toLowerCase();
+      const said = (keys) => status === 201 || keys.some((key) => json?.[key] === true);
+      writes.push({ method, path: url.pathname, status, marks: [...new Set(sent.match(marks) || [])],
+        stored: said(["saved", "created", "updated"]),
+        ack: said(["accepted", "success", "saved", "created", "updated"]) });
+    } else if (method === "GET" && status < 300) collect(json, url.pathname);
+  })().catch(() => {}));
+}
+
 async function switchTo(role, entry) {
-  assert(Object.hasOwn(identities, role) && ["/", "/lab"].includes(entry));
+  assert(Object.hasOwn(identities, role) && /^\/[a-z0-9/-]*$/.test(entry) && !entry.startsWith("/api"));
   if (!pages.has(role)) {
     const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: "block", viewport: { width: 1440, height: 900 } });
     // Only this internal bootstrap can sign in. No cookie, password or header crosses the pipe.
@@ -42,9 +82,12 @@ async function switchTo(role, entry) {
     await context.route("**/*", async (route) => {
       const req = route.request();
       const url = new URL(req.url());
-      if (url.origin !== origin || url.username || url.password
-        || /^\/api\/(functional-tests|integrations|settings\/test|auth\/(?!session))/.test(url.pathname))
-        return route.abort();
+      if (url.origin !== origin || url.username || url.password) return route.abort();
+      if (outside.test(url.pathname)) {
+        refused.push(url.pathname);
+        return route.fulfill({ status: 403, contentType: "application/json",
+          body: JSON.stringify({ detail: "Not available in this test copy." }) });
+      }
       if (!req.isNavigationRequest()) return route.continue();
       if (url.pathname.startsWith("/api/") || req.method() !== "GET") return route.abort();
       const response = await route.fetch({ maxRedirects: 0 });
@@ -62,20 +105,13 @@ async function switchTo(role, entry) {
     await watch.prepare(context, role);
     const tab = await context.newPage();
     tab.setDefaultTimeout(3500);
-    // Compare only a generated synthetic name. No body, project key or credential is emitted.
-    tab.on("request", (req) => {
-      const url = new URL(req.url());
-      if (req.method() !== "POST" || url.origin !== origin || !/^\/api\/(catalog\/(projects|features|releases)|organization\/portfolios)$/.test(url.pathname)) return;
-      try {
-        const data = req.postDataJSON();
-        if (marker && data?.name === marker) writes.set(req, { path: url.pathname, step,
-          primary: data.project_id === process.env.STUDIO_PRIMARY_PROJECT });
-      } catch { /* unsupported payload */ }
-    });
-    tab.on("response", (res) => {
-      const write = writes.get(res.request());
-      if (write && write.step === step) receipts.push({ ...write, status: res.status() });
-    });
+    const flow = { open: new Set(), at: Date.now() };
+    traffic.set(tab, flow);
+    tab.on("request", (req) => { flow.open.add(req); flow.at = Date.now(); });
+    const done = (req) => { flow.open.delete(req); flow.at = Date.now(); };
+    tab.on("requestfinished", done);
+    tab.on("requestfailed", done);
+    tab.on("response", answered);
     tab.on("popup", (popup) => popup.close().catch(() => {}));
     tab.on("dialog", async (d) => { dialog = d.type(); await d.dismiss().catch(() => {}); });
     await watch.attach(context, role, tab);
@@ -88,14 +124,29 @@ async function switchTo(role, entry) {
   watch.activate(actor);
 }
 
+/** Until requests have stopped for a moment. A page that never goes quiet is observed after the limit. */
+async function settle(limit = 6000) {
+  const flow = traffic.get(page);
+  const until = Date.now() + limit;
+  await page.waitForTimeout(250);
+  while (Date.now() < until && (flow.open.size || Date.now() - flow.at < 400)) await page.waitForTimeout(100);
+  await Promise.allSettled(reading);
+}
+
 const selector = 'a[href],button,select,input,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="tab"],[role="menuitem"]';
-function observe({ selector, marker }) {
+function observe({ selector, prefix }) {
   const clip = (s, n = 90) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
   const shown = (el) => el.getClientRects().length && getComputedStyle(el).visibility === "visible"
     && !el.closest('[hidden],[inert],[aria-hidden="true"],[data-sensitive]');
   const visible = (q) => [...document.querySelectorAll(q)].filter(shown);
   const modal = visible('dialog[open],[role="dialog"],[role="alertdialog"]').at(-1);
   const forms = [...document.forms];
+  // The frame around every page: declared navigation and the page banner.
+  const frame = (el) => {
+    if (el.closest('nav,[role="navigation"],aside[aria-label*="navigation" i]')) return true;
+    const top = el.closest('header,[role="banner"]');
+    return !!top && (top.getAttribute("role") === "banner" || !top.closest("main,article,aside,section,[role=main]"));
+  };
   const controls = [];
   const all = [...document.querySelectorAll(selector)];
   for (const [index, el] of all.entries()) {
@@ -111,14 +162,14 @@ function observe({ selector, marker }) {
       || el.labels?.[0]?.innerText || el.getAttribute("placeholder")
       || (role !== "combobox" && el.innerText) || el.title || el.name || el.id);
     if (!name || /password|secret|api.?key|token/i.test(name)) continue;
+    // Never offer to disable the accounts this run signs in with.
+    if (/deactivat|suspend|disable|remove|delete|revoke|demote|retire/i.test(name)
+      && /(analyst|su)@example\.test/i.test(el.closest("tr,li,article,[role=row]")?.innerText || "")) continue;
     const form = forms.indexOf(el.form);
-    const item = { index, role, name, type, form, disabled: el.matches(':disabled,[aria-disabled="true"]') || !!el.readOnly,
+    const item = { index, role, name, type, form, chrome: frame(el),
+      disabled: el.matches(':disabled,[aria-disabled="true"]') || !!el.readOnly,
       context: clip(el.closest("tr")?.innerText || el.closest("fieldset")?.querySelector("legend")?.innerText
         || el.form?.getAttribute("aria-label") || el.closest("nav")?.getAttribute("aria-label"), 60) };
-    if (el.form?.hasAttribute("action")) {
-      const dest = new URL(el.form.action);
-      if (dest.origin === location.origin) item.endpoint = dest.pathname;
-    }
     if (el.matches("a")) {
       const dest = new URL(el.href, location.href);
       if (dest.origin !== location.origin || dest.username || dest.password || dest.pathname.startsWith("/api/")
@@ -126,8 +177,10 @@ function observe({ selector, marker }) {
       item.to = dest.pathname + dest.hash;
     }
     if (el.matches("input,textarea,select")) {
-      Object.assign(item, { required: !!el.required, invalid: !el.validity.valid || el.getAttribute("aria-invalid") === "true",
-        filled: !!el.value, synthetic: !!marker && el.value === marker,
+      const problem = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow",
+        "rangeOverflow", "stepMismatch", "badInput"].find((flag) => el.validity[flag]) || "";
+      Object.assign(item, { problem, required: !!el.required, invalid: !el.validity.valid || el.getAttribute("aria-invalid") === "true",
+        filled: !!el.value, synthetic: !!el.value && el.value.startsWith(prefix),
         min: el.min || "", max: el.max || "", limit: el.maxLength, minimum: el.minLength });
     }
     if (role === "checkbox" || role === "radio") item.checked = el.checked ?? (el.getAttribute("aria-checked") === "true");
@@ -139,13 +192,25 @@ function observe({ selector, marker }) {
   }
   return { path: location.pathname + location.hash, heading: clip(modal?.getAttribute("aria-label") ||
       (modal || document).querySelector("h1,h2,h3")?.innerText || document.title),
-    modal: !!modal, controls, rows: visible("tbody tr").length, text: clip(document.body.innerText, 800),
+    modal: !!modal, controls, rows: visible("tbody tr").length, text: clip(document.body.innerText, 4000),
     messages: visible('[role="alert"],[role="status"],[aria-live="polite"]').map((n) => clip(n.innerText, 160)).filter(Boolean).slice(-5) };
 }
 
-const capture = (marker) => page.evaluate(observe, { selector, marker });
+const capture = () => page.evaluate(observe, { selector, prefix });
+const storage = () => page
+  ? page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).catch(() => "") : "";
+
 async function act(c) {
   if (c.tool === "switch") return switchTo(c.actor, c.entry);
+  if (c.tool === "return") {
+    // Only an address this run has already observed, on the test copy itself.
+    await switchTo(c.actor, c.entry);
+    assert(/^\/(?!\/)/.test(c.path) && !c.path.startsWith("/api"));
+    const to = new URL(origin + c.path);
+    assert(to.origin === origin);
+    await page.goto(to.href, { timeout: 10000 });
+    return;
+  }
   assert(new URL(page.url()).origin === origin);
   if (c.tool === "inspect") {
     // No API response body is returned to the model. Only the fixture comparison leaves this page.
@@ -169,7 +234,7 @@ async function act(c) {
   }
   await page.evaluate(() => { window.__ftInvalid = 0; });
   const item = state.controls.find((el) => el.index === c.index);
-  const fresh = await capture(c.marker);
+  const fresh = await capture();
   const current = fresh.controls.find((el) => el.index === c.index);
   if (!item || !current || current.disabled || JSON.stringify(current) !== JSON.stringify(item)
     || state.path !== fresh.path || state.modal !== fresh.modal) throw new Error("stale");
@@ -178,17 +243,11 @@ async function act(c) {
   const locator = await accessible.count() === 1 && await accessible.and(indexed).count() === 1 ? accessible : indexed;
   const handle = await locator.elementHandle({ timeout: 800 });
   if (!handle || !(await handle.isVisible()) || !(await handle.isEnabled())) throw new Error("stale");
-  if (c.tool === "submit" && item.endpoint) {
-    // Arm the wait before clicking. A previously idle page can schedule the write after
-    // another request. Return only an explicit boolean acknowledgement, never the body.
-    outcome = page.waitForResponse((res) => {
-      const url = new URL(res.url());
-      return url.origin === origin && url.pathname === item.endpoint
-        && ["POST", "PUT", "PATCH"].includes(res.request().method());
-    }, { timeout: 5000 }).then(async (res) => {
-      const body = await res.json();
-      return body?.accepted === true || body?.saved === true || body?.success === true;
-    }).catch(() => false);
+  // A click moves the real mouse by itself; take it to a field too, so someone watching can follow.
+  if (mode !== "headless" && ["fill", "select"].includes(c.tool)) {
+    await handle.scrollIntoViewIfNeeded({ timeout: 800 }).catch(() => {});
+    const box = await handle.boundingBox().catch(() => null);
+    if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   }
   if (c.tool === "fill") {
     await handle.fill(c.value);
@@ -200,11 +259,13 @@ async function act(c) {
 
 async function dispatch(command) {
   step = command.step;
-  marker = command.marker;
-  receipts = [];
-  outcome = null;
+  writes = [];
+  records = [];
+  reading = [];
+  refused = [];
   dialog = null;
   let error = "", status = null, field = null, scope = null;
+  const kept = await storage();
   try {
     const result = await act(command);
     if (typeof result === "number") status = result;
@@ -214,14 +275,11 @@ async function dispatch(command) {
     if (!page || page.isClosed() || !browser.isConnected() || command.tool === "switch") throw new Error("browser lost");
     error = "Action unavailable or stale. Inspect the new page.";
   }
-  const validation = command.tool === "submit" && await page.evaluate(() => window.__ftInvalid > 0);
-  const accepted = !!outcome && !validation && !error
-    && await Promise.race([outcome, page.waitForTimeout(5500).then(() => false)]);
+  const validation = command.tool === "submit" && await page.evaluate(() => window.__ftInvalid > 0).catch(() => false);
   await page.waitForLoadState("domcontentloaded", { timeout: 2000 }).catch(() => {});
-  await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
-  await page.waitForTimeout(160);
+  await settle();
   if (new URL(page.url()).origin !== origin) throw new Error("outside target");
-  state = await capture(command.marker);
+  state = await capture();
   const matches = field && await field.evaluate((input, value) => input.isConnected && input.value === value,
     command.value).catch(() => false);
   await inspect.snapshot(actor, page);
@@ -229,7 +287,8 @@ async function dispatch(command) {
   const screenshot = "observation-" + step + ".png";
   await page.screenshot({ path: path.join(folder, screenshot), animations: "disabled",
     mask: [page.locator('input[type="password"],[data-sensitive],input[autocomplete="one-time-code"]')] });
-  emit({ event: "observed", ...state, actor, screenshot, error, status, dialog, receipts, matches, validation, scope, accepted });
+  emit({ event: "observed", ...state, actor, screenshot, error, status, dialog, matches, validation, scope,
+    writes, records, blocked: [...new Set(refused)], client_storage: kept !== "" && kept !== await storage() });
 }
 
 try {

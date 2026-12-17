@@ -11,6 +11,7 @@ The project decides who may start and see a run; the run itself never touches th
 
 import asyncio
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -26,6 +27,8 @@ from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES, PREVIEW
 from .scenarios import SCENARIOS, unavailable
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED, QUEUED, READY, RUNNING, Busy
 
+# What exploring needs on this server is what a scripted scenario needs, with its own browser script.
+EXPLORER = SimpleNamespace(script="frontend/tests/functional/explore.mjs")
 RunId = Annotated[str, Path(pattern=r"^FTR-[0-9a-f]{32}$")]
 PlanId = Annotated[str, Path(pattern=r"^FTP-[0-9a-f]{32}$")]
 SessionId = Annotated[str, Path(pattern=r"^FTS-[0-9a-f]{32}$")]
@@ -376,11 +379,15 @@ async def report(
 async def get_run(request: Request, run_id: RunId, who=Depends(READ)):
     run, scope = await owned(request, who, run_id)
     scenario = SCENARIOS.get(run["scenario"])
+    steps = await asyncio.to_thread(service(request).runs.steps_of, run_id)
+    # An exploration has no plan made in advance: each step is named as the agent takes it.
+    planned = scenario.describe()["steps"] if scenario else [
+        {"step_id": s["step_id"], "title": s["title"], "actor": s["actor"]} for s in steps]
     return {
         **run,
         "title": title_of(run["scenario"]),
-        "planned_steps": scenario.describe()["steps"] if scenario else [],
-        "steps": await asyncio.to_thread(service(request).runs.steps_of, run_id),
+        "planned_steps": planned,
+        "steps": steps,
         "can_stop": run["status"] in {QUEUED, RUNNING} and may_stop(who, run, scope),
         "can_review": run["status"] in FINISHED and who.allows("functional_tests.review", scope),
     }
@@ -583,14 +590,47 @@ def session_blocker(request):
     return problems[0] if problems and all(problems) else ""
 
 
+async def autonomous_blocker(request, who):
+    """Why autonomous testing cannot start now, or an empty string. No model is contacted."""
+    agent = service(request)
+    if not is_operator(who):
+        return "Autonomous testing is for the signed-in Organization Super User."
+    if not agent.cfg.functional_tests_autonomous:
+        return "Autonomous testing is off. Set FUNCTIONAL_TESTS_AUTONOMOUS=true and restart the server."
+    if reason := environments.unavailable(environments.ISOLATED, agent.uri) or unavailable(EXPLORER):
+        return reason
+    from .exploration.execution import provider_target
+
+    try:
+        target = provider_target(agent, await agent.app_store.prefs())
+    except Problem as exc:
+        return exc.message
+    setting = used_up(await agent.spending(), target.local)
+    return f"The spending allowance ({setting}) is used up." if setting else ""
+
+
+def used_up(spending, local):
+    """The setting whose cumulative allowance leaves nothing for a paid request, or an empty string."""
+    if local:  # a loopback provider costs nothing, so no allowance can run out for it
+        return ""
+    for kind, setting in (("planning", "FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD"),
+                          ("application", "LLM_SPEND_ALLOWANCE_USD")):
+        row = spending[kind]
+        if row["allowance_usd"] is not None and row["spent_usd"] >= row["allowance_usd"]:
+            return setting
+    return ""
+
+
 @router.get("/sessions")
 async def list_sessions(request: Request, who=Depends(RUN_ALL)):
     """What one action would run now, and the latest sessions."""
     agent = service(request)
     rows = await asyncio.to_thread(agent.runs.list_sessions, who.organization_id, 10)
+    blocked = await autonomous_blocker(request, who)
     return {
         "unavailable": session_blocker(request),
-        "autonomous": agent.cfg.functional_tests_autonomous and is_operator(who),
+        "autonomous": not blocked,
+        "autonomous_unavailable": blocked,
         "cost_limit": agent.cfg.functional_tests_agent_cost_usd,
         "modes": environments.modes(),
         "scenarios": [
@@ -609,10 +649,8 @@ async def start_session(request: Request, body: SessionRequest | None = None, wh
     if body.strategy == "autonomous":
         if not is_operator(who):
             raise Problem(FORBIDDEN, 403)
-        from .exploration.execution import provider_target
-
-        require_environment(request, environments.ISOLATED)
-        provider_target(agent, await agent.app_store.prefs())
+        if reason := await autonomous_blocker(request, who):
+            raise Problem(reason, 409)
     elif reason := session_blocker(request):
         raise Problem(reason, 409)
     try:
@@ -625,6 +663,14 @@ async def start_session(request: Request, body: SessionRequest | None = None, wh
         {"strategy": body.strategy, "scenarios": [entry["scenario_id"] for entry in session["scenarios"]]},
     )
     return {"session_id": session["session_id"], "status": session["status"]}
+
+
+def recorded_actions(history, test_id):
+    """The actions that lead through a test. None for the first load, which is checked before any action."""
+    for i, action in enumerate(history):
+        if action["test"] == test_id:
+            return history[: i + 1]
+    return []
 
 
 @router.post("/sessions/{session_id}/tests/{test_id}/{operation}")
@@ -645,11 +691,9 @@ async def generated_test(request: Request, session_id: SessionId,
     else:
         if test_id not in session.get("approvals", {}):
             raise Problem("Review and approve the generated test first.", 409)
-        actions = []
-        for action in data["history"]:
-            actions.append(action)
-            if action["test"] == test_id:
-                break
+        actions = recorded_actions(data["history"], test_id)
+        if not actions:
+            raise Problem("Every run checks the first page load. Start testing again to check it.", 409)
         try:
             replay = await agent.start_session(who, strategy="replay", replay={
                 "source": session_id, "test": test_id, "actions": actions, "version": data["version"],

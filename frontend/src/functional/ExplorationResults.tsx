@@ -3,6 +3,13 @@ import { api, errorMessage, json } from "../api";
 import { Note, Panel, Status } from "../ui";
 import { BASE, evidenceUrl, money, tone, type Session } from "./model";
 
+/** A filled field or an opened page is a step taken, not a check that passed. */
+const outcome = (t: { status: string; kind?: string }) => {
+  if (t.kind === "input") return t.status === "passed" ? "entered" : t.status;
+  if (t.kind === "navigation") return t.status === "passed" || t.status === "unverified" ? "visited" : t.status;
+  return t.status;
+};
+
 export function ExplorationResults({ session, refresh }: { session: Session; refresh: (id: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -11,6 +18,11 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
   const { counts, tests, defects, remaining, usage } = data;
   const latest = tests.at(-1);
   const confirmed = defects.filter((d) => d.status === "confirmed").length;
+  const untested = data.inventory.filter((item) => item.status === "untested").length;
+  const openPages = (data.pages ?? []).filter((page) => page.open > 0).length;
+  const errors = data.errors ?? [];
+  const OUTCOME = { met: "shown after the action", unmet: "not shown after the action",
+    uninformative: "already shown before the action" };
   const manage = async (test: string, operation: "approve" | "rerun") => {
     setBusy(true);
     setError("");
@@ -39,7 +51,7 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
     <Panel title={session.strategy === "replay" ? "Reviewed test replay" : "Autonomous AI Testing"} id="ft-exploration">
       <div className="stack-v gap-sm">
         <div className="row gap-sm" style={{ flexWrap: "wrap" }} aria-live="polite">
-          <span>{data.inventory.length} features discovered · {tests.length} generated · {tests.length - counts.running} completed</span>
+          <span>{data.inventory.length} features discovered · {tests.length} generated · {tests.filter((t) => t.status !== "running").length} completed</span>
           <span className="chip ok">{counts.passed} passed</span>
           <span className="chip bad">{counts.failed} failed</span>
           <span className="chip warn">{counts.blocked} blocked</span>
@@ -68,6 +80,12 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
         )}
         {data.reason && <p>{data.reason}</p>}
         {session.finished && !defects.length && <p>No defects identified within the checks completed. Coverage is partial.</p>}
+        {session.finished && (
+          <p className="meta">
+            {untested} of {data.inventory.length} discovered features were not tested
+            {openPages > 0 && `, and ${openPages} ${openPages === 1 ? "page" : "pages"} still had untried actions`}.
+          </p>
+        )}
         {(["confirmed", "suspected"] as const).map((status) => defects.some((d) => d.status === status) && (
           <section key={status}>
             <h3 className="ch">{status === "confirmed" ? "Confirmed defects" : "Investigation candidates"}</h3>
@@ -81,6 +99,9 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
                     <dt>Actual</dt><dd>{d.actual}</dd>
                     <dt>Reproduction</dt><dd>{d.reproduction?.actual ?? "Not verified"}</dd>
                   </dl>
+                  {d.rule === "requirement" && (
+                    <p className="meta">The model chose which quoted criterion applies. Confirm that reading first.</p>
+                  )}
                   <details>
                     <summary>Reproduction steps and evidence</summary>
                     <p>{d.preconditions}</p>
@@ -98,16 +119,24 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
         <h3 className="ch">Generated tests</h3>
         {tests.map((t) => (
           <details key={t.id}>
-            <summary>{t.id} · {t.objective} <Status value={t.status} tone={tone(t.status)} /></summary>
+            <summary>{t.id} · {t.objective} <Status value={outcome(t)} tone={outcome(t) === t.status ? tone(t.status) : "neu"} /></summary>
             <p>{t.preconditions} · Build {data.version}</p>
             <dl className="ft-now">
               <dt>Action</dt><dd>{t.action}</dd>
               <dt>Assertion</dt><dd>{t.expected} · {t.source}</dd>
               <dt>Actual</dt><dd>{t.actual || "Pending"}</dd>
             </dl>
+            {t.expectation && (
+              <p className="meta">
+                Criterion {t.expectation.requirement_id} v{t.expectation.version} {t.expectation.ref}: “{t.expectation.quote}”
+                {" "}was {OUTCOME[t.expectation.result]}.
+              </p>
+            )}
             {t.references.map((r, i) => <p className="meta" key={i}>Related · {r.requirement_id} v{r.version} · {r.ref} · {r.text}</p>)}
             {session.finished && gallery(t.screenshots)}
-            {session.finished && session.strategy === "autonomous" && ["passed", "failed"].includes(t.status) && (
+            {/* A failure from the first page load has no recorded action to replay. */}
+            {session.finished && session.strategy === "autonomous" && ["passed", "failed"].includes(t.status)
+              && data.history.some((h) => h.test === t.id) && (
               <details>
                 <summary>Review all actions for reuse</summary>
                 <ol>{data.history.slice(0, data.history.findIndex((h) => h.test === t.id) + 1).map((h) =>
@@ -119,6 +148,16 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
             )}
           </details>
         ))}
+        {errors.length > 0 && (
+          <details>
+            <summary>
+              Errors observed: {errors.filter((e) => !e.expected).length} unexpected,
+              {" "}{errors.filter((e) => e.expected).length} expected
+            </summary>
+            <ul>{errors.map((e, i) => <li key={i}>{e.test} · {e.text}{e.expected && " (expected)"}</li>)}</ul>
+            <p className="meta">An error message is evidence to look at, not a defect by itself.</p>
+          </details>
+        )}
         <details>
           <summary>Discovery inventory and coverage gaps</summary>
           <div className="tbl-wrap">

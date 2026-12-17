@@ -567,77 +567,168 @@ def _session_pictures(writer, records, pictures):
         writer.add("Screenshots were left out to keep the file within its size limit.", "small")
 
 
+SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+LISTED = 200
+
+
+def _finding(w, d, tests, run_id, folder, pictures, shown):
+    """One defect with everything needed to check it. Returns how many screenshots are now shown."""
+    test = tests.get(d["test"], {})
+    w.add(f"{d['id']} · {_label(d['severity'])} · {_label(d['status'])} · {d['feature']} · {d['role']}", "sub")
+    w.add(d["description"] + " · " + d["preconditions"] + " · " + test.get("page", ""), "small")
+    w.add("Expected · " + d["expected"])
+    w.add("Actual · " + d["actual"])
+    w.add("Steps to reproduce")
+    w.bullets([f"{i}. {step}" for i, step in enumerate(d["steps"], 1)])
+    again = (d.get("reproduction") or {}).get("actual")
+    w.add("Reproduction · " + (again if again else "Not safely repeated, so this is not confirmed."))
+    if d["rule"] == "requirement":
+        w.add("The model chose which quoted criterion applies here. A person should confirm that reading.", "small")
+    related = ", ".join(f"{r['requirement_id']} v{r['version']} {r['ref']}" for r in test.get("references", []))
+    w.add("Requirement references · " + (related or "None retrieved"), "small")
+    w.add("Network and console evidence")
+    w.bullets([key + " · " + value for key, value in d["diagnostics"].items()], "None recorded for this step.")
+    w.add("Cause · " + d["cause"] + (" " + d["lead"] + " (unverified)" if d.get("lead") else ""))
+    w.add("Recommended fix · " + d["recommendation"])
+    for name in d["screenshots"][:1] + (d["screenshots"][-1:] if len(d["screenshots"]) > 1 else []):
+        if pictures and shown < MAX_PICTURES:
+            _picture(w, folder / run_id, name, f"{d['id']} · {name}", 140)
+            shown += 1
+        else:
+            w.add("Further screenshots are kept with the run, subject to retention and size limits.", "small")
+            break
+    return shown
+
+
+def _outcome(test):
+    """A filled field or an opened page is a step taken, not a check that passed."""
+    kind, status = test.get("kind", "test"), test["status"]
+    if kind == "input" and status == "passed":
+        return "entered"
+    if kind == "navigation" and status in ("passed", "unverified"):
+        return "visited"
+    return status
+
+
 def _exploration_report(session, pictures):
     from .runner import EVIDENCE_ROOT
 
     w = Writer()
     data = session.get("exploration") or {}
-    tests, defects, inventory = (data.get(k, []) for k in ("tests", "defects", "inventory"))
+    tests, defects, inventory, history = (data.get(k, []) for k in ("tests", "defects", "inventory", "history"))
+    pages, errors = data.get("pages", []), data.get("errors", [])
     usage = data.get("usage", {})
-    confirmed = sum(d["status"] == "confirmed" for d in defects)
     replay = session.get("replay")
+    by_id = {t["id"]: t for t in tests}
+    checks = [t for t in tests if t.get("kind", "test") == "test" or t["status"] == "failed"]
+    tally = {key: sum(t["status"] == key for t in checks) for key in ("passed", "failed", "blocked", "unverified")}
+    confirmed = [d for d in defects if d["status"] == "confirmed"]
+    suspected = [d for d in defects if d["status"] != "confirmed"]
+    covered = {key: sum(item["status"] == key for item in inventory) for key in ("tested", "partial", "untested")}
     _masthead(w, "Functional testing session report", "Reviewed regression replay" if replay else "Autonomous AI Testing")
+
     w.heading("A. Executive summary")
-    w.add(session["session_id"] + " · " + session["summary"])
-    executed = sum(1 for h in data.get("history", []) if not h["reproduction"] and
-                   (h.get("result") or h).get("status") in ("passed", "failed", "unverified"))
-    w.add(f"{len(inventory)} discovered features · {len(tests)} generated objectives · {executed} executed")
-    w.add(f"{confirmed} confirmed · {len(defects) - confirmed} suspected defects")
-    w.add("Duration " + _duration(session.get("started_at"), session.get("finished_at")))
+    w.table([
+        ["Session", session["session_id"]],
+        ["Requested by", session["requested_by"].get("name") or "Not recorded"],
+        ["Result", w.status(session["status"])],
+        ["Why it stopped", data.get("reason") or "Exploration was interrupted before completion."],
+        ["Duration", _duration(session.get("started_at"), session.get("finished_at"))],
+    ], [38, 136], header=False)
+    w.story.append(Spacer(1, 4))
+    w.add(session["summary"])
+    executed = sum(1 for h in history if not h["reproduction"]
+                   and (h.get("result") or {}).get("status") in ("passed", "failed", "unverified"))
+    w.add(f"{len(inventory)} discovered features on {len(pages)} pages · {len(tests)} generated objectives · "
+          f"{executed} executed")
+    w.add(f"{len(checks)} behaviour checks · {tally['passed']} passed · {tally['failed']} failed · "
+          f"{tally['blocked']} blocked · {tally['unverified']} unverified")
+    w.add(f"{len(confirmed)} confirmed · {len(suspected)} suspected defects")
+    w.add("This exploration is partial. Nothing is claimed about functionality it did not test.")
     if replay:
         w.add(f"Approved {replay['test']} from {replay['source']} · no model planning")
     elif usage.get("attempts"):
-        w.add(f"{usage['attempts']} requests · {usage['model']} · "
-              f"{usage['total_tokens'] or 'unreported'} tokens ({usage['token_coverage']}) · "
-              f"estimated USD {usage['estimated_cost_usd'] if usage['estimated_cost_usd'] is not None else 'unknown'}")
+        cost = usage.get("estimated_cost_usd")
+        w.add(f"AI usage · {usage['attempts']} requests to {usage.get('model') or 'the model'} · "
+              f"{usage.get('total_tokens') or 'unreported'} tokens ({usage.get('token_coverage')}) · "
+              f"estimated cost {'unknown' if cost is None else f'USD {cost}'}")
     else:
-        w.add("No planning or investigation requests recorded.")
+        w.add("No planning or investigation requests were made.")
+
+    w.heading("B. Defects")
     if not defects:
-        w.add("No defects identified within the checks actually completed. Other behavior remains unverified.")
-    w.heading("B. Exploration coverage")
-    refs = {r["requirement_id"] for test in tests for r in test["references"]}
-    w.add(f"Related approved requirements retrieved · {len(refs)}. Relevance alone verifies no acceptance criteria.")
-    w.add(data.get("reason") or "Exploration interrupted before completion.")
-    if inventory:
-        w.table([["Page and role", "Feature", "Coverage"]] + [
-            [item["page"], item["feature"], item["status"] + " · " + item["reason"]] for item in inventory
-        ], [60, 68, 46])
-    w.heading("C. Functional results")
-    w.add("All actions also check for uncaught application exceptions and HTTP server errors.")
+        w.add("No defects identified within the checks actually completed. Other behaviour remains unverified.")
+    order = lambda d: (SEVERITY_ORDER.get(d["severity"], 9), d["id"])  # noqa: E731
+    shown = 0
+    for title, group in (("Confirmed defects", confirmed), ("Suspected defects (need review)", suspected)):
+        if group:
+            w.add(f"<b>{title}</b>", markup=True)
+        for d in sorted(group, key=order):
+            shown = _finding(w, d, by_id, data.get("run_id", ""), EVIDENCE_ROOT, pictures, shown)
+
+    w.heading("C. Generated tests and results")
+    w.add("Every action is also checked for uncaught exceptions, server errors, missing authorization and data "
+          "that differs from storage. Filling a field or moving between pages is counted only when it fails.")
     for t in tests:
         start = len(w.story)
-        w.add(f"<b>{t['id']} · {w.text(t['status'])}</b> · {w.text(t['objective'])}", markup=True)
+        w.add(f"<b>{t['id']} · {w.text(_outcome(t))}</b> · {w.text(t['objective'])}", markup=True)
         w.add(t["preconditions"] + " · " + t["action"], "small")
         w.add("Expected · " + t["expected"] + " (" + t["source"] + ")")
         w.add("Observed · " + (t["actual"] or "Interrupted before verification"))
+        if quote := t.get("expectation"):
+            outcome = {"met": "shown after the action", "unmet": "not shown after the action",
+                       "uninformative": "already shown before the action"}[quote["result"]]
+            w.add(f"Criterion {quote['requirement_id']} v{quote['version']} {quote['ref']}: "
+                  f"\"{quote['quote']}\" was {outcome}.", "small")
         w.add("Related criteria · " + (", ".join(
             f"{r['requirement_id']} v{r['version']} {r['ref']}" for r in t["references"]) or "None"), "small")
         w.story[start:] = [KeepTogether(w.story[start:] + [Spacer(1, 4)])]
-    w.heading("D. Defect findings")
-    shown = 0
-    for d in defects:
-        w.add(f"{d['id']} · {d['test']} · {d['status']} · {d['severity']} · {d['feature']} · {d['role']}")
-        w.add(d["description"] + " · " + d["preconditions"])
-        w.add("Expected · " + d["expected"])
-        w.add("Actual · " + d["actual"])
-        w.bullets([f"{i}. {step}" for i, step in enumerate(d["steps"], 1)])
-        w.add("Reproduction · " + (d.get("reproduction") or {}).get("actual", "Not safely repeated"))
-        w.bullets([key + " · " + value for key, value in d["diagnostics"].items()])
-        w.add("Cause · " + d["cause"] + " " + d.get("lead", ""))
-        w.add("Recommended action · " + d["recommendation"])
-        if pictures and shown < MAX_PICTURES and d["screenshots"]:
-            name = d["screenshots"][0]
-            _picture(w, EVIDENCE_ROOT / data["run_id"], name, d["id"] + " · " + name)
-            shown += 1
-        else:
-            w.add("See retained run evidence for screenshots, subject to retention and size limits.")
-    w.heading("E. Limitations")
+
+    w.heading("D. Exploration coverage")
+    refs = {r["requirement_id"] for test in tests for r in test["references"]}
+    w.add(f"Features tested: {covered['tested']}. Partly tested: {covered['partial']}. "
+          f"Not tested: {covered['untested']}.")
+    w.add(f"Related approved requirements retrieved · {len(refs)}. Relevance alone verifies no acceptance criteria.")
+    if pages:
+        rows = [["Page and role", "Features tested", "Not tested", "Untried actions remain"]]
+        open_by_page = {page["page"]: page["open"] for page in pages}
+        for name in dict.fromkeys([*open_by_page, *(item["page"] for item in inventory)]):
+            found = [item for item in inventory if item["page"] == name]
+            missed = sum(item["status"] == "untested" for item in found)
+            rows.append([name, str(len(found) - missed), str(missed),
+                         "Yes" if open_by_page.get(name, missed) else "No"])
+        w.table(rows, [100, 26, 22, 26])
+
+    w.heading("E. Untested functionality")
+    untested = [item for item in inventory if item["status"] == "untested"]
+    if not untested:
+        w.add("Every discovered feature had at least one action. That is not every behaviour of each.")
+    else:
+        w.table([["Page and role", "Feature", "Why"]] + [
+            [item["page"], item["feature"], item["reason"]] for item in untested[:LISTED]], [62, 76, 36])
+        if len(untested) > LISTED:
+            w.add(f"{len(untested) - LISTED} more are in the run.", "small")
+    w.add("Pages the exploration never reached are not listed here, because nothing is known about them.")
+
+    w.heading("F. Errors observed")
+    for title, rows in (("Unexpected errors and warnings (evidence, not necessarily defects)",
+                         [e for e in errors if not e["expected"]]),
+                        ("Expected errors, including refusals", [e for e in errors if e["expected"]])):
+        w.add(title, "sub")
+        w.bullets([f"{e['test']} · {e['text']}" for e in rows[:40]])
+
+    w.heading("G. Behaviour with no specification")
+    unspecified = [t for t in checks if t["status"] == "unverified" and t.get("assertion") == "unknown"]
+    w.bullets([f"{t['id']} · {t['action']}: {t['actual'][:200]}" for t in unspecified[:40]],
+              "Every check had a rule or a quoted criterion to compare with.")
+
+    w.heading("H. Limitations")
     w.add("Disposable loopback application · " + data.get("version", "unknown build") +
           " · synthetic accounts and data. Application inference and federated login are simulated.")
     if data.get("local"):
         w.add("Local planning provider. Mocked verification cannot establish DeepSeek performance.")
     w.add("External services, file uploads, arbitrary API calls and unsupported data contracts are outside the checks. "
-          "Unverified behavior, specification gaps and suspected findings require human review. Coverage is partial.")
+          "Unverified behaviour, specification gaps and suspected findings require human review. Coverage is partial.")
     return w
 
 

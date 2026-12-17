@@ -1,100 +1,167 @@
 # Autonomous functional testing
 
-The Organization Control Center offers two modes. **Autonomous AI Testing** discovers the current interface, proposes one objective and tool per observation, and evaluates browser and storage evidence. **Regression Testing** still runs the six registered scenarios. The planner for written regression instructions is unchanged. Exploration never falls back to a scenario.
+The Organization Control Center offers two modes, chosen with two buttons under **Functional testing**.
 
-## Start locally
+- **Autonomous AI Testing** reads the current screen, chooses the next action and judges what happened from
+  evidence. Nothing about the screens, fields or endpoints of the application is written into it.
+- **Regression Testing** runs the six registered scenarios, the same way each time.
 
-Use the [Windows prerequisites](../README.md#start-on-windows), a running local MongoDB service, Microsoft Edge, the existing Python environment and the frontend dependencies. Build the test client from the checkout you intend to verify.
+Exploration never falls back to a registered scenario.
 
-~~~powershell
-Set-Location E:\AI-Requirements-Agent
-npm.cmd --prefix frontend run build
-~~~
+## Enable it
 
-The server owner controls spending. In the private root environment or server process, enable authentication and functional testing. Set the final flag only after approving the selected model, budget and cumulative allowance. The default for autonomous testing is off.
+1. Use the [Windows prerequisites](../README.md#start-on-windows): a local MongoDB service, Microsoft Edge,
+   the Python environment and the frontend dependencies.
+2. In the private root `.env` (or the server process), keep authentication on (the default) and set:
 
-~~~dotenv
-AUTH_REQUIRED=true
-FUNCTIONAL_TESTS_ENABLED=true
-FUNCTIONAL_TESTS_AUTONOMOUS=true
-~~~
+   ~~~dotenv
+   AUTH_REQUIRED=true
+   FUNCTIONAL_TESTS_ENABLED=true
+   FUNCTIONAL_TESTS_AUTONOMOUS=true
+   ~~~
 
-Use the existing DeepSeek configuration and AI settings. Hosted inference requires HTTPS at api.deepseek.com and a configured price for the selected model. The existing custom OpenAI-compatible profile supports this endpoint. Keep credentials server-side. For offline verification the same provider interface accepts a loopback fixture. Unavailable planning stops the session with partial results. The mock application inside the test environment always uses local synthetic inference, independently of the agent provider.
+   Demonstration mode must be off: the server refuses to start with both it and functional testing.
+   The last flag approves model spending for exploration and is off by default. Exploration uses the
+   configured AI provider; hosted inference must be `https://api.deepseek.com` with a priced model
+   (for example `LLM_PROVIDER=custom`, `LLM_BASE_URL=https://api.deepseek.com`, `LLM_MODEL=deepseek-flash`).
+3. Build the client: `npm.cmd --prefix frontend run build`. The throwaway copy under test serves this build,
+   so rebuild after every frontend change.
+4. Restart the backend, then sign in as the Organization Super User and select **Run Functional Testing**.
+   No prompt, scenario, second account or terminal command is needed during a run.
 
-Run the existing scripts in separate terminals on loopback. Restart the backend after changing configuration. Use one server process per database. Never run this mode through the demonstration tunnel.
+## What a run does
 
-~~~powershell
-powershell.exe -ExecutionPolicy Bypass -File .\scripts\backend.ps1
-powershell.exe -ExecutionPolicy Bypass -File .\scripts\frontend.ps1
-~~~
+The LangGraph definition, its conditional edges, state and nodes are in
+[graph.py](../backend/functional_testing/exploration/graph.py).
 
-Sign in as the Organization Super User at [the local workspace](http://127.0.0.1:5173). In **Functional testing**, the enabled autonomous mode is preselected. Click **Run Functional Testing**. Monitor the live screen and diagnostics, or use **Stop Testing**. Inspect completed tests, decisions, evidence, partial coverage and **Download PDF Report**. A timeout or cancellation keeps completed checks. The stopped run may have a suspected finding without a completed reproduction.
+| Nodes | Work and routing |
+|---|---|
+| initialize → observe | Start counters, sign the synthetic analyst in, read the first page. A page that fails while loading is reported and reloaded once. |
+| discover → understand → ground | Add what this page shows to the inventory, drop actions already tried, and fetch up to three related approved criteria. |
+| select | Finish on a limit, on replay completion, or when no untried safe action remains on any page reached. |
+| generate → plan → validate | The model picks one offered action, states an objective and may quote a criterion. An invalid reply is corrected once, then the run stops. |
+| execute → observe_result → verify | Run exactly that action, read the screen, network, console and storage, and let code assign the verdict. |
+| investigate → reproduce | Record a failure as suspected. Reload, set the form up again and repeat it. The same symptom confirms it. |
+| coverage → discover | Update the inventory and the page frontier, then look again. |
+| report | Persist the snapshot. The worker also writes partial results after a stop, a timeout or a browser loss. |
+
+A control of the navigation frame (`nav`, a navigation landmark or the page banner) is listed and tried once
+per role, not once per page, and so is each direct permission probe. When a page has nothing left, the model
+is offered earlier pages that still do, including pages with navigation links the current one does not show.
+
+## Who decides what
+
+The model receives the page's text and field names, the offered actions, the last three results, the
+criteria and the remaining budget. It returns an offered identifier with its exact tool, a short objective
+and optionally a verbatim quote from a criterion saying what should appear. It cannot supply code, URLs,
+selectors, field values or database queries, and it never decides a verdict. Typed values are generated by
+the worker and are unique to each step, so they can be found again in storage.
+
+## What counts as a defect
+
+| Finding | Evidence required |
+|---|---|
+| Uncaught exception, server error, broken link | A browser exception, a 5xx response or a 404/410 document during the action |
+| Permission not enforced | A successful request to a route whose declared permission the account does not hold |
+| Records of another project | A response record whose project the account is not a member of |
+| Wrong data returned | A name or title in a response differs from the stored record it identifies. Records listed inside another record are not compared |
+| Saved but not stored | The change was acknowledged and no stored record holds the typed value |
+| Duplicate records | One submission created two or more records holding its value |
+| Invalid input accepted | A constraint the page declares was broken and the write was accepted |
+| Success that did not happen | A success message although nothing was sent, or although the server refused |
+| Approved outcome missing | The quoted text of an approved criterion did not appear on a page read in full (always **suspected**) |
+
+- **Confirmed**: the same symptom happened again after a reload.
+- **Suspected**: seen once, or resting on the model's choice of criterion.
+- **Expected refusal**: a 401/403/validation response the rules expect. Listed under errors, not as a defect.
+- **Unverified**: nothing independent says what should happen. This is undocumented behaviour, not a pass.
+
+Typing into a field and opening a page are recorded as steps ("entered", "visited"), not as passed checks.
+A run that stops at a limit, or that left checks unverified, is not shown as passed. Causes stay unknown
+unless a diagnostic event supports a lead, which is marked unverified.
 
 ## Limits
 
 | Server setting | Default | Effect |
 |---|---:|---|
-| FUNCTIONAL_TESTS_AGENT_REQUESTS | 48 | All planning and diagnosis attempts |
-| FUNCTIONAL_TESTS_AGENT_TOKENS | 120000 | Combined input and output budget, using the provider client's estimate before dispatch and reported usage when available |
-| FUNCTIONAL_TESTS_AGENT_COST_USD | 0.10 | Estimated maximum spend per session |
-| FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD | 1.00 | Cumulative, shared with planning and investigation, in addition to the application ledger |
-| FUNCTIONAL_TESTS_TIMEOUT_SECONDS | 300 | Session deadline including target setup. Cleanup can take additional time |
-| FUNCTIONAL_TESTS_MAX_ACTIONS | 40 | Browser actions including reproductions, after initial synthetic login and observation |
-| FUNCTIONAL_TESTS_MAX_DEPTH | 8 | Limit on following controls into deeper page states |
-| FUNCTIONAL_TESTS_MAX_REPEATS | 2 | Bound on retries for stale actions. At most one reproduction, disabled at 1 |
+| FUNCTIONAL_TESTS_MAX_ACTIONS | 40 (≤100) | Browser actions, reproductions included |
+| FUNCTIONAL_TESTS_AGENT_REQUESTS | 48 (≤150) | Planning and diagnosis requests |
+| FUNCTIONAL_TESTS_AGENT_TOKENS | 120000 | Input and output tokens together |
+| FUNCTIONAL_TESTS_AGENT_COST_USD | 0.10 (≤2) | Estimated maximum spend per run |
+| FUNCTIONAL_TESTS_PLAN_ALLOWANCE_USD | 1.00 | Cumulative, shared with planning and investigation |
+| LLM_SPEND_ALLOWANCE_USD | unset | Cumulative for the whole application; applies as well when set |
+| FUNCTIONAL_TESTS_TIMEOUT_SECONDS | 300 | Run deadline, test copy setup included |
+| FUNCTIONAL_TESTS_MAX_DEPTH | 8 | How far controls are followed into deeper states |
+| FUNCTIONAL_TESTS_MAX_REPEATS | 2 | Retries of an unavailable action; 1 disables reproduction |
 
-A decision can be corrected once. The exploration target disables automatic provider retries. The graph stops after three consecutive stale actions, no remaining eligible action, budget exhaustion or 500 inventory entries. Each observation examines at most 80 visible controls and offers up to 40 prioritized alternatives. A repeated page, role, control and strategy is skipped after a completed attempt. The graph has a separate recursion limit. See [.env.example](../.env.example) for evidence and report retention.
+With the defaults a run covers only part of the application. The report states how much was not tested.
+Raise the action, request and time limits together for wider coverage. Automatic provider retries are off.
 
-## Execution graph
+## Isolation
 
-The autonomous LangGraph definition, conditional edges, typed state and node implementations are all in [backend/functional_testing/exploration/graph.py](../backend/functional_testing/exploration/graph.py). The two existing graphs for registered scenario planning and failure investigation remain in [planner.py](../backend/functional_testing/planner.py) and [investigator.py](../backend/functional_testing/investigator.py).
+Each run starts a second copy of the application on a random loopback port with a random disposable
+database, synthetic accounts, mock inference and no private settings or keys, and removes it afterwards.
+The browser may reach only that origin. Other origins are aborted, WebSockets and service workers are
+blocked, and routes that act outside the copy (functional testing, integrations, provider tests and
+sign-in) answer 403. Controls that would disable or delete the run's own accounts, and download, upload,
+password and API key controls, are skipped. Secret fields are masked and diagnostics redacted. One session
+runs at a time, only the Organization Super User can start, read or stop it, and access is checked again
+before every action. The live workspace is used only to sign in, authorize and record model usage.
+Page text and model output are untrusted. These boundaries limit what prompt injection could do; they do
+not make the model immune to it.
 
-| Nodes | Work and routing |
-|---|---|
-| initialize → observe | Start counters and open the isolated analyst context. Read page, actor, controls, dialogs, messages and first screenshot. |
-| discover → understand → ground | Inventory the latest page, deduplicate equivalent actions, recognize field constraints and consult scoped approved criteria. |
-| select | Finish at report on a limit, exhausted choices or replay completion. Otherwise offer fresh objectives. |
-| generate → plan → validate | Select one action and propose a concise objective. Bind the exact tool to an offered identifier and an independent assertion. Retry invalid planning once, then stop. |
-| execute → observe_result → verify | Check operator access, save intent, run one command, record the new browser state and correlate CDP evidence by action ID. Judge the assertion in code. |
-| investigate → reproduce | Record a suspicion first. Request an optional evidence-linked diagnostic category. If safe, rebind the same semantic control on the fresh page and return to execute. Otherwise continue to coverage. |
-| coverage → discover | Update inventory and test history, including any repeated result. Discover newly enabled controls and changed pages before choosing again. |
-| report → end | Persist the snapshot. Worker finalization also handles exceptions, cancellation, storage cleanup and partial PDF generation. |
+## Reviewing and reusing a test
 
-State includes the page and role, inventory, current proposals and references, chosen tool, objective, expected behavior, observations, action history, diagnostics, findings, reproduction outcomes, depth, remaining budgets, cancellation and stop reason. [execution.py](../backend/functional_testing/exploration/execution.py) connects the worker, budget ledgers and target lifetime. The session document in the existing functional results database stores the exploration, reviews and replay provenance. Its child run owns live frames, events, diagnostics and screenshot evidence. The registered scenario history and pass rate exclude explorations. No schema reset is needed. Interrupted runs are closed on startup. They are not silently resumed.
+Under **Generated tests**, review the assertion, references, build and ordered actions of a finished test.
+**Approve for reuse** allows **Rerun approved test**, which replays those actions in a fresh copy without
+the model. A rebuilt web client (a changed build) or a missing control blocks the replay. A server-side
+change does not, so a server fix can be checked by rerunning. A failure from the very first page load has
+no actions to replay: every run checks that load again. **Earlier sessions** keeps past runs.
 
-## Tools and isolation
+## Benchmark
 
-The versioned [explore prompt](../backend/app/prompts/explore.txt) returns a strict **Choice** with an integer offer ID, a tool name and a short objective. A **Diagnosis** supplies a symptom category and evidence ID. Invalid fields, unsupported tools and mismatched choices cannot dispatch. The model cannot supply executable code, URLs, selectors, database queries, filenames, raw credentials or free-form field values. Only generated objective text is displayed. No reasoning trace is stored.
+[backend/tests/benchmark](../backend/tests/benchmark) generates applications the explorer has never seen:
+random names, paths and order, features that work and features with one of twelve planted defects. Which
+section is broken is known only to the harness. The pages and their approved requirements are all the
+explorer gets. Four applications are run (three with four defects each, one without any), and the harness
+reports discovery, tests, detections, misses, false positives, precision, recall, requests, tokens, cost and
+time.
 
-[Rules](../backend/functional_testing/exploration/rules.py) generate the per-observation options. The [browser adapter](../backend/functional_testing/exploration/browser.py) sends a single bound command to [Playwright](../frontend/tests/functional/explore.mjs). Each command includes a worker-generated step ID and synthetic marker. Native JS dialogs are dismissed. In-page dialogs get their own discovery scope.
+~~~powershell
+.\.venv\Scripts\python.exe -m backend.tests.benchmark.run --policy mock --out .studio\benchmark-mock
+~~~
 
-| Tool | Authorized arguments and evidence |
-|---|---|
-| click, navigate, submit, toggle | Current visible element reference. Recheck page, element and enabled state. Links must point into the disposable origin. |
-| fill, select | Current field and a server-generated sample or observed option index. Inputs include required, empty, valid, malformed, numeric and length boundaries where supported. |
-| refresh, back, dismiss | Browser navigation or dismissal of an observed dialog. Reobserve immediately. |
-| switch | Internally logged-in analyst or synthetic Super User in separate browser contexts. |
-| read | Parameter-free GET with a declared organization-level permission from the target's FastAPI metadata. No arbitrary probes or response body returned to the model. |
-| inspect | Compare project list scope against the synthetic analyst membership and observe the project name on the page. |
-| Automatic observations | Accessible names/roles, visible text, tables, form constraints, alerts, navigation, screenshots, console, exceptions and network evidence. Matching creation receipts enable a read-only name count in the isolated catalog or portfolio collection. |
+A live run calls DeepSeek and costs money. It has **not** been run. It refuses to start without the owner's
+budget, has a hard ceiling of USD 2.00 and divides the budget equally between the applications. An estimate
+of about 2,100 input and 150 output tokens per request puts all four below USD 0.35 at peak prices;
+USD 0.50 is the recommended budget.
 
-The real operator authorizes and monitors the session. The existing API handles authentication, audit and provider accounting. Browser activity uses a random disposable database, synthetic accounts, a fresh browser context, a single loopback origin, blocked service workers and WebSockets, and simulated integrations. The provider sees bounded synthetic observations, never live project records or raw screenshots. Secret fields are masked, diagnostics are redacted, and autonomous mode retains no raw traces or application logs. Website text, errors and model output remain untrusted. These boundaries reduce prompt-injection risk but cannot establish model immunity.
+~~~powershell
+.\.venv\Scripts\python.exe -m backend.tests.benchmark.run --policy live --env-file .env --approved-usd 0.50 --out .studio\benchmark-live
+~~~
 
-## Evidence, limitations and reuse
+Every section has a requirement, working or not. The mock policy chooses by kind of control only and copies
+the quoted outcome from a requirement that names the chosen button, using the generator's wording. It shows
+that discovery and the checks work without a script, not how well a real model explores or reads
+requirements; the wrong-state defect in particular shows only that a quoted outcome is checked.
 
-The model can prioritize actions but cannot assign a verdict. Rules use declared HTML constraints, the role/permission registry, project membership, link destinations, native control semantics, application error invariants and persistence contracts. Read-only checks are limited to known contracts. An expected refusal can pass. A successful create response with zero matching records can fail. A completed click without an independent business assertion stays unverified. A failed assertion becomes a suspected finding until a matching symptom is reproduced. Evidence links an action, screenshot and diagnostic events. Causes stay unknown without support.
+## Limitations
 
-The existing lexical RAG retrieval ranks approved synthetic criteria within one organization and assigned project. Related criteria are shown for human review. Retrieval alone verifies zero criteria. Unsupported business rules, loosely specified state changes, custom widgets, hidden controls, delayed side effects and workflows requiring real third parties may go unverified. There is no claim of full application coverage or automatic repair.
-
-Open a finished objective under **Generated tests**. Review its assertion, references, prerequisites, application build and ordered actions. **Approve for reuse** authorizes a replay of that prefix against another disposable copy. **Rerun approved test** uses the recorded semantic actions without model calls. Changed build, missing control or incompatible expectations block replay. The session view also provides **Earlier sessions**. Approval does not change the six registered scenarios. The session API accepts no client-provided script.
+- Coverage is partial and there is no claim of finding every defect.
+- The product's test copy holds one synthetic approved requirement. Real requirements are never copied into
+  it or sent to the model, so requirement checks mainly apply where such requirements are seeded.
+- Wrong state changes are caught only when an approved criterion quotes the expected outcome.
+- Criteria are ranked by keyword; the test copy does not use embeddings.
+- Workflows that need several pages of setup, real third parties, delayed side effects, custom widgets,
+  file uploads or downloads are largely untested, and date and time inputs are not filled.
+- The benchmark's defect kinds were written together with the checks that detect them. It measures whether
+  the explorer reaches and checks them, not how it does on a defect nobody anticipated.
 
 ## Verification
 
-Run the focused tests from the repository root after building the client.
-
 ~~~powershell
-.venv\Scripts\python.exe -m pytest -q backend/tests/test_autonomous.py backend/tests/test_functional_session_browser.py
+.\.venv\Scripts\python.exe -m pytest -q backend/tests/test_autonomous.py backend/tests/test_functional_session_browser.py
 powershell.exe -ExecutionPolicy Bypass -File .\scripts\check.ps1
 ~~~
 
-The new test page and broken behavior live only in [exploration_fixture.py](../backend/tests/exploration_fixture.py). The mock selects from the observed options using generic strategy weights. It receives no defect list, fixed locator sequence or failing verdicts. See [implementation status](IMPLEMENTATION_STATUS.md) for observed outcomes. These tests exercise the real graph, provider protocol, MongoDB, browser, worker and reporting. They do not establish live DeepSeek planning quality or general defect recall.
+See [implementation status](IMPLEMENTATION_STATUS.md) for observed results.

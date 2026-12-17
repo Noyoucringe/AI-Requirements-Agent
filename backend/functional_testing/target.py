@@ -158,7 +158,9 @@ async def requirements(api, post, scenario, project, provider_state):
     """Requirements a scenario starts from, made by the real analysis pipeline with mock inference."""
     if not scenario.requirements:
         return
-    provider_state["candidate"] = [candidate(seeded.title) for seeded in scenario.requirements]
+    described = getattr(scenario, "candidates", {})
+    provider_state["candidate"] = [described.get(seeded.title) or candidate(seeded.title)
+                                   for seeded in scenario.requirements]
     answer = await api.post("/api/analyses", data={**project, "context": "Members renew library books online."})
     answer.raise_for_status()
     session = answer.json()["session_id"]
@@ -213,6 +215,26 @@ def break_requests(app, faults):
         return await call_next(request)
 
 
+def declared_access(app):
+    """What the server itself declares: which permission each API route requires, and at which level."""
+    from backend.tests.route_audit import api_routes, guards_of
+
+    from ..app.access import Authorize, ProjectAccess
+
+    routes, restricted = [], {}
+    for route, inherited, path in api_routes(app):
+        guards = guards_of(route, inherited)
+        needs = sorted({(guard.permission, "organization" if isinstance(guard, Authorize) else "project")
+                        for guard in guards if isinstance(guard, (Authorize, ProjectAccess)) and guard.permission})
+        routes += [[method, path, needs] for method in sorted(route.methods)]
+        # Parameter-free reads with a declared organization permission: safe to probe with a plain GET.
+        if ("GET" in route.methods and re.fullmatch(r"/api/[a-z0-9/-]+", path)
+                and not path.startswith(("/api/auth", "/api/settings", "/api/integrations"))
+                and not any(field.field_info.is_required() for field in route.dependant.query_params)):
+            restricted.update({path: permission for permission, level in needs if level == "organization"})
+    return {"routes": routes, "restricted": restricted}
+
+
 def main():
     database, uri = os.environ["FT_DATABASE"], os.environ["FT_MONGODB_URI"]
     if not TARGET_PATTERN.fullmatch(database):
@@ -226,9 +248,16 @@ def main():
     password = os.environ["FT_PASSWORD"]
     options = json.loads(os.environ.get("FT_OPTIONS") or "{}")
     exploring = os.environ["FT_SCENARIO"] == "autonomous"
+    benchmark = options.get("benchmark") if exploring else None
+    described = {}
+    if benchmark:  # a generated application for measuring the explorer, served only by this copy
+        from backend.tests.benchmark.app import candidates
+
+        described = candidates(benchmark)
     scenario = SimpleNamespace(
         people=(Person("analyst", p.BUSINESS_ANALYST),),
-        requirements=(Requirement(CANDIDATE["title"], "approved"),),
+        requirements=tuple(Requirement(title, "approved") for title in described or (CANDIDATE["title"],)),
+        candidates=described,
     ) if exploring else SCENARIOS[os.environ["FT_SCENARIO"]]
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -238,10 +267,11 @@ def main():
         cfg = settings(uri, database, provider_url, port, options)
         app = make_app(cfg, verifier=SyntheticVerifier(cfg))
         break_requests(app, options.get("faults", ()))
-        if exploring and options.get("discovery_fixture"):
-            from backend.tests.exploration_fixture import install
+        entry = "/"
+        if benchmark:
+            from backend.tests.benchmark.app import install
 
-            install(app)
+            entry = install(app, benchmark)
         app.mount("/", StaticFiles(directory=ROOT / "frontend" / "dist", html=True), name="frontend")
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
@@ -251,25 +281,14 @@ def main():
                 raise SystemExit("The test application failed to start.")
             time.sleep(0.05)
         asyncio.run(seed(cfg, base, password, scenario, provider_state, options))
+        if benchmark:
+            from backend.tests.benchmark.app import records
+
+            records(cfg, benchmark)
         seeded = provider_state["requests"]
         info = {"url": base, "super_user": SUPER_USER}
         if exploring:
-            from backend.tests.route_audit import api_routes, guards_of
-
-            from ..app.access import Authorize
-
-            # Only parameter-free reads with a declared organization permission. A project
-            # grant can never satisfy these. No authentication or integration endpoints.
-            info["restricted"] = {
-                path: guard.permission
-                for route, inherited, path in api_routes(app)
-                if "GET" in route.methods and re.fullmatch(r"/api/[a-z0-9/-]+", path)
-                and not path.startswith(("/api/auth", "/api/settings", "/api/integrations"))
-                and not any(field.field_info.is_required() for field in route.dependant.query_params)
-                for guard in guards_of(route, inherited) if isinstance(guard, Authorize) and guard.permission
-            }
-            info["entry"] = "/lab" if options.get("discovery_fixture") else "/"
-            info["version"] = app.version
+            info.update(declared_access(app), entry=entry, version=app.version)
         say("READY", info)
         while control.read(1024):  # until the runner closes the pipe or goes away
             pass

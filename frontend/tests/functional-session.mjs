@@ -61,17 +61,44 @@ try {
   await page.getByRole("heading", { name: "Organization Control Center", level: 1 }).waitFor();
 
   if (process.env.STUDIO_EXPLORE) {
-    await expect(panel().getByRole("combobox", { name: "Testing mode" })).toHaveValue("autonomous");
+    // Two modes, plainly apart; autonomous is offered first and nothing has to be typed or chosen.
+    const modes = panel().getByRole("group", { name: "Testing mode" });
+    const autonomous = modes.getByRole("button", { name: "Autonomous AI Testing" });
+    const regression = modes.getByRole("button", { name: "Regression Testing" });
+    await expect(autonomous).toHaveAttribute("aria-pressed", "true");
+    await expect(regression).toHaveAttribute("aria-pressed", "false");
+    await expect(panel().locator("select, input, textarea")).toHaveCount(0);
+    await regression.click();
+    await expect(panel()).toContainText("registered scenarios, the same way each time.");
+    await autonomous.click();
+    await expect(panel()).toContainText("model spend is capped at $0.10 per run");
+    await shot("explore-1-ready");
+
+    // One click: the agent's own browser is shown, with its pointer, what it is doing and what it saw.
     await runButton().click();
     await expect(panel().getByRole("button", { name: "Stop Testing" })).toBeVisible();
     await expect(panel().getByRole("progressbar")).toHaveCount(0);
     const exploration = region("Autonomous AI Testing");
     await expect(exploration).toContainText("features discovered", { timeout: 90000 });
-    await expect(panel().getByRole("link", { name: "Download PDF Report" })).toBeVisible({ timeout: 90000 });
+    await pictureShown();
+    await expect(region("Live preview").locator(".ft-cursor")).toBeVisible({ timeout: 90000 });
+    await expect(region("Diagnostics").getByRole("cell", { name: /\/api\// }).first()).toBeVisible({ timeout: 90000 });
+    for (const term of ["Page", "Feature", "Objective", "Action", "Expected", "Observed"])
+      await expect(exploration.locator("dl.ft-now dt", { hasText: term }).first()).toBeVisible();
+    await shot("explore-2-running");
+
+    await expect(panel().getByRole("link", { name: "Download PDF Report" })).toBeVisible({ timeout: 300000 });
     await expect(exploration).toContainText("Model budget reached.");
     await expect(exploration).toContainText("0 confirmed");
-    await expect(exploration).toContainText("Review all actions for reuse");
-    await expect(region("Diagnostics")).toBeVisible();
+    await expect(exploration).toContainText("Coverage is partial.");
+    await expect(exploration).toContainText("discovered features were not tested");
+    await shot("explore-3-finished");
+
+    const download = page.waitForEvent("download");
+    await panel().getByRole("link", { name: "Download PDF Report" }).click();
+    const file = await (await download).path();
+    assert.equal(readFileSync(file).subarray(0, 5).toString(), "%PDF-");
+    if (shots) copyFileSync(file, path.join(shots, "explore-report.pdf"));
     assert.deepEqual(problems, []);
   } else {
   // Ready: one button, and nothing to choose or type.

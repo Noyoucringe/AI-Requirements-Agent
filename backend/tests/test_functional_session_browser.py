@@ -71,7 +71,7 @@ def test_the_super_user_runs_everything_with_one_click(provider_server, monkeypa
         listener.bind(("127.0.0.1", 0))
         origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
         cfg = settings(url, functional_tests_enabled=True, cors_origins=origin,
-                       functional_tests_autonomous=autonomous, functional_tests_agent_requests=4)
+                       functional_tests_autonomous=autonomous, functional_tests_agent_requests=10)
         seed_accounts(cfg)
         uri = cfg.mongodb_uri.get_secret_value()
         server = thread = None
