@@ -133,6 +133,20 @@ describe("one-click functional testing", () => {
     expect(screen.queryByRole("button", { name: "Stop Test" })).toBeNull();
   });
 
+  it("offers one-click discovery and separate regression with no fabricated progress", async () => {
+    setCsrf("token");
+    const next = session({ strategy: "autonomous", scenarios: [] });
+    const calls = serve({ setup: setup({ autonomous: true, cost_limit: 0.1 }), session: next });
+    render(<TestingSession />);
+    const mode = await screen.findByRole("combobox", { name: "Testing mode" });
+    expect(mode).toHaveProperty("value", "autonomous");
+    expect(screen.getByRole("option", { name: "Regression Testing" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run Functional Testing" }));
+    expect(await screen.findByRole("button", { name: "Stop Testing" })).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ strategy: "autonomous" });
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
   it("says why it cannot run, and does not offer to", async () => {
     serve({ setup: setup({ unavailable: "Microsoft Edge is not installed." }), session: session() });
     render(<TestingSession />);

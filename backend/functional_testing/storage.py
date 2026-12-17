@@ -34,7 +34,9 @@ def now():
 
 def scoped(organization_id, project_ids):
     """With ``project_ids``, only records belonging to those projects; None means all of them."""
-    query = {"organization_id": organization_id}
+    # Registry history and pass rates must not treat an exploration as a registered test.
+    # Exploration summaries and evidence are available only through Super User sessions.
+    query = {"organization_id": organization_id, "scenario": {"$ne": "autonomous"}}
     if project_ids is not None:
         query["project_id"] = {"$in": list(project_ids)}
     return query
@@ -281,7 +283,8 @@ class RunStore:
 
     # Testing sessions: every scenario, one after another, started by one action.
 
-    def create_session(self, organization_id, scenarios, requested_by, mode="live", investigate=False):
+    def create_session(self, organization_id, scenarios, requested_by, mode="live", investigate=False,
+                       strategy="regression", replay=None):
         """``scenarios`` is (scenario_id, title) in the order they will run. Busy while a run or another
         session is unfinished."""
         running = {"organization_id": organization_id, "active": True}
@@ -301,6 +304,8 @@ class RunStore:
             "finished_at": None,
             "mode": mode,
             "investigate": bool(investigate),
+            "strategy": strategy,
+            **({"replay": replay} if replay else {}),
             "stop_requested_by": None,
             "summary": "",
             "scenarios": [
@@ -313,6 +318,14 @@ class RunStore:
         except DuplicateKeyError:
             raise Busy("A testing session is already in progress.") from None
         return row
+
+    def approve(self, session, test_id, who):
+        return self.sessions.update_one(
+            {"session_id": session["session_id"], "organization_id": who.organization_id,
+             "status": {"$in": FINISHED}, "exploration.tests.id": test_id,
+             f"approvals.{test_id}": {"$exists": False}},
+            {"$set": {f"approvals.{test_id}": {"account_id": who.account_id, "at": now()}}},
+        ).modified_count == 1
 
     def start_session(self, session_id):
         """Claim a queued session. False when it is no longer queued."""
@@ -366,11 +379,15 @@ class RunStore:
 
     def list_sessions(self, organization_id, limit=10):
         """Newest first."""
-        return list(
-            self.sessions.find({"organization_id": organization_id}, {"_id": 0, "active": 0})
-            .sort("requested_at", DESCENDING)
-            .limit(limit)
-        )
+        fields = {"_id": 0, "active": 0, "exploration": 0, "replay": 0}
+        recent = list(self.sessions.find({"organization_id": organization_id}, fields)
+                      .sort("requested_at", DESCENDING).limit(limit))
+        # Keep approved artifacts accessible from Earlier sessions after newer runs.
+        older = self.sessions.find({
+            "organization_id": organization_id, "approvals": {"$exists": True},
+            "session_id": {"$nin": [row["session_id"] for row in recent]},
+        }, fields).sort("requested_at", DESCENDING)
+        return [*recent, *older]
 
     def interrupt_stale_sessions(self, organization_id):
         """Close sessions a stopped process left open. Close their runs first: each scenario takes its
@@ -382,5 +399,14 @@ class RunStore:
             )
         ]
         for session_id in stale:
-            self.finish_session(session_id, BLOCKED, "The process running these tests stopped before they finished.")
+            reason = "The process running these tests stopped before they finished."
+            # At most one objective can be executing. Keep its pre-action snapshot and
+            # mark it interrupted instead of leaving a live test in a closed report.
+            self.sessions.update_one(
+                {"session_id": session_id, "active": True, "exploration.tests.status": RUNNING},
+                {"$set": {"exploration.tests.$.status": BLOCKED, "exploration.tests.$.actual": reason,
+                          "exploration.reason": reason, "exploration.counts.running": 0},
+                 "$inc": {"exploration.counts.blocked": 1}},
+            )
+            self.finish_session(session_id, BLOCKED, reason)
         return stale

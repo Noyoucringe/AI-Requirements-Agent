@@ -3,6 +3,7 @@ import { Download, Play, Square } from "lucide-react";
 import { api, date, errorMessage, json, titleCase } from "../api";
 import { Note, Panel, Status } from "../ui";
 import { Diagnostics } from "./Diagnostics";
+import { ExplorationResults } from "./ExplorationResults";
 import { LivePreview } from "./LivePreview";
 import {
   active,
@@ -103,6 +104,7 @@ const Finding = ({ bug }: { bug: Bug }) => (
 
 /** One action that runs every functional test, and what it found. Offered to the Organization Super User. */
 export function TestingSession() {
+  const [strategy, setStrategy] = useState<"autonomous" | "regression" | null>(null);
   const [setup, setSetup] = useState<SessionSetup | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [watched, setWatched] = useState("");
@@ -140,11 +142,12 @@ export function TestingSession() {
     return () => clearTimeout(timer);
   }, [session, show]);
 
+  const selected = strategy ?? (setup?.autonomous ? "autonomous" : "regression");
   const start = async () => {
     setBusy("start");
     setError("");
     try {
-      await api(`${BASE}/sessions`, json({}));
+      await api(`${BASE}/sessions`, json(selected === "autonomous" ? { strategy: selected } : {}));
       setWatched("");
       setInspected("");
       await load();
@@ -166,6 +169,7 @@ export function TestingSession() {
     setBusy("");
   };
 
+  const exploring = session?.strategy === "autonomous" || session?.strategy === "replay";
   const running = !!session && !session.finished;
   const totals = session?.totals;
   const total = session?.scenarios.length ?? 0;
@@ -173,14 +177,44 @@ export function TestingSession() {
   const current = session?.scenarios.find((s) => s.status === "running");
   const earlier = setup?.sessions.filter((s) => s.session_id !== session?.session_id) ?? [];
 
+  const previous = !running && earlier.length > 0 && (
+        <details>
+          <summary>Earlier sessions</summary>
+          <ul>
+            {earlier.map((s) => (
+              <li key={s.session_id}>
+                {date(s.requested_at)} · {s.summary || titleCase(s.status)}{" "}
+                <button type="button" className="btn sm ghost" onClick={() => {
+                  setInspected("");
+                  void show(s.session_id).catch((e) => setError(errorMessage(e)));
+                }}>Inspect {s.strategy ?? "regression"}</button>
+                {!active(s.status) && (
+                  <a href={sessionReportUrl(s.session_id)} download>
+                    PDF report
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+  );
+
   return (
     <div className="stack-v gap-md ft-session">
       <Panel
         title="Functional testing"
-        description="Runs every test against a throwaway copy of the application, with synthetic accounts. Your data and your sign-in are not touched."
+        description={setup?.autonomous ? "Explore a disposable copy using synthetic accounts. Only tested behavior is reported."
+          : "Runs every test against a throwaway copy of the application, with synthetic accounts. Your data and your sign-in are not touched."}
         id="ft-session"
         actions={
           <div className="row gap-sm" style={{ flexWrap: "wrap" }}>
+            {!running && setup?.autonomous && (
+              <select className="select" aria-label="Testing mode" style={{ width: "auto" }} value={selected}
+                onChange={(event) => setStrategy(event.target.value as "autonomous" | "regression")}>
+                <option value="autonomous" disabled={!setup.autonomous}>Autonomous AI Testing</option>
+                <option value="regression">Regression Testing</option>
+              </select>
+            )}
             {running ? (
               <button
                 type="button"
@@ -189,13 +223,13 @@ export function TestingSession() {
                 onClick={() => void stop(session.session_id)}
               >
                 <Square aria-hidden />
-                {busy === "stop" || session.stop_requested_by ? "Stopping…" : "Stop Test"}
+                {busy === "stop" || session.stop_requested_by ? "Stopping…" : exploring ? "Stop Testing" : "Stop Test"}
               </button>
             ) : (
               <button
                 type="button"
                 className="btn lg primary"
-                disabled={!setup || !!setup.unavailable || busy === "start"}
+                disabled={!setup || (selected === "regression" && !!setup.unavailable) || busy === "start"}
                 onClick={() => void start()}
               >
                 <Play aria-hidden />
@@ -217,11 +251,15 @@ export function TestingSession() {
               {error}
             </Note>
           )}
-          {setup?.unavailable && <Note tone="warn">Testing cannot run on this server: {setup.unavailable}</Note>}
-          {setup && !session && (
+          {setup && !running && <p className="meta">{selected === "autonomous"
+            ? "Discover features and decide each action from the live page. Approved model spend up to $" + setup.cost_limit + " per session."
+            : "Run all registered scenarios." + (setup.autonomous === false ? " Autonomous testing needs server approval." : "")}</p>}
+          {exploring && session && <div role="status"><Status value={session.status} tone={tone(session.status)} /> {session.summary || "Preparing isolated exploration…"}</div>}
+          {setup?.unavailable && selected === "regression" && <Note tone="warn">Testing cannot run on this server: {setup.unavailable}</Note>}
+          {setup && !session && selected === "regression" && (
             <p className="meta">No test has run yet. {setup.scenarios.length} scenarios are ready to run.</p>
           )}
-          {session && totals && (
+          {session && !exploring && totals && (
             <>
               <div className="row gap-sm" style={{ flexWrap: "wrap" }} aria-live="polite">
                 <Status value={session.status} tone={tone(session.status)} />
@@ -254,7 +292,15 @@ export function TestingSession() {
           <RunDiagnostics key={watched} runId={watched} />
         </div>
       )}
-      {session && (
+      {exploring && session && <>
+        <ExplorationResults session={session} refresh={async (id) => {
+          if (id !== session.session_id) await load();
+          else await show(id);
+        }} />
+        {session.finished && session.current_run_id && <RunDiagnostics key={session.current_run_id} runId={session.current_run_id} />}
+        {previous}
+      </>}
+      {session && !exploring && (
         <Panel title={session.finished ? "Results" : "Results so far"} id="ft-results">
           <div className="stack-v gap-sm">
             <div className="tbl-wrap">
@@ -348,23 +394,7 @@ export function TestingSession() {
                 </ul>
               </details>
             )}
-            {earlier.length > 0 && (
-              <details>
-                <summary>Earlier sessions</summary>
-                <ul>
-                  {earlier.map((s) => (
-                    <li key={s.session_id}>
-                      {date(s.requested_at)} · {s.summary || titleCase(s.status)}{" "}
-                      {!active(s.status) && (
-                        <a href={sessionReportUrl(s.session_id)} download>
-                          PDF report
-                        </a>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
+            {previous}
           </div>
         </Panel>
       )}

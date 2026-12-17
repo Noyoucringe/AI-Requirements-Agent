@@ -15,6 +15,7 @@ import socket
 import time
 from datetime import UTC, datetime
 from threading import Thread
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -25,17 +26,15 @@ from pymongo import AsyncMongoClient
 from starlette.responses import JSONResponse
 
 from backend.tests.support import CANDIDATE, endpoint
-from backend.tests.test_federated import User, claims
 
 from ..app.auth import hash_password
 from ..app.config import ROOT, Settings
 from ..app.federated import GOOGLE, Verifier
-from ..app.main import make_app
 from ..app.models import Problem
 from ..app.rbac import migration
 from ..app.rbac import permissions as p
 from .environment import TARGET_PATTERN, require_loopback
-from .scenarios import PRIMARY_PROJECT, PROJECTS, SCENARIOS
+from .scenarios import PRIMARY_PROJECT, PROJECTS, SCENARIOS, Person, Requirement
 
 SUPER_USER = "su@example.test"
 TOKEN_PREFIX = "synthetic:"
@@ -49,6 +48,8 @@ class SyntheticVerifier(Verifier):
         return True
 
     def _decode(self, token):
+        from backend.tests.test_federated import User, claims
+
         kind, _, rest = token.partition(":")
         email, _, name = rest.partition(":")
         if kind + ":" != TOKEN_PREFIX or not email.endswith("@example.test"):
@@ -217,10 +218,18 @@ def main():
     if not TARGET_PATTERN.fullmatch(database):
         raise SystemExit("Refusing to serve: not a functional test database.")
     require_loopback(uri)
+    # This child imports the ASGI module only after disabling its implicit root .env read.
+    Settings.model_config["env_file"] = None
+    from ..app.main import make_app
+
     control = control_channel()
     password = os.environ["FT_PASSWORD"]
     options = json.loads(os.environ.get("FT_OPTIONS") or "{}")
-    scenario = SCENARIOS[os.environ["FT_SCENARIO"]]
+    exploring = os.environ["FT_SCENARIO"] == "autonomous"
+    scenario = SimpleNamespace(
+        people=(Person("analyst", p.BUSINESS_ANALYST),),
+        requirements=(Requirement(CANDIDATE["title"], "approved"),),
+    ) if exploring else SCENARIOS[os.environ["FT_SCENARIO"]]
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
@@ -229,6 +238,10 @@ def main():
         cfg = settings(uri, database, provider_url, port, options)
         app = make_app(cfg, verifier=SyntheticVerifier(cfg))
         break_requests(app, options.get("faults", ()))
+        if exploring and options.get("discovery_fixture"):
+            from backend.tests.exploration_fixture import install
+
+            install(app)
         app.mount("/", StaticFiles(directory=ROOT / "frontend" / "dist", html=True), name="frontend")
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
@@ -239,7 +252,25 @@ def main():
             time.sleep(0.05)
         asyncio.run(seed(cfg, base, password, scenario, provider_state, options))
         seeded = provider_state["requests"]
-        say("READY", {"url": base, "super_user": SUPER_USER})
+        info = {"url": base, "super_user": SUPER_USER}
+        if exploring:
+            from backend.tests.route_audit import api_routes, guards_of
+
+            from ..app.access import Authorize
+
+            # Only parameter-free reads with a declared organization permission. A project
+            # grant can never satisfy these. No authentication or integration endpoints.
+            info["restricted"] = {
+                path: guard.permission
+                for route, inherited, path in api_routes(app)
+                if "GET" in route.methods and re.fullmatch(r"/api/[a-z0-9/-]+", path)
+                and not path.startswith(("/api/auth", "/api/settings", "/api/integrations"))
+                and not any(field.field_info.is_required() for field in route.dependant.query_params)
+                for guard in guards_of(route, inherited) if isinstance(guard, Authorize) and guard.permission
+            }
+            info["entry"] = "/lab" if options.get("discovery_fixture") else "/"
+            info["version"] = app.version
+        say("READY", info)
         while control.read(1024):  # until the runner closes the pipe or goes away
             pass
         server.should_exit = True

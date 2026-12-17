@@ -152,6 +152,7 @@ export type Report = {
 };
 
 export type SessionBrief = {
+  strategy?: "autonomous" | "regression" | "replay";
   session_id: string;
   status: string;
   summary: string;
@@ -186,7 +187,31 @@ export type Bug = {
   reproduce: string[];
   screenshots: string[];
 };
+export type Exploration = {
+  page: string;
+  run_id: string;
+  version: string;
+  reason: string;
+  remaining: { actions: number; requests: number; tokens: number; seconds: number; usd: number };
+  elapsed: number;
+  counts: Record<"passed" | "failed" | "blocked" | "unverified" | "running", number>;
+  usage: { attempts: number; total_tokens: number | null; estimated_cost_usd: number | null; token_coverage: string };
+  inventory: { page: string; role: string; feature: string; fields: string[]; status: string; reason: string; expectations: string[] }[];
+  history: { step: string; test: string; action: string; tool: string; result?: { actual: string }; reproduction: boolean }[];
+  tests: {
+    id: string; feature: string; objective: string; status: string; expected: string; actual: string; source: string;
+    preconditions: string; decision: string; action: string; screenshots: string[]; assertion: string;
+    references: { requirement_id: string; ref: string; version: number; text: string }[];
+  }[];
+  defects: {
+    id: string; feature: string; role: string; status: string; severity: string; description: string;
+    preconditions: string; expected: string; actual: string; steps: string[]; screenshots: string[];
+    diagnostics: Record<string, string>; cause: string; recommendation: string; lead?: string; reproduction?: { actual: string };
+  }[];
+};
 export type Session = SessionBrief & {
+  exploration?: Exploration;
+  approvals?: string[];
   stop_requested_by: string | null;
   scenarios: SessionScenario[];
   totals: Record<"passed" | "failed" | "blocked" | "cancelled" | "running" | "pending" | "not_run", number>;
@@ -197,6 +222,8 @@ export type Session = SessionBrief & {
   finished: boolean;
 };
 export type SessionSetup = {
+  autonomous?: boolean;
+  cost_limit?: number;
   unavailable: string;
   scenarios: { scenario_id: string; title: string; unavailable: string }[];
   investigate: boolean;

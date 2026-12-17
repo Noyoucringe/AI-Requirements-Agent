@@ -279,16 +279,17 @@ class FunctionalTests:
         await asyncio.to_thread(self.runs.link_plan, plan["plan_id"], run["run_id"])
         return run
 
-    async def start_session(self, who, mode="live"):
-        """Queue every registered scenario, in order. Busy while anything else is unfinished."""
+    async def start_session(self, who, mode="live", strategy="regression", replay=None):
+        """Admit one exploration, approved replay or registered suite through the same lock."""
         async with self.admission:
             session = await asyncio.to_thread(
                 self.runs.create_session,
                 who.organization_id,
-                [(s.scenario_id, s.title) for s in SCENARIOS.values()],
+                [(s.scenario_id, s.title) for s in SCENARIOS.values()] if strategy == "regression" else [],
                 {"account_id": who.account_id, "name": who.name},
                 mode,
-                self.cfg.functional_tests_auto_investigate,
+                self.cfg.functional_tests_auto_investigate if strategy == "regression" else False,
+                strategy, replay,
             )
             self.cancels[session["session_id"]] = threading.Event()
             self.queue.put_nowait(("session", session["session_id"]))
@@ -380,6 +381,17 @@ class FunctionalTests:
         session = await asyncio.to_thread(self.runs.get_session, session_id)
         if session["status"] != QUEUED or not await asyncio.to_thread(self.runs.start_session, session_id):
             return  # stopped while it waited
+        if session.get("strategy", "regression") != "regression":
+            from .exploration.execution import explore
+
+            try:
+                status, summary = await explore(self, session, cancel)
+            except Exception as exc:
+                log.warning("exploration worker failed: %s", type(exc).__name__)
+                status, summary = BLOCKED, "Worker interrupted. See the evidence collected so far."
+            await asyncio.to_thread(self.runs.finish_session, session_id, status, summary)
+            await asyncio.to_thread(write_session, self.runs, session_id)
+            return
         refused = None
         try:
             for entry in session["scenarios"]:

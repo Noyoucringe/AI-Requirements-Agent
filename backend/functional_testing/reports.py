@@ -567,7 +567,83 @@ def _session_pictures(writer, records, pictures):
         writer.add("Screenshots were left out to keep the file within its size limit.", "small")
 
 
+def _exploration_report(session, pictures):
+    from .runner import EVIDENCE_ROOT
+
+    w = Writer()
+    data = session.get("exploration") or {}
+    tests, defects, inventory = (data.get(k, []) for k in ("tests", "defects", "inventory"))
+    usage = data.get("usage", {})
+    confirmed = sum(d["status"] == "confirmed" for d in defects)
+    replay = session.get("replay")
+    _masthead(w, "Functional testing session report", "Reviewed regression replay" if replay else "Autonomous AI Testing")
+    w.heading("A. Executive summary")
+    w.add(session["session_id"] + " · " + session["summary"])
+    executed = sum(1 for h in data.get("history", []) if not h["reproduction"] and
+                   (h.get("result") or h).get("status") in ("passed", "failed", "unverified"))
+    w.add(f"{len(inventory)} discovered features · {len(tests)} generated objectives · {executed} executed")
+    w.add(f"{confirmed} confirmed · {len(defects) - confirmed} suspected defects")
+    w.add("Duration " + _duration(session.get("started_at"), session.get("finished_at")))
+    if replay:
+        w.add(f"Approved {replay['test']} from {replay['source']} · no model planning")
+    elif usage.get("attempts"):
+        w.add(f"{usage['attempts']} requests · {usage['model']} · "
+              f"{usage['total_tokens'] or 'unreported'} tokens ({usage['token_coverage']}) · "
+              f"estimated USD {usage['estimated_cost_usd'] if usage['estimated_cost_usd'] is not None else 'unknown'}")
+    else:
+        w.add("No planning or investigation requests recorded.")
+    if not defects:
+        w.add("No defects identified within the checks actually completed. Other behavior remains unverified.")
+    w.heading("B. Exploration coverage")
+    refs = {r["requirement_id"] for test in tests for r in test["references"]}
+    w.add(f"Related approved requirements retrieved · {len(refs)}. Relevance alone verifies no acceptance criteria.")
+    w.add(data.get("reason") or "Exploration interrupted before completion.")
+    if inventory:
+        w.table([["Page and role", "Feature", "Coverage"]] + [
+            [item["page"], item["feature"], item["status"] + " · " + item["reason"]] for item in inventory
+        ], [60, 68, 46])
+    w.heading("C. Functional results")
+    w.add("All actions also check for uncaught application exceptions and HTTP server errors.")
+    for t in tests:
+        start = len(w.story)
+        w.add(f"<b>{t['id']} · {w.text(t['status'])}</b> · {w.text(t['objective'])}", markup=True)
+        w.add(t["preconditions"] + " · " + t["action"], "small")
+        w.add("Expected · " + t["expected"] + " (" + t["source"] + ")")
+        w.add("Observed · " + (t["actual"] or "Interrupted before verification"))
+        w.add("Related criteria · " + (", ".join(
+            f"{r['requirement_id']} v{r['version']} {r['ref']}" for r in t["references"]) or "None"), "small")
+        w.story[start:] = [KeepTogether(w.story[start:] + [Spacer(1, 4)])]
+    w.heading("D. Defect findings")
+    shown = 0
+    for d in defects:
+        w.add(f"{d['id']} · {d['test']} · {d['status']} · {d['severity']} · {d['feature']} · {d['role']}")
+        w.add(d["description"] + " · " + d["preconditions"])
+        w.add("Expected · " + d["expected"])
+        w.add("Actual · " + d["actual"])
+        w.bullets([f"{i}. {step}" for i, step in enumerate(d["steps"], 1)])
+        w.add("Reproduction · " + (d.get("reproduction") or {}).get("actual", "Not safely repeated"))
+        w.bullets([key + " · " + value for key, value in d["diagnostics"].items()])
+        w.add("Cause · " + d["cause"] + " " + d.get("lead", ""))
+        w.add("Recommended action · " + d["recommendation"])
+        if pictures and shown < MAX_PICTURES and d["screenshots"]:
+            name = d["screenshots"][0]
+            _picture(w, EVIDENCE_ROOT / data["run_id"], name, d["id"] + " · " + name)
+            shown += 1
+        else:
+            w.add("See retained run evidence for screenshots, subject to retention and size limits.")
+    w.heading("E. Limitations")
+    w.add("Disposable loopback application · " + data.get("version", "unknown build") +
+          " · synthetic accounts and data. Application inference and federated login are simulated.")
+    if data.get("local"):
+        w.add("Local planning provider. Mocked verification cannot establish DeepSeek performance.")
+    w.add("External services, file uploads, arbitrary API calls and unsupported data contracts are outside the checks. "
+          "Unverified behavior, specification gaps and suspected findings require human review. Coverage is partial.")
+    return w
+
+
 def _render_session(session, records, pictures):
+    if session.get("strategy", "regression") != "regression":
+        return _exploration_report(session, pictures)
     writer = Writer()
     found = sessions.bugs_of(records)
     count = sessions.totals(records)

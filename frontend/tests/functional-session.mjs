@@ -60,6 +60,20 @@ try {
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
   await page.getByRole("heading", { name: "Organization Control Center", level: 1 }).waitFor();
 
+  if (process.env.STUDIO_EXPLORE) {
+    await expect(panel().getByRole("combobox", { name: "Testing mode" })).toHaveValue("autonomous");
+    await runButton().click();
+    await expect(panel().getByRole("button", { name: "Stop Testing" })).toBeVisible();
+    await expect(panel().getByRole("progressbar")).toHaveCount(0);
+    const exploration = region("Autonomous AI Testing");
+    await expect(exploration).toContainText("features discovered", { timeout: 90000 });
+    await expect(panel().getByRole("link", { name: "Download PDF Report" })).toBeVisible({ timeout: 90000 });
+    await expect(exploration).toContainText("Model budget reached.");
+    await expect(exploration).toContainText("0 confirmed");
+    await expect(exploration).toContainText("Review all actions for reuse");
+    await expect(region("Diagnostics")).toBeVisible();
+    assert.deepEqual(problems, []);
+  } else {
   // Ready: one button, and nothing to choose or type.
   await expect(panel()).toContainText("No test has run yet. 6 scenarios are ready to run.");
   await expect(runButton()).toBeEnabled();
@@ -149,6 +163,7 @@ try {
 
   await fitsPhone("7-narrow");
   assert.deepEqual(problems, []);
+  }
 } catch (error) {
   await shot("failure").catch(() => {});
   throw error;

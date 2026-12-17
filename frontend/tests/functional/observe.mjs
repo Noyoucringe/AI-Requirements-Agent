@@ -151,7 +151,12 @@ export function observer({ mode, folder, emit }) {
     async prepare(context, actor) {
       await context.exposeBinding("__ftObserve", (_source, detail) => {
         this.activate(actor);
-        emit({ event: "action", actor, ...detail });
+        // The exposed binding is callable by the page. It can report pointer activity only.
+        if (!detail || typeof detail.action !== "string") return;
+        const { action, element, box, viewport, cursor, path, characters } = detail;
+        const event = { event: "action", actor, action, element, box, viewport, cursor, path };
+        if (element !== "password or secret field" && Number.isSafeInteger(characters)) event.characters = characters;
+        emit(event);
       });
       await context.addInitScript(inPage, { secret: SECRET, draw: mode === "visible" });
     },

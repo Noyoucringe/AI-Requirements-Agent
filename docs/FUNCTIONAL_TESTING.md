@@ -1,6 +1,8 @@
 # Functional testing agent
 
-Describe a test in words, review the plan it becomes, then run it in real browsers against a throwaway copy of this application and read the evidence. A model only chooses which registered scenario matches; everything that executes is fixed code in this repository.
+An authenticated Organization Super User can run [Autonomous AI Testing](AUTONOMOUS_TESTING.md) with explicit server approval. It discovers controls in the browser, chooses one supported action at a time and checks the outcome against independent evidence.
+
+The registered **Regression Testing** path below also supports a written instruction. Its planner chooses the matching registered scenario for review. Only the approved scenario runs.
 
 ## Turning it on
 
@@ -32,7 +34,7 @@ A Reviewer records **Accept** or **Needs attention** (with a comment) on a finis
 
 ## One click: every test
 
-**Run Functional Testing** on the Organization Control Center runs all six scenarios, one after another, in one *testing session*. There is nothing to choose or type, no second sign-in and no plan to confirm. Each scenario gets its own throwaway copy of the application and database with synthetic accounts, exactly as a single run does; the workspace's data is not read or changed, and the person stays signed in.
+With **Regression Testing** selected, **Run Functional Testing** on the Organization Control Center runs all six scenarios, one after another, in one *testing session*. There is nothing to choose or type, no second sign-in and no plan to confirm. Each scenario gets its own throwaway copy of the application and database with synthetic accounts, exactly as a single run does; the workspace's data is not read or changed, and the person stays signed in.
 
 While it runs the panel shows the current feature and step, progress, passed, failed and blocked counts, the live preview and diagnostics of the run in progress, and **Stop Test**, which ends the whole session: the current run is cancelled and the rest are not run. Findings appear as soon as a scenario fails. Leaving or reloading the page changes nothing; the panel picks the session up again.
 

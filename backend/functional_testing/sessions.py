@@ -47,6 +47,7 @@ def brief(session):
     """A session in a list: its outcome, not its contents."""
     return {
         "session_id": session["session_id"], "status": session["status"], "summary": session["summary"],
+        "strategy": session.get("strategy", "regression"),
         "requested_by": session["requested_by"]["name"], "requested_at": session["requested_at"],
         "finished_at": session["finished_at"],
     }
@@ -62,6 +63,14 @@ def one_line(entry, run, steps):
 
 def view(store, session):
     """What the screen shows: progress while it runs, findings as soon as a scenario has failed."""
+    if session.get("strategy", "regression") != "regression":
+        data = session.get("exploration")
+        return {
+            **brief(session), "finished": session["status"] in FINISHED,
+            "stop_requested_by": (session.get("stop_requested_by") or {}).get("name"),
+            "exploration": data, "approvals": list(session.get("approvals", {})),
+            "current_run_id": (data or {}).get("run_id"), "scenarios": [],
+        }
     records = gather(store, session)
     scenarios, current_run = [], None
     for record in records:

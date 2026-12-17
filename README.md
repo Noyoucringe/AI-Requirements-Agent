@@ -10,6 +10,7 @@ React, TypeScript, Vite and Tailwind provide the interface. FastAPI, native Mong
 |---|---|
 | Requirement generation, evidence checks, review, quality assessment, retrieval | Working |
 | Sign-in (password and Google through Firebase), sessions, CSRF | Working |
+| [Functional testing](docs/FUNCTIONAL_TESTING.md) | Six registered regression scenarios and opt-in [autonomous testing](docs/AUTONOMOUS_TESTING.md) with synthetic accounts. Planner verified using mocked inference. |
 | Role-based access control: permissions, memberships, delegation, audit, migration | **Milestone 1 implemented** (schema v8) |
 | Role-specific navigation, user management, dashboards | Milestone 2 (not yet) |
 | Discovery & Intake integration, Requirements Register, review assignments, governed approvals, RAG authorization | Milestone 3 (not yet) |

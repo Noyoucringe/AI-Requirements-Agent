@@ -178,6 +178,14 @@ class Settings(BaseSettings):
     # A testing session can also ask the model about each failed scenario, without being asked again.
     # It costs money, so it is off by default; the planning limits and allowances apply either way.
     functional_tests_auto_investigate: bool = False
+    # Explicit administrator opt-in, separate from registered scenario execution.
+    functional_tests_autonomous: bool = False
+    functional_tests_max_actions: int = Field(40, ge=1, le=100)
+    functional_tests_max_depth: int = Field(8, ge=1, le=20)
+    functional_tests_max_repeats: int = Field(2, ge=1, le=3)
+    functional_tests_agent_requests: int = Field(48, ge=1, le=150)
+    functional_tests_agent_tokens: int = Field(120000, ge=2000, le=500000)
+    functional_tests_agent_cost_usd: float = Field(0.10, gt=0, le=2)
     # The port of the local web entry (the built client and the /api proxy). Loopback only.
     gateway_port: int = Field(5173, ge=1, le=65535)
 

@@ -53,14 +53,25 @@ def data_of(uri, database):
 
 @browser
 @pytest.mark.explicit_scope
-def test_the_super_user_runs_everything_with_one_click(provider_server, monkeypatch):
+@pytest.mark.parametrize("autonomous", [False, True], ids=["regression", "autonomous"])
+def test_the_super_user_runs_everything_with_one_click(provider_server, monkeypatch, autonomous):
     """Set STUDIO_UI_SCREENSHOTS to a folder to keep pictures of each stage and the report."""
     url, state = provider_server
-    break_the_application_under_test(monkeypatch)
+    if autonomous:
+        def choose(data):
+            # Prefer actual visible controls and verify the project fixture under its own role.
+            weights = {"inspect": 9, "click": 8, "navigate": 7, "switch": 6}
+            option = max(data["choices"], key=lambda c: weights.get(c["tool"], 0))
+            return {"id": option["id"], "tool": option["tool"], "objective": "Check " + option["feature"][:90]}
+
+        state.update(explore=choose)
+    else:
+        break_the_application_under_test(monkeypatch)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        cfg = settings(url, functional_tests_enabled=True, cors_origins=origin)
+        cfg = settings(url, functional_tests_enabled=True, cors_origins=origin,
+                       functional_tests_autonomous=autonomous, functional_tests_agent_requests=4)
         seed_accounts(cfg)
         uri = cfg.mongodb_uri.get_secret_value()
         server = thread = None
@@ -80,7 +91,7 @@ def test_the_super_user_runs_everything_with_one_click(provider_server, monkeypa
             script = subprocess.run(
                 [shutil.which("node"), str(ROOT / "frontend" / "tests" / "functional-session.mjs"), origin],
                 cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
-                env=dict(os.environ, STUDIO_TEST_PASSWORD=PASSWORD,
+                env=dict(os.environ, STUDIO_TEST_PASSWORD=PASSWORD, STUDIO_EXPLORE="1" if autonomous else "",
                          STUDIO_TEST_EVIDENCE=os.environ.get("STUDIO_UI_SCREENSHOTS", "")),
             )
             with MongoClient(uri) as mongo:
@@ -88,16 +99,24 @@ def test_the_super_user_runs_everything_with_one_click(provider_server, monkeypa
                 sessions = list(results.functional_test_sessions.find().sort("requested_at", 1))
                 rows = list(results.functional_test_runs.find())
             assert script.returncode == 0, script.stderr[-4000:]
-            first, second = sessions
-            assert [first["status"], second["status"]] == [storage.FAILED, storage.CANCELLED], sessions
-            assert [e["status"] for e in first["scenarios"]] == [
-                "passed", "passed", "passed", "failed", "failed", "passed"], first["scenarios"]
-            assert second["scenarios"][0]["status"] == storage.CANCELLED
-            assert {e["status"] for e in second["scenarios"][1:]} == {"not_run"}
+            if autonomous:
+                first, = sessions
+                data = first["exploration"]
+                assert data["reason"] == "Model budget reached." and data["remaining"]["requests"] == 0
+                assert not data["defects"] and data["inventory"]
+                assert any(h["tool"] in ("click", "navigate") for h in data["history"])
+                assert any(t["assertion"] == "scope" and t["status"] == "passed" for t in data["tests"])
+            else:
+                first, second = sessions
+                assert [first["status"], second["status"]] == [storage.FAILED, storage.CANCELLED], sessions
+                assert [e["status"] for e in first["scenarios"]] == [
+                    "passed", "passed", "passed", "failed", "failed", "passed"], first["scenarios"]
+                assert second["scenarios"][0]["status"] == storage.CANCELLED
+                assert {e["status"] for e in second["scenarios"][1:]} == {"not_run"}
             # The application the person signed in to was only read, and nothing throwaway is left.
             after = data_of(uri, cfg.mongodb_database)
             changed = sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
-            assert not changed, changed
+            assert set(changed) == ({"llm_requests"} if autonomous else set()), changed
             left = {name for name in databases(uri) - throwaway if name.startswith("requirements_studio_ft_")}
             assert not left, left
             assert not state["plan_requests"] and not state["investigations"], "no model call"

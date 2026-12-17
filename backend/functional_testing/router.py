@@ -78,7 +78,9 @@ class RunRequest(BaseModel):
 
 
 class SessionRequest(BaseModel):
-    """Only how to watch. A session always runs every scenario."""
+    """Only the strategy and how to watch. No targets or actions from the client."""
+
+    strategy: Literal["regression", "autonomous"] = "regression"
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["live", "visible", "headless"] = "live"
@@ -111,6 +113,8 @@ async def scope_for(request, who, project_id, permission):
 async def owned(request, who, run_id):
     """A run the caller may read; anything else is indistinguishable from a missing one."""
     run = await asyncio.to_thread(service(request).runs.get, run_id, who.organization_id)
+    if run and run["scenario"] == "autonomous" and not is_operator(who):
+        run = None
     if run is not None:
         try:
             _, scope = await scope_for(request, who, run.get("project_id"), "functional_tests.read")
@@ -477,7 +481,7 @@ async def run_diagnostics(request: Request, run_id: RunId, who=Depends(READ)):
         "findings": diagnostics.findings(run, steps, events, SCENARIOS.get(run["scenario"])) if finished else [],
         "analysis": run.get("analysis"),
         "can_analyze": (
-            run["status"] == FAILED and not run.get("analysis") and who.allows("functional_tests.run", scope)
+            run["scenario"] != "autonomous" and run["status"] == FAILED and not run.get("analysis") and who.allows("functional_tests.run", scope)
         ),
     }
 
@@ -488,8 +492,8 @@ async def analyze_run(request: Request, run_id: RunId, who=Depends(RUN)):
     run, scope = await owned(request, who, run_id)
     if not who.allows("functional_tests.run", scope):
         raise Problem(FORBIDDEN, 403)
-    if run["status"] != FAILED:
-        raise Problem("Only a failed run can be investigated.", 409)
+    if run["status"] != FAILED or run["scenario"] == "autonomous":
+        raise Problem("Only a failed registered scenario can be investigated here.", 409)
     agent = service(request)
     if run.get("analysis") or run_id in agent.investigating:
         raise Problem("This run has already been investigated.", 409)
@@ -510,6 +514,10 @@ async def report_pdf(request: Request, run_id: RunId, who=Depends(REPORT)):
     """The execution report. Whoever may read the run gets it in full; a holder of the report
     permission alone gets the summary, which carries no evidence."""
     run = await asyncio.to_thread(service(request).runs.get, run_id, who.organization_id)
+    if run and run["scenario"] == "autonomous":
+        if not is_operator(who):
+            raise Problem("Test run not found.", 404)
+        return await session_report(request, run["session_id"], who)
     detailed, scope = None, None
     for permission, full in (("functional_tests.read", True), ("functional_tests.report", False)):
         if run is None:
@@ -555,9 +563,13 @@ async def evidence(request: Request, run_id: RunId, name: str, who=Depends(READ)
 # Testing sessions: every scenario in one action. Held through the Super User role only.
 
 
+def is_operator(who):
+    return not who.trusted and who.allows("functional_tests.run_all", ResourceScope(who.organization_id))
+
+
 async def own_session(request, who, session_id):
     session = await asyncio.to_thread(service(request).runs.get_session, session_id, who.organization_id)
-    if session is None:
+    if session is None or (session.get("strategy", "regression") != "regression" and not is_operator(who)):
         raise Problem("Testing session not found.", 404)
     return session
 
@@ -578,30 +590,76 @@ async def list_sessions(request: Request, who=Depends(RUN_ALL)):
     rows = await asyncio.to_thread(agent.runs.list_sessions, who.organization_id, 10)
     return {
         "unavailable": session_blocker(request),
+        "autonomous": agent.cfg.functional_tests_autonomous and is_operator(who),
+        "cost_limit": agent.cfg.functional_tests_agent_cost_usd,
         "modes": environments.modes(),
         "scenarios": [
             {"scenario_id": s.scenario_id, "title": s.title, "unavailable": unavailable(s)} for s in SCENARIOS.values()
         ],
         "investigate": agent.cfg.functional_tests_auto_investigate,
-        "sessions": [sessions.brief(row) for row in rows],
+        "sessions": [sessions.brief(row) for row in rows
+                     if is_operator(who) or row.get("strategy", "regression") == "regression"],
     }
 
 
 @router.post("/sessions", status_code=202)
 async def start_session(request: Request, body: SessionRequest | None = None, who=Depends(RUN_ALL)):
-    """Run every scenario. Nothing about what runs can be chosen or changed."""
-    if reason := session_blocker(request):
+    body = body or SessionRequest()
+    agent = service(request)
+    if body.strategy == "autonomous":
+        if not is_operator(who):
+            raise Problem(FORBIDDEN, 403)
+        from .exploration.execution import provider_target
+
+        require_environment(request, environments.ISOLATED)
+        provider_target(agent, await agent.app_store.prefs())
+    elif reason := session_blocker(request):
         raise Problem(reason, 409)
     try:
-        session = await service(request).start_session(who, (body or SessionRequest()).mode)
+        session = await agent.start_session(who, body.mode, body.strategy)
     except Busy as exc:
         raise Problem(str(exc), 409) from None
     await record(
         request, who, "functional_test.session_requested", ResourceScope(who.organization_id),
         "functional_test_session", session["session_id"],
-        {"scenarios": [entry["scenario_id"] for entry in session["scenarios"]]},
+        {"strategy": body.strategy, "scenarios": [entry["scenario_id"] for entry in session["scenarios"]]},
     )
     return {"session_id": session["session_id"], "status": session["status"]}
+
+
+@router.post("/sessions/{session_id}/tests/{test_id}/{operation}")
+async def generated_test(request: Request, session_id: SessionId,
+                         test_id: Annotated[str, Path(pattern=r"^T[0-9]{3}$")],
+                         operation: Literal["approve", "rerun"], who=Depends(RUN_ALL)):
+    session = await own_session(request, who, session_id)
+    data = session.get("exploration") or {}
+    test = next((t for t in data.get("tests", []) if t["id"] == test_id), None)
+    if not test or session.get("strategy") != "autonomous" or session["status"] not in FINISHED:
+        raise Problem("Finished generated test not found.", 404)
+    if test["status"] not in ("passed", "failed"):
+        raise Problem("Only a test with a verified assertion can be approved.", 409)
+    agent = service(request)
+    result = {"session_id": session_id}
+    if operation == "approve":
+        await asyncio.to_thread(agent.runs.approve, session, test_id, who)
+    else:
+        if test_id not in session.get("approvals", {}):
+            raise Problem("Review and approve the generated test first.", 409)
+        actions = []
+        for action in data["history"]:
+            actions.append(action)
+            if action["test"] == test_id:
+                break
+        try:
+            replay = await agent.start_session(who, strategy="replay", replay={
+                "source": session_id, "test": test_id, "actions": actions, "version": data["version"],
+            })
+        except Busy as exc:
+            raise Problem(str(exc), 409) from None
+        result = {"session_id": replay["session_id"]}
+    await record(request, who, "functional_test." + operation, ResourceScope(who.organization_id),
+                 "functional_test_session", session_id, {"test": test_id, **result})
+    return result
 
 
 @router.get("/sessions/{session_id}")

@@ -202,6 +202,8 @@ def endpoint():
                     description="Allow a library member to renew an active loan online.",
                 )
                 result = state["rewrite"] or result
+            elif prompt.startswith("Explore the isolated") and "explore" in state:
+                result = state["explore"](data)
             elif prompt.startswith("Match a functional testing instruction"):
                 state["plan_requests"].append(data)
                 time.sleep(state["plan_delay"])
