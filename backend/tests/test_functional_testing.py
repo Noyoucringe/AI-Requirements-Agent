@@ -45,8 +45,8 @@ def drop(uri, *names):
 
 
 @contextmanager
-def enabled_world(provider_url):
-    cfg = settings(provider_url, functional_tests_enabled=True)
+def enabled_world(provider_url, **extra):
+    cfg = settings(provider_url, functional_tests_enabled=True, **extra)
     seed_accounts(cfg)
     try:
         with TestClient(make_app(cfg), base_url="http://localhost") as client:

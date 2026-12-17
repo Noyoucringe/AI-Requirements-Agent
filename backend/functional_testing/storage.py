@@ -19,11 +19,13 @@ QUEUED, RUNNING = "queued", "running"
 PASSED, FAILED, BLOCKED, CANCELLED = "passed", "failed", "blocked", "cancelled"
 FINISHED = (PASSED, FAILED, BLOCKED, CANCELLED)
 READY, USED = "ready", "used"  # a plan that may not run is BLOCKED
+# A scenario of a testing session that has no run yet, and one the session never got to.
+PENDING, NOT_RUN = "pending", "not_run"
 REVIEWS_KEPT = 50
 
 
 class Busy(Exception):
-    """Another run of this organization is still queued or running."""
+    """Another run or testing session of this organization is still queued or running."""
 
 
 def now():
@@ -47,6 +49,7 @@ class RunStore:
         self.plans = self.db.functional_test_plans
         self.events = self.db.functional_test_events
         self.diagnostics = self.db.functional_test_diagnostics
+        self.sessions = self.db.functional_test_sessions
 
     def close(self):
         self.client.close()
@@ -62,6 +65,12 @@ class RunStore:
         self.events.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
         self.diagnostics.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
         self.plans.create_index([("organization_id", ASCENDING), ("status", ASCENDING), ("created_at", DESCENDING)])
+        self.runs.create_index("session_id", partialFilterExpression={"session_id": {"$exists": True}})
+        self.sessions.create_index("session_id", unique=True)
+        self.sessions.create_index([("organization_id", ASCENDING), ("requested_at", DESCENDING)])
+        self.sessions.create_index(
+            "organization_id", name="one_active_session", unique=True, partialFilterExpression={"active": True}
+        )
 
     # Plans.
 
@@ -92,7 +101,10 @@ class RunStore:
     # Runs.
 
     def create(self, organization_id, scenario, requested_by, project_id=None, plan_id=None,
-               instruction="", environment=ISOLATED, mode="headless"):
+               instruction="", environment=ISOLATED, mode="headless", session_id=None):
+        """Queue one run. While a testing session is unfinished only its own runs may be queued."""
+        if not session_id and self.sessions.find_one({"organization_id": organization_id, "active": True}, {"_id": 1}):
+            raise Busy("A testing session is already in progress.")
         row = {
             "run_id": "FTR-" + uuid4().hex,
             "organization_id": organization_id,
@@ -116,6 +128,7 @@ class RunStore:
             "checks": [],
             "criteria": [],
             "reviews": [],
+            **({"session_id": session_id} if session_id else {}),
         }
         try:
             self.runs.insert_one(dict(row))
@@ -265,3 +278,109 @@ class RunStore:
 
     def steps_of(self, run_id):
         return list(self.steps.find({"run_id": run_id}, {"_id": 0}).sort("seq", ASCENDING))
+
+    # Testing sessions: every scenario, one after another, started by one action.
+
+    def create_session(self, organization_id, scenarios, requested_by, mode="live", investigate=False):
+        """``scenarios`` is (scenario_id, title) in the order they will run. Busy while a run or another
+        session is unfinished."""
+        running = {"organization_id": organization_id, "active": True}
+        # A session's own run is unfinished too, so the session is looked for first: it says why.
+        if self.sessions.find_one(running, {"_id": 1}):
+            raise Busy("A testing session is already in progress.")
+        if self.runs.find_one(running, {"_id": 1}):
+            raise Busy("A functional test run is already in progress.")
+        row = {
+            "session_id": "FTS-" + uuid4().hex,
+            "organization_id": organization_id,
+            "status": QUEUED,
+            "active": True,
+            "requested_by": requested_by,
+            "requested_at": now(),
+            "started_at": None,
+            "finished_at": None,
+            "mode": mode,
+            "investigate": bool(investigate),
+            "stop_requested_by": None,
+            "summary": "",
+            "scenarios": [
+                {"scenario_id": scenario_id, "title": title, "status": PENDING, "run_id": None, "summary": ""}
+                for scenario_id, title in scenarios
+            ],
+        }
+        try:
+            self.sessions.insert_one(dict(row))
+        except DuplicateKeyError:
+            raise Busy("A testing session is already in progress.") from None
+        return row
+
+    def start_session(self, session_id):
+        """Claim a queued session. False when it is no longer queued."""
+        return self.sessions.update_one(
+            {"session_id": session_id, "status": QUEUED}, {"$set": {"status": RUNNING, "started_at": now()}}
+        ).modified_count == 1
+
+    def set_session_scenario(self, session_id, scenario_id, **fields):
+        self.sessions.update_one(
+            {"session_id": session_id, "scenarios.scenario_id": scenario_id, "active": True},
+            {"$set": {f"scenarios.$.{key}": value for key, value in fields.items()}},
+        )
+
+    def request_session_stop(self, session_id, who):
+        """Note who asked to stop. False when the session has already finished."""
+        return self.sessions.update_one(
+            {"session_id": session_id, "status": {"$in": [QUEUED, RUNNING]}}, {"$set": {"stop_requested_by": who}}
+        ).matched_count == 1
+
+    def finish_session(self, session_id, status, summary, only=(QUEUED, RUNNING)):
+        """Record a session's outcome once. Each scenario takes its run's result; one that never got a
+        result is recorded as not run."""
+        assert status in FINISHED
+        session = self.sessions.find_one({"session_id": session_id, "status": {"$in": list(only)}}, {"scenarios": 1})
+        if session is None:
+            return False
+        finished = {run["scenario"]: run for run in self.session_runs(session_id) if run["status"] in FINISHED}
+        entries = []
+        for entry in session["scenarios"]:
+            if run := finished.get(entry["scenario_id"]):
+                entry = {**entry, "status": run["status"], "run_id": run["run_id"], "summary": run["summary"]}
+            elif entry["status"] in (PENDING, RUNNING):
+                entry = {**entry, "status": NOT_RUN}
+            entries.append(entry)
+        return self.sessions.update_one(
+            {"session_id": session_id, "status": {"$in": list(only)}},
+            {"$set": {"status": status, "summary": summary[:2000], "finished_at": now(), "scenarios": entries},
+             "$unset": {"active": ""}},
+        ).modified_count == 1
+
+    def session_runs(self, session_id):
+        """A session's runs in the order they were made."""
+        return list(
+            self.runs.find({"session_id": session_id}, {"_id": 0, "active": 0, "live": 0})
+            .sort("requested_at", ASCENDING)
+        )
+
+    def get_session(self, session_id, organization_id=None):
+        query = {"session_id": session_id, **({"organization_id": organization_id} if organization_id else {})}
+        return self.sessions.find_one(query, {"_id": 0, "active": 0})
+
+    def list_sessions(self, organization_id, limit=10):
+        """Newest first."""
+        return list(
+            self.sessions.find({"organization_id": organization_id}, {"_id": 0, "active": 0})
+            .sort("requested_at", DESCENDING)
+            .limit(limit)
+        )
+
+    def interrupt_stale_sessions(self, organization_id):
+        """Close sessions a stopped process left open. Close their runs first: each scenario takes its
+        run's outcome."""
+        stale = [
+            row["session_id"]
+            for row in self.sessions.find(
+                {"organization_id": organization_id, "status": {"$in": [QUEUED, RUNNING]}}, {"session_id": 1}
+            )
+        ]
+        for session_id in stale:
+            self.finish_session(session_id, BLOCKED, "The process running these tests stopped before they finished.")
+        return stale

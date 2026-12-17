@@ -8,6 +8,8 @@ Build the client (`npm run build` in `frontend/`), set `FUNCTIONAL_TESTS_ENABLED
 
 Planning uses the provider and model chosen in AI settings, so it can cost money with a hosted provider. Running a scenario calls no model.
 
+The Organization Super User also gets **Run Functional Testing** on the Organization Control Center (see [One click](#one-click-every-test)). With `FUNCTIONAL_TESTS_ENABLED=false` the button is not shown.
+
 The command line runs a scenario without an instruction, an account or a model key:
 
 ```powershell
@@ -27,6 +29,20 @@ Instruction → planner → validated plan → your confirmation → Playwright 
 5. **Test execution history** lists runs and refused instructions, filtered by status. The **Quality report** counts outcomes by project.
 
 A Reviewer records **Accept** or **Needs attention** (with a comment) on a finished result. A review never changes the result.
+
+## One click: every test
+
+**Run Functional Testing** on the Organization Control Center runs all six scenarios, one after another, in one *testing session*. There is nothing to choose or type, no second sign-in and no plan to confirm. Each scenario gets its own throwaway copy of the application and database with synthetic accounts, exactly as a single run does; the workspace's data is not read or changed, and the person stays signed in.
+
+While it runs the panel shows the current feature and step, progress, passed, failed and blocked counts, the live preview and diagnostics of the run in progress, and **Stop Test**, which ends the whole session: the current run is cancelled and the rest are not run. Findings appear as soon as a scenario fails. Leaving or reloading the page changes nothing; the panel picks the session up again.
+
+**Findings.** One per failed step, failed database check, or page or server error: the feature, what went wrong, expected (the acceptance criterion) and actual, the related request or console errors, a suspected cause only where the fixed rules find one in the evidence, steps to reproduce (the steps up to the failure, what the failing one sent, and the script that replays them), a recommended fix and screenshots. Severity is declared on each acceptance criterion in `scenarios.py`: critical for access control and separation of duties, medium for supporting behaviour, low for presentation, high otherwise. An allowed request that had to be refused is always critical, and a server error at least high.
+
+**Model investigation** is off unless `FUNCTIONAL_TESTS_AUTO_INVESTIGATE=true`. Then each failed scenario is investigated as under [Diagnostics](#diagnostics), within the same per-request limits and allowances, and suggestions are labelled unverified. A session that is stopped does not wait for the model.
+
+**Download PDF Report** covers the whole session: A executive summary, B features tested and their results, C detected bugs with severity and steps to reproduce, D network and console errors, E screenshots and evidence, F suspected root causes and recommended fixes, G untested functionality, H how it was run. G comes from a hand-kept catalogue (`coverage.py`) of features, the acceptance criteria that show them and what those do not check. A feature counts as exercised only when its criteria were judged in the session, so a scenario that fails early leaves the rest "not exercised"; "passed" means only what the scenarios claim.
+
+**Limits.** One session or run at a time per organization: a second request gets 409. Each scenario has its own time limit, so a session lasts the sum of them. The requester's permission is checked again before each scenario. A session left unfinished by a stopped application is closed as Blocked at the next start, with a report of what had finished.
 
 ## Watching a run
 
@@ -73,6 +89,8 @@ Requests of 3 s or more are marked slow. **The class never changes a result**: a
 |---|---|
 | `functional_tests.read` on the run's scope | The full report |
 | `functional_tests.report` only (QCoE Leader) | A summary: outcome, criteria, step statuses and reviews. No instruction, requester, error text, log, screenshot, diagnostic event or suspected cause |
+
+A testing session has one report of its own (see [One click](#one-click-every-test)), for the Organization Super User only; each of its runs keeps its own report too.
 
 At most 16 screenshots and 15 MB. Reports are stored in `.studio/functional-reports/` for `FUNCTIONAL_TESTS_REPORT_DAYS` (180), so they keep their screenshots after the evidence is removed. A report rebuilt after that, or after a new review once the evidence is gone, has no screenshots.
 
@@ -123,6 +141,9 @@ A plan lasts 30 minutes, runs once, and is refused if the scenario or its script
 | `functional_tests.read` | Runs, history, evidence and diagnostics | Super User, Quality Engineer, Reviewer |
 | `functional_tests.review` | Record a review | Super User, Reviewer |
 | `functional_tests.report` | The quality report only: outcomes, criteria and reviews | Super User, QCoE Leader |
+| `functional_tests.run_all` | Run every scenario in one testing session, watch and stop it, and download its report | Super User only; it cannot be granted |
+
+Stopping one run of a session stops the whole session, so it needs `run_all` as well.
 
 No other role holds any of them unless an administrator grants it on a membership. `read` also includes the report.
 
@@ -131,7 +152,7 @@ No other role holds any of them unless an administrator grants it on a membershi
 - The project decides who may ask for and see a run. The run itself never reads or changes that project's data.
 - One run at a time per organization; another request gets 409.
 - The worker checks the requester's permission again before starting.
-- Planning, starting, stopping, reviewing, investigating and report downloads are audited (`functional_test.planned`, `.requested`, `.stopped`, `.reviewed`, `.analyzed`, `.report_downloaded`).
+- Planning, starting, stopping, reviewing, investigating and report downloads are audited (`functional_test.planned`, `.requested`, `.session_requested`, `.stopped`, `.session_stopped`, `.reviewed`, `.analyzed`, `.report_downloaded`).
 
 ## API
 
@@ -151,6 +172,9 @@ No other role holds any of them unless an administrator grants it on a membershi
 | `GET …/runs/{run_id}/report.pdf` | `read` (full) or `report` (summary) on the run's scope; finished runs |
 | `GET …/runs/{run_id}/diagnostics` | `read` on the run's scope |
 | `POST …/runs/{run_id}/analysis` | `run` on the run's scope; a failed run not yet investigated |
+| `GET …/sessions` (what would run, and the latest sessions) | `run_all` |
+| `POST …/sessions` `{"mode"?}` | `run_all`; starts every scenario and accepts nothing else |
+| `GET …/sessions/{session_id}`, `POST …/stop`, `GET …/report.pdf` | `run_all`; the report once the session has finished |
 
 `POST` needs the usual CSRF header.
 
@@ -216,5 +240,6 @@ Write a script that uses `harness.mjs` (`run`, `join`, `step`, `shot`, `note`). 
 - Retention of plan and run records; only evidence files are removed.
 - A testing environment other than the throwaway copy (for example a shared staging server).
 - A way for one person to run another's plan.
-- Running several scenarios as one plan: choose them one at a time.
+- Running a chosen few scenarios as one session: a session runs all of them.
+- A testing session from the command line or on a schedule.
 - Running on another machine or in CI: Windows with Microsoft Edge is what has been exercised (`STUDIO_BROWSER_CHANNEL` selects another installed browser).

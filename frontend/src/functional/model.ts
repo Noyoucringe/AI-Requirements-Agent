@@ -151,6 +151,58 @@ export type Report = {
   }[];
 };
 
+export type SessionBrief = {
+  session_id: string;
+  status: string;
+  summary: string;
+  requested_by: string;
+  requested_at: string;
+  finished_at: string | null;
+};
+export type SessionScenario = {
+  scenario_id: string;
+  title: string;
+  status: string;
+  run_id: string | null;
+  summary: string;
+  steps_total: number;
+  steps_passed: number;
+  steps_finished: number;
+  current_step: { title: string; actor: string } | null;
+};
+export type Bug = {
+  bug_id: string;
+  severity: "critical" | "high" | "medium" | "low";
+  feature: string;
+  run_id: string;
+  step: string;
+  title: string;
+  expected: string;
+  actual: string;
+  errors: string[];
+  cause: string;
+  model_causes: string[];
+  recommendation: string;
+  reproduce: string[];
+  screenshots: string[];
+};
+export type Session = SessionBrief & {
+  stop_requested_by: string | null;
+  scenarios: SessionScenario[];
+  totals: Record<"passed" | "failed" | "blocked" | "cancelled" | "running" | "pending" | "not_run", number>;
+  current_run_id: string | null;
+  bugs: Bug[];
+  coverage: { feature: string; coverage: "exercised" | "partly_exercised" | "not_exercised" | "no_scenario"; not_checked: string }[];
+  never_tested: string[];
+  finished: boolean;
+};
+export type SessionSetup = {
+  unavailable: string;
+  scenarios: { scenario_id: string; title: string; unavailable: string }[];
+  investigate: boolean;
+  sessions: SessionBrief[];
+};
+
 export const BASE = "/functional-tests";
 export const BLOCKED_REASONS: Record<string, string> = {
   unsupported: "Not supported",
@@ -171,6 +223,7 @@ export const tone = (status: string) =>
   status === "passed" ? "ok" : status === "failed" ? "bad" : status === "blocked" ? "warn" : status === "cancelled" ? "neu" : "info";
 export const evidenceUrl = (run: string, name: string) => `/api${BASE}/runs/${run}/evidence/${encodeURIComponent(name)}`;
 export const reportUrl = (run: string) => `/api${BASE}/runs/${run}/report.pdf`;
+export const sessionReportUrl = (session: string) => `/api${BASE}/sessions/${session}/report.pdf`;
 export const money = (value: number) => "$" + value.toFixed(value && value < 0.01 ? 4 : 2);
 export const percent = (value: number | null) => (value === null ? "–" : `${Math.round(value * 100)}%`);
 

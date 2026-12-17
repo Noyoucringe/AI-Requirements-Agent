@@ -6,6 +6,7 @@ import type { DashboardProps } from "../workspaces/types";
 import { loadPeople, loadTestFigures, share, type PeopleSummary, type TestFigures } from "./data";
 import { figure, RowList, StatGrid, useAsync, WorkTiles, type Row, type Stat } from "./parts";
 import { usePendingCount } from "../admin/PendingUsers";
+import { TestingSession } from "../functional/TestingSession";
 
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -134,6 +135,7 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
       }
       action={delegated ? { label: "Add portfolio user", page: "pusers", requires: "portfolio_users.create" } : { label: "Add organization user", page: "users", requires: "organization_users.create" }}
     >
+      {held.has("functional_tests.run_all") && <TestingSession />}
       <StatGrid stats={stats} label={`${props.def.label} figures`} />
       <Split
         left={

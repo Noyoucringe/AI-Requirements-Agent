@@ -40,6 +40,22 @@ def check(name, passed, detail=""):
     return {"check": name, "passed": bool(passed), "detail": str(detail)[:500]}
 
 
+CRITICAL, HIGH, MEDIUM, LOW = "critical", "high", "medium", "low"
+SEVERITIES = (CRITICAL, HIGH, MEDIUM, LOW)  # worst first
+# How bad it is when an acceptance criterion fails. One that is not listed is HIGH: a core function or
+# a stored record is wrong.
+SEVERITY = {
+    # Access control, separation of duties and isolation between people and projects.
+    **dict.fromkeys(("ONB-AC1", "ONB-AC2", "ONB-AC3", "ONB-AC5", "ONB-AC7", "PFL-AC4", "PFL-AC5",
+                     "DEC-AC1", "TDS-AC2", *(f"ROL-AC{number}" for number in range(1, 11))), CRITICAL),
+    # Supporting behaviour: notifications, explanations, figures and cost.
+    **dict.fromkeys(("ONB-AC4", "ONB-AC6", "ONB-AC9", "ONB-AC11", "PFL-AC6", "DEC-AC2", "DEC-AC5",
+                     "TDS-AC4", "TDS-AC5", "ROL-AC11"), MEDIUM),
+    # Presentation and layout.
+    **dict.fromkeys(("ONB-AC8", "ONB-AC10"), LOW),
+}
+
+
 def verify_onboarding(db, final):
     """What must be true in the database after the colleague has been onboarded."""
     checks = []
@@ -115,6 +131,10 @@ class Criterion:
     text: str
     steps: tuple = ()
     checks: tuple = ()
+
+    @property
+    def severity(self):
+        return SEVERITY.get(self.criterion_id, HIGH)
 
 
 @dataclass(frozen=True)
@@ -204,7 +224,8 @@ class Scenario:
             "version": self.version,
             "steps": self.describe()["steps"],
             "criteria": [
-                {"criterion_id": c.criterion_id, "text": c.text, "steps": list(c.steps), "checks": list(c.checks)}
+                {"criterion_id": c.criterion_id, "text": c.text, "severity": c.severity, "steps": list(c.steps),
+                 "checks": list(c.checks)}
                 for c in self.criteria
             ],
         }
@@ -252,6 +273,7 @@ def verdicts(scenario, steps, checks):
             {
                 "criterion_id": criterion.criterion_id,
                 "text": criterion.text,
+                "severity": criterion.severity,
                 "verdict": verdict,
                 "steps": list(criterion.steps),
                 "checks": list(criterion.checks),

@@ -75,11 +75,12 @@ def findings(run, steps, events, scenario):
         return []
     found, seen = [], set()
 
-    def add(rank, cause, ids, step=None):
+    def add(kind, rank, cause, ids, step=None):
         key = (rank, cause)
         if key not in seen:
             seen.add(key)
-            found.append({"rank": rank, "cause": cause, "evidence": ids, "step_id": step, "source": "rule"})
+            found.append({"rank": rank, "kind": kind, "cause": cause, "evidence": ids, "step_id": step,
+                          "source": "rule"})
 
     for event in events:
         if event["kind"] == "dom":
@@ -87,27 +88,28 @@ def findings(run, steps, events, scenario):
         here = event.get("step_id") in broken
         declared = _declared(event, scenario) if event["kind"] == "network" else None
         if declared and declared.required and here and 0 < event.get("status", 0) < 300:
-            add(0, f"The application allowed {event['method']} {event['path']} (answered {event['status']}), "
+            add("allowed", 0, f"The application allowed {event['method']} {event['path']} (answered {event['status']}), "
                    f"which this test requires to be refused: {declared.reason}",
                 [evidence_id(event)], event["step_id"])
         if event.get("class") != UNEXPECTED:
             continue
         rank = 1 if here else 4
         if event["kind"] == "exception":
-            add(rank, "A script error in the page: " + what(event).split("\n")[0], [evidence_id(event)],
+            add("exception", rank, "A script error in the page: " + what(event).split("\n")[0], [evidence_id(event)],
                 event.get("step_id"))
         elif event["kind"] == "network" and event.get("status", 0) >= 500:
-            add(rank, "The server failed while handling a request: " + what(event), [evidence_id(event)],
+            add("server_error", rank, "The server failed while handling a request: " + what(event), [evidence_id(event)],
                 event.get("step_id"))
         elif event["kind"] == "network":
-            add(rank + 1, "A request did not succeed: " + what(event), [evidence_id(event)], event.get("step_id"))
+            kind = "unanswered" if event.get("unanswered") else "request"
+            add(kind, rank + 1, "A request did not succeed: " + what(event), [evidence_id(event)], event.get("step_id"))
         else:
-            add(rank + 2, "The application logged an error: " + what(event), [evidence_id(event)],
+            add("console", rank + 2, "The application logged an error: " + what(event), [evidence_id(event)],
                 event.get("step_id"))
     for check in failed_checks:
-        add(2, f"The stored data is not what was required: {check['check']} {check.get('detail', '')}".strip(), [])
+        add("data", 2, f"The stored data is not what was required: {check['check']} {check.get('detail', '')}".strip(), [])
     found.sort(key=lambda item: item["rank"])
     if not found and broken:
-        add(9, "No request, script or console error explains it: the screen did not show what the step "
-               "expects.", [], next(iter(broken)))
+        add("unexplained", 9, "No request, script or console error explains it: the screen did not show what the "
+                              "step expects.", [], next(iter(broken)))
     return [{k: v for k, v in item.items() if k != "rank"} for item in found[:FINDINGS_KEPT]]

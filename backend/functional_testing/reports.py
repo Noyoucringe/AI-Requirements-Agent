@@ -1,6 +1,6 @@
-"""The PDF execution report of one finished run, built only from what the run recorded.
+"""The PDF reports, built only from what runs recorded: one finished run, or a whole testing session.
 
-Two variants. The full one is for people who may read the run (``functional_tests.read``). The
+A run has two variants. The full one is for people who may read the run (``functional_tests.read``). The
 summary is for a holder of ``functional_tests.report`` alone: outcomes, criteria, step statuses and
 reviews, and nothing that is evidence or free text from the run (no instruction, screenshot, error
 message, browser log or trace reference).
@@ -37,9 +37,9 @@ from reportlab.platypus import (
 )
 
 from ..app.config import ROOT, STATE
-from . import diagnostics
+from . import bugs, coverage, diagnostics, sessions
 from .redaction import Redactor
-from .scenarios import SCENARIOS
+from .scenarios import SCENARIOS, SEVERITIES
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED
 
 log = logging.getLogger("requirements_studio.functional_testing")
@@ -211,6 +211,18 @@ def _diagnostic_table(writer, steps, events):
         writer.add(f"{len(notable) - MAX_EVENTS} more are in the run.", "small")
 
 
+def _masthead(writer, title, subtitle):
+    if LOGO.is_file():
+        with Picture.open(LOGO) as logo:
+            writer.story.append(Image(str(LOGO), width=10 * mm * logo.width / logo.height, height=10 * mm,
+                                      hAlign="LEFT"))
+    else:
+        writer.add("<b>Thought Frameworks</b>", markup=True)
+    writer.story.append(Spacer(1, 6))
+    writer.add(title, "title")
+    writer.add(subtitle, "small")
+
+
 def _render(run, steps, plan, project_name, detailed, pictures, events):
     writer = Writer()
     definition = _definition(run)
@@ -224,15 +236,8 @@ def _render(run, steps, plan, project_name, detailed, pictures, events):
     checks = run.get("checks") or []
     failed_steps = [s for s in steps if s["status"] == "failed"]
     not_run = [s for s in planned if s["step_id"] not in recorded]
-    if LOGO.is_file():
-        with Picture.open(LOGO) as logo:
-            writer.story.append(Image(str(LOGO), width=10 * mm * logo.width / logo.height, height=10 * mm,
-                                      hAlign="LEFT"))
-    else:
-        writer.add("<b>Thought Frameworks</b>", markup=True)
-    writer.story.append(Spacer(1, 6))
-    writer.add("Functional test execution report", "title")
-    writer.add("TF AI QCoE" + ("" if detailed else " · summary for reporting, without evidence"), "small")
+    _masthead(writer, "Functional test execution report",
+              "TF AI QCoE" + ("" if detailed else " · summary for reporting, without evidence"))
 
     writer.heading("A. Executive summary")
     started, finished = run.get("started_at"), run.get("finished_at")
@@ -427,30 +432,36 @@ def _render(run, steps, plan, project_name, detailed, pictures, events):
     return writer
 
 
-def build(run, steps, plan=None, project_name=None, detailed=True, events=()):
-    """The report as PDF bytes."""
+def _pdf(reference, title, render):
+    """``render(pictures)`` gives the content; pictures are left out if the file would be too large."""
 
     def page(canvas, document):
         canvas.saveState()
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(colors.HexColor("#64737F"))
-        canvas.drawString(18 * mm, 10 * mm, f"Thought Frameworks · {run['run_id']}")
+        canvas.drawString(18 * mm, 10 * mm, f"Thought Frameworks · {reference}")
         canvas.drawRightString(A4[0] - 18 * mm, 10 * mm, f"Page {document.page}")
         canvas.setFillColor(ACCENT)
         canvas.rect(0, A4[1] - 3 * mm, A4[0], 3 * mm, fill=1, stroke=0)
         canvas.restoreState()
 
     for pictures in (True, False):
-        writer = _render(run, steps, plan, project_name, detailed, pictures, list(events))
+        writer = render(pictures)
         out = io.BytesIO()
         SimpleDocTemplate(
             out, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
-            title=f"Functional test report {run['run_id']}", author="TF AI QCoE",
+            title=title, author="TF AI QCoE",
         ).build(writer.story, onFirstPage=page, onLaterPages=page)
         data = out.getvalue()
         if len(data) <= MAX_BYTES:
             break
     return data
+
+
+def build(run, steps, plan=None, project_name=None, detailed=True, events=()):
+    """The report of one run as PDF bytes."""
+    return _pdf(run["run_id"], f"Functional test report {run['run_id']}",
+                lambda pictures: _render(run, steps, plan, project_name, detailed, pictures, list(events)))
 
 
 def ensure(store, run_id, project_name=None, detailed=True):
@@ -467,12 +478,7 @@ def ensure(store, run_id, project_name=None, detailed=True):
         plan = store.get_plan(run["plan_id"], run["organization_id"]) if run.get("plan_id") else None
         project_name = project_name or (plan or {}).get("project_name")
         data = build(run, store.steps_of(run_id), plan, project_name, detailed, store.diagnostics_of(run_id))
-        REPORT_ROOT.mkdir(parents=True, exist_ok=True)
-        for old in REPORT_ROOT.glob(f"{run_id}-{variant}-r*.pdf"):
-            old.unlink(missing_ok=True)
-        partial = target.with_suffix(".part")
-        partial.write_bytes(data)
-        partial.replace(target)
+        _store(target, f"{run_id}-{variant}-r*.pdf", data)
     return target
 
 
@@ -490,11 +496,268 @@ def purge_reports(days):
     if not REPORT_ROOT.is_dir():
         return
     cutoff = time.time() - days * 86400
-    for path in REPORT_ROOT.glob("FTR-*"):
+    for path in [*REPORT_ROOT.glob("FTR-*"), *REPORT_ROOT.glob("FTS-*")]:
         try:
             if path.stat().st_mtime < cutoff:
                 path.unlink()
         except OSError as exc:
             log.warning("could not remove an old report: %s", type(exc).__name__)
+
+
+def _duration(started, finished):
+    return f"{(finished - started).total_seconds():.0f} seconds" if started and finished else "Not recorded"
+
+
+def _label(value):
+    return str(value).replace("_", " ").capitalize()
+
+
+def _events_table(writer, records):
+    rows, requests, expected = [["Feature", "Id", "Participant", "What happened"]], 0, 0
+    for record in records:
+        events = record["events"]
+        requests += sum(1 for e in events if e["kind"] == "network")
+        expected += sum(1 for e in events if e.get("class") == diagnostics.EXPECTED)
+        notable = [e for e in events if e.get("class") in (diagnostics.UNEXPECTED, diagnostics.WARNING)]
+        rows += [
+            [record["entry"]["title"], diagnostics.evidence_id(e), e.get("actor", ""), diagnostics.what(e)[:400]]
+            for e in notable[:MAX_EVENTS]
+        ]
+        if len(notable) > MAX_EVENTS:
+            rows.append([record["entry"]["title"], "", "", f"{len(notable) - MAX_EVENTS} more are in the run."])
+    writer.add(f"{requests} requests recorded across the session. {expected} were refused or failed as the "
+               "scenarios require, which is not a defect. Unexpected errors and warnings follow.")
+    writer.story.append(Spacer(1, 4))
+    if len(rows) == 1:
+        writer.add("None was recorded.")
+    else:
+        writer.table(rows, [34, 12, 26, 102])
+
+
+def _session_pictures(writer, records, pictures):
+    """One screen of each passed scenario and the failure screens of each failed one."""
+    shown = 0
+    for record in records:
+        run, title = record["run"], record["entry"]["title"]
+        if run is None:
+            continue
+        writer.add(title, "sub")
+        if run.get("evidence_removed_at"):
+            writer.add("The screenshots, traces and logs were removed under the retention limit on "
+                       + _when(run["evidence_removed_at"]) + ".")
+            continue
+        names = sorted(row["name"] for row in run.get("evidence") or [])
+        writer.add("Traces: " + (", ".join(n for n in names if n.endswith(".zip")) or "none")
+                   + ". Logs: " + (", ".join(n for n in names if n.endswith((".log", ".json"))) or "none")
+                   + f". Screenshots: {sum(1 for n in names if n.endswith('.png'))}. Run {run['run_id']}.", "small")
+        by_step = {name: s["title"] for s in record["steps"] for name in s.get("screenshots") or []}
+        if record["status"] == PASSED:
+            wanted = [s["screenshots"][-1] for s in record["steps"] if s.get("screenshots")][-1:]
+        else:
+            wanted = [n for s in record["steps"] if s["status"] != PASSED for n in s.get("screenshots") or []]
+            wanted += [n for n in names if "-failure-" in n or "-stopped-" in n]
+            wanted = list(dict.fromkeys(wanted))[:3]
+        for name in wanted:
+            if not pictures or shown >= MAX_PICTURES:
+                break
+            _picture(writer, EVIDENCE_ROOT / run["run_id"], name,
+                     f"{title}: {by_step.get(name, 'screen when the run failed or stopped')} ({name})", 150)
+            shown += 1
+    if not pictures:
+        writer.add("Screenshots were left out to keep the file within its size limit.", "small")
+
+
+def _render_session(session, records, pictures):
+    writer = Writer()
+    found = sessions.bugs_of(records)
+    count = sessions.totals(records)
+    unfinished = len(records) - count[PASSED] - count[FAILED]
+    _masthead(writer, "Functional testing session report", "TF AI QCoE · all scenarios of one testing session")
+
+    writer.heading("A. Executive summary")
+    investigated = [r for r in records if r["run"] and r["run"].get("analysis")]
+    writer.table(
+        [
+            ["Session ID", session["session_id"]],
+            ["Requested by", session["requested_by"].get("name") or "Not recorded"],
+            ["Started", _when(session.get("started_at"))],
+            ["Finished", _when(session.get("finished_at"))],
+            ["Duration", _duration(session.get("started_at"), session.get("finished_at"))],
+            ["Testing environment", "Isolated test copy on this server, with mocked inference"],
+            ["Result", writer.status(session["status"])],
+        ],
+        [42, 132], header=False,
+    )
+    writer.story.append(Spacer(1, 4))
+    writer.add(session["summary"])
+    if found:
+        writer.add(f"{len(found)} bug{'s' if len(found) != 1 else ''} found. The most severe: {found[0]['bug_id']} "
+                   f"({found[0]['severity']}), {found[0]['title']}.")
+    elif unfinished:
+        writer.add(f"No bug was found, but {unfinished} scenario{'s' if unfinished != 1 else ''} did not finish, "
+                   "so what they cover is not verified.")
+    else:
+        writer.add("Every scenario passed: no bug was found in what they cover. Section G lists what they do not.")
+    writer.story.append(Spacer(1, 4))
+    writer.table(
+        [["Scenarios", "Passed", "Failed", "Blocked", "Stopped", "Not run"],
+         [str(len(records)), str(count[PASSED]), str(count[FAILED]), str(count[BLOCKED]), str(count[CANCELLED]),
+          str(count["not_run"])]],
+        [29, 29, 29, 29, 29, 29],
+    )
+    writer.story.append(Spacer(1, 4))
+    writer.table(
+        [["Bugs", "Critical", "High", "Medium", "Low"],
+         [str(len(found)), *(str(sum(1 for b in found if b["severity"] == s)) for s in SEVERITIES)]],
+        [34, 35, 35, 35, 35],
+    )
+
+    writer.heading("B. Tested features and results")
+    rows = [["Feature", "Result", "Steps passed", "Criteria passed", "Time"]]
+    for record in records:
+        run, scenario = record["run"], record["scenario"]
+        criteria = (run or {}).get("criteria") or []
+        total = len(scenario.steps) if scenario else len(record["steps"])
+        rows.append([
+            record["entry"]["title"], writer.status(record["status"]),
+            f"{sum(1 for s in record['steps'] if s['status'] == PASSED)} of {total}",
+            f"{sum(1 for c in criteria if c['verdict'] == PASSED)} of {len(criteria)}" if criteria else "Not judged",
+            _duration(run.get("started_at"), run.get("finished_at")) if run else "Not run",
+        ])
+    writer.table(rows, [62, 24, 28, 32, 28])
+    for record in records:
+        run = record["run"]
+        writer.add(f"{record['entry']['title']}: {_label(record['status'])}", "sub")
+        writer.add(bugs.outcome((run or {}).get("summary") or record["entry"]["summary"]) or "It was not run.")
+        if run and run.get("criteria"):
+            writer.story.append(Spacer(1, 3))
+            writer.table(
+                [["Criterion", "Requirement", "Severity", "Verdict"]]
+                + [[c["criterion_id"], c["text"], _label(c.get("severity", "high")), writer.status(c["verdict"])]
+                   for c in run["criteria"]],
+                [22, 108, 20, 24],
+            )
+        for review in (run or {}).get("reviews", [])[-3:]:
+            writer.add(f"Review: {_label(review['decision'])} by {review['name']} on {_when(review['at'])}"
+                       + (f": {review['comment']}" if review.get("comment") else ""), "small")
+
+    writer.heading("C. Detected bugs")
+    if not found:
+        writer.add("None.")
+    for bug in found:
+        writer.add(f"{bug['bug_id']} · {bug['severity'].capitalize()} · {bug['title']}", "sub")
+        writer.table(
+            [
+                ["Feature", bug["feature"]],
+                ["Step", bug["step"]],
+                ["Expected", bug["expected"]],
+                ["Actual", bug["actual"]],
+                ["Error messages", "\n".join(bug["errors"]) or "No network or console error was recorded."],
+                ["Suspected cause", bug["cause"] or bugs.NO_CAUSE],
+                ["Recommended fix", bug["recommendation"]],
+                ["Criteria failed", ", ".join(bug["criteria"]) or "None named"],
+            ],
+            [32, 142], header=False,
+        )
+        writer.add("Steps to reproduce", "sub")
+        writer.bullets(bug["reproduce"])
+        if bug["screenshots"]:
+            writer.add("Screenshots (section E): " + ", ".join(bug["screenshots"]), "small")
+
+    writer.heading("D. Network and console errors")
+    _events_table(writer, records)
+
+    writer.heading("E. Screenshots and evidence")
+    _session_pictures(writer, records, pictures)
+
+    writer.heading("F. Suspected root causes and recommended fixes")
+    if not found:
+        writer.add("No bug was found, so there is no cause to suspect and nothing to fix.")
+    else:
+        writer.table(
+            [["Bug", "Suspected cause", "Recommended fix"]]
+            + [[f"{b['bug_id']} ({b['severity']})",
+                "\n".join([b["cause"] or bugs.NO_CAUSE, *(f"Model: {c}" for c in b["model_causes"])]),
+                b["recommendation"]] for b in found],
+            [24, 78, 72],
+        )
+        writer.add("Causes are suspicions drawn from what was recorded, not established facts.", "small")
+    for record in investigated:
+        analysis = record["run"]["analysis"]
+        if analysis.get("unavailable"):
+            writer.add(f"{record['entry']['title']}: a model investigation gave no result: {analysis['unavailable']}",
+                       "small")
+
+    writer.heading("G. Untested functionality")
+    words = {"exercised": "Exercised", "partly_exercised": "Partly exercised", "not_exercised": "Not exercised",
+             "no_scenario": "No scenario"}
+    writer.table(
+        [["Feature", "This session", "Not checked"]]
+        + [[row["feature"], words[row["coverage"]], row["not_checked"]]
+           for row in sessions.coverage_of(records)],
+        [52, 28, 94],
+    )
+    not_run = [f"{r['entry']['title']}: {_label(r['status']).lower()}. "
+               f"{bugs.outcome((r['run'] or {}).get('summary') or r['entry']['summary'])}"
+               for r in records if r["status"] not in (PASSED, FAILED)]
+    if not_run:
+        writer.add("Scenarios that did not finish", "sub")
+        writer.bullets(not_run)
+    unverified = [f"{c['criterion_id']}: {c['text']}" for r in records for c in (r["run"] or {}).get("criteria") or []
+                  if c["verdict"] == "not_verified"]
+    if unverified:
+        writer.add("Acceptance criteria not verified", "sub")
+        writer.bullets(unverified)
+    writer.add("Never covered by these tests", "sub")
+    writer.bullets(list(coverage.NEVER_TESTED))
+
+    writer.heading("H. How this session was executed")
+    requests = sum((r["run"]["analysis"].get("requests") or 0) for r in investigated)
+    asked = (f"A model was asked about {len(investigated)} failed scenario{'s' if len(investigated) != 1 else ''} "
+             f"({requests} request{'s' if requests != 1 else ''}), within the configured limits."
+             if investigated else "No model was asked to investigate; causes come from rules.")
+    writer.add("Every scenario ran in turn against its own disposable copy of the application, with a throwaway "
+               "database, synthetic people and mocked inference on loopback addresses, all removed afterwards. No "
+               "live data was read or changed. " + asked)
+    return writer
+
+
+def build_session(session, records):
+    """The report of a whole testing session as PDF bytes."""
+    return _pdf(session["session_id"], f"Functional testing session {session['session_id']}",
+                lambda pictures: _render_session(session, records, pictures))
+
+
+def _store(target, pattern, data):
+    REPORT_ROOT.mkdir(parents=True, exist_ok=True)
+    for old in REPORT_ROOT.glob(pattern):
+        old.unlink(missing_ok=True)
+    partial = target.with_suffix(".part")
+    partial.write_bytes(data)
+    partial.replace(target)
+
+
+def ensure_session(store, session_id):
+    """The stored report of a finished session, writing it first when needed. None while it runs."""
+    session = store.get_session(session_id)
+    if session is None or session["status"] not in FINISHED:
+        return None
+    runs = store.session_runs(session_id)
+    stamp = (f"r{sum(len(r.get('reviews') or []) for r in runs)}"
+             f"a{sum(1 for r in runs if r.get('analysis'))}")
+    target = REPORT_ROOT / f"{session_id}-full-{stamp}.pdf"
+    with _building:
+        if not target.is_file():
+            records = sessions.gather(store, session, events_of=FINISHED)
+            _store(target, f"{session_id}-full-*.pdf", build_session(session, records))
+    return target
+
+
+def write_session(store, session_id):
+    """Made as soon as a session finishes. A fault here never changes a result."""
+    try:
+        ensure_session(store, session_id)
+    except Exception:
+        log.exception("could not write the report of %s", session_id)
 
 

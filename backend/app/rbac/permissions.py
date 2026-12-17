@@ -111,6 +111,7 @@ _GROUPS = {
         "functional_tests.run": "Start functional test runs against an isolated test environment.",
         "functional_tests.review": "Record a review of a finished functional test result.",
         "functional_tests.report": "View functional test quality reports: outcomes, without evidence.",
+        "functional_tests.run_all": "Run every functional test scenario in one action and read its session report.",
     },
     "Governance": {
         "actions.read": "View assigned actions and approvals.",
@@ -145,6 +146,8 @@ ADMIN_PERMISSIONS = frozenset(
         "integrations.manage",
         "audit.read",
         "settings.manage",
+        # One action that runs every scenario: held through the Super User role only, never granted.
+        "functional_tests.run_all",
     }
 )
 # Everything else is working content. These are the only permissions that may be granted

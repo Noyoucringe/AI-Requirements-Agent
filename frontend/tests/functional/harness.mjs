@@ -84,10 +84,13 @@ export async function step(step_id, title, actor, body) {
     await inspect.flush(true);
     // Keep what every participant was looking at when it went wrong.
     for (const who of pages.keys()) {
+      if (who !== actor && pages.get(who).url() === "about:blank") continue; // nothing opened yet: a blank picture
       await shot(who, `failure-${step_id}-${who}`).catch(() => undefined);
       await inspect.snapshot(who, pages.get(who));
     }
-    emit({ ...current, status: "failed", duration_ms: Date.now() - started, error: String(error.message || error).slice(0, 1500) });
+    // Playwright colours its messages for a terminal; nothing here is one.
+    const message = String(error.message || error).replace(/\u001b\[[0-9;]*m/g, "");
+    emit({ ...current, status: "failed", duration_ms: Date.now() - started, error: message.slice(0, 1500) });
     inProgress = null;
     throw error;
   }
@@ -153,7 +156,10 @@ async function stop() {
   closing = true;
   watch.stop();
   if (inProgress) {
-    for (const who of pages.keys()) await shot(who, `stopped-${current.step_id}-${who}`).catch(() => undefined);
+    for (const who of pages.keys()) {
+      if (who !== current.actor && pages.get(who).url() === "about:blank") continue;
+      await shot(who, `stopped-${current.step_id}-${who}`).catch(() => undefined);
+    }
     emit({ ...current, status: "stopped", duration_ms: Date.now() - inProgress });
   }
   await saveTraces();

@@ -1,0 +1,373 @@
+import { useCallback, useEffect, useState } from "react";
+import { Download, Play, Square } from "lucide-react";
+import { api, date, errorMessage, json, titleCase } from "../api";
+import { Note, Panel, Status } from "../ui";
+import { Diagnostics } from "./Diagnostics";
+import { LivePreview } from "./LivePreview";
+import {
+  active,
+  BASE,
+  evidenceUrl,
+  sessionReportUrl,
+  tone,
+  type Bug,
+  type Run,
+  type Session,
+  type SessionSetup,
+} from "./model";
+
+const POLL_MS = 1500;
+const SEVERITY = { critical: "bad", high: "bad", medium: "warn", low: "" } as const;
+const WAITING: Record<string, string> = { pending: "waiting", not_run: "not run" };
+const COVERED = {
+  exercised: "Exercised",
+  partly_exercised: "Partly exercised",
+  not_exercised: "Not exercised",
+  no_scenario: "No test yet",
+} as const;
+
+/** The existing diagnostics view needs the run itself, kept current while the run lasts. */
+function RunDiagnostics({ runId }: { runId: string }) {
+  const [run, setRun] = useState<Run | null>(null);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const ask = async () => {
+      let again = true;
+      try {
+        const next = await api<Run>(`${BASE}/runs/${runId}`);
+        if (stopped) return;
+        setRun(next);
+        again = active(next.status);
+      } catch {
+        if (stopped) return;
+      }
+      if (again) timer = setTimeout(() => void ask(), POLL_MS);
+    };
+    void ask();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [runId]);
+  return run ? <Diagnostics run={run} /> : null;
+}
+
+const Finding = ({ bug }: { bug: Bug }) => (
+  <li>
+    <div className="row gap-sm" style={{ flexWrap: "wrap" }}>
+      <span className={"chip " + SEVERITY[bug.severity]}>{titleCase(bug.severity)}</span>
+      <b>{bug.title}</b>
+    </div>
+    <dl className="ft-now">
+      <dt>Feature</dt>
+      <dd>
+        {bug.feature} · {bug.step}
+      </dd>
+      <dt>Expected</dt>
+      <dd>{bug.expected || "–"}</dd>
+      <dt>Actual</dt>
+      <dd className="ft-pre">{bug.actual}</dd>
+      <dt>Errors</dt>
+      <dd>{bug.errors.length ? bug.errors.map((line) => <div key={line}>{line}</div>) : "None recorded."}</dd>
+      <dt>Suspected cause</dt>
+      <dd>
+        {bug.cause || "Not established by the evidence."}
+        {bug.model_causes.map((cause) => (
+          <div key={cause} className="meta">
+            Model: {cause}
+          </div>
+        ))}
+      </dd>
+    </dl>
+    <details>
+      <summary>Steps to reproduce, recommended fix and screenshots</summary>
+      {bug.reproduce.map((step) => (
+        <div key={step}>{step}</div>
+      ))}
+      <p>{bug.recommendation}</p>
+      {!!bug.screenshots.length && (
+        <ul className="ft-gallery">
+          {bug.screenshots.map((name) => (
+            <li key={name}>
+              <a href={evidenceUrl(bug.run_id, name)} target="_blank" rel="noreferrer">
+                <img src={evidenceUrl(bug.run_id, name)} alt={`Screenshot when "${bug.step}" failed`} />
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  </li>
+);
+
+/** One action that runs every functional test, and what it found. Offered to the Organization Super User. */
+export function TestingSession() {
+  const [setup, setSetup] = useState<SessionSetup | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [watched, setWatched] = useState("");
+  const [inspected, setInspected] = useState("");
+  const [busy, setBusy] = useState<"" | "start" | "stop">("");
+  const [error, setError] = useState("");
+
+  const show = useCallback(async (id: string) => {
+    const next = await api<Session>(`${BASE}/sessions/${id}`);
+    setSession(next);
+    // Between two scenarios no run is current: keep showing the last one until the next starts.
+    if (next.current_run_id) setWatched(next.current_run_id);
+  }, []);
+  const load = useCallback(async () => {
+    const next = await api<SessionSetup>(`${BASE}/sessions`);
+    setSetup(next);
+    if (next.sessions[0]) await show(next.sessions[0].session_id);
+  }, [show]);
+
+  useEffect(() => {
+    load().catch((e) => setError(errorMessage(e)));
+  }, [load]);
+
+  // Progress: ask again while the session is unfinished.
+  useEffect(() => {
+    if (!session || session.finished) return;
+    const timer = setTimeout(() => {
+      show(session.session_id)
+        .then(() => setError(""))
+        .catch((e) => {
+          setError(errorMessage(e));
+          setSession({ ...session }); // keep asking: one failed request is not the end of the session
+        });
+    }, POLL_MS);
+    return () => clearTimeout(timer);
+  }, [session, show]);
+
+  const start = async () => {
+    setBusy("start");
+    setError("");
+    try {
+      await api(`${BASE}/sessions`, json({}));
+      setWatched("");
+      setInspected("");
+      await load();
+    } catch (e) {
+      setError(errorMessage(e));
+      await load().catch(() => {}); // if one is already running, show it
+    }
+    setBusy("");
+  };
+  const stop = async (id: string) => {
+    setBusy("stop");
+    setError("");
+    try {
+      await api(`${BASE}/sessions/${id}/stop`, json({}));
+      await show(id);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+    setBusy("");
+  };
+
+  const running = !!session && !session.finished;
+  const totals = session?.totals;
+  const total = session?.scenarios.length ?? 0;
+  const done = totals ? total - totals.pending - totals.running : 0;
+  const current = session?.scenarios.find((s) => s.status === "running");
+  const earlier = setup?.sessions.filter((s) => s.session_id !== session?.session_id) ?? [];
+
+  return (
+    <div className="stack-v gap-md ft-session">
+      <Panel
+        title="Functional testing"
+        description="Runs every test against a throwaway copy of the application, with synthetic accounts. Your data and your sign-in are not touched."
+        id="ft-session"
+        actions={
+          <div className="row gap-sm" style={{ flexWrap: "wrap" }}>
+            {running ? (
+              <button
+                type="button"
+                className="btn lg danger"
+                disabled={busy === "stop" || !!session.stop_requested_by}
+                onClick={() => void stop(session.session_id)}
+              >
+                <Square aria-hidden />
+                {busy === "stop" || session.stop_requested_by ? "Stopping…" : "Stop Test"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn lg primary"
+                disabled={!setup || !!setup.unavailable || busy === "start"}
+                onClick={() => void start()}
+              >
+                <Play aria-hidden />
+                {busy === "start" ? "Starting…" : "Run Functional Testing"}
+              </button>
+            )}
+            {session?.finished && (
+              <a className="btn lg" href={sessionReportUrl(session.session_id)} download>
+                <Download aria-hidden />
+                Download PDF Report
+              </a>
+            )}
+          </div>
+        }
+      >
+        <div className="stack-v gap-sm">
+          {error && (
+            <Note tone="bad" role="alert">
+              {error}
+            </Note>
+          )}
+          {setup?.unavailable && <Note tone="warn">Testing cannot run on this server: {setup.unavailable}</Note>}
+          {setup && !session && (
+            <p className="meta">No test has run yet. {setup.scenarios.length} scenarios are ready to run.</p>
+          )}
+          {session && totals && (
+            <>
+              <div className="row gap-sm" style={{ flexWrap: "wrap" }} aria-live="polite">
+                <Status value={session.status} tone={tone(session.status)} />
+                <span>{session.finished ? session.summary : `${done} of ${total} scenarios finished`}</span>
+              </div>
+              <progress className="ft-progress" value={done} max={total} aria-label="Execution progress" />
+              <div className="row gap-sm" style={{ flexWrap: "wrap" }}>
+                <span className="chip ok">{totals.passed} passed</span>
+                <span className="chip bad">{totals.failed} failed</span>
+                <span className="chip warn">{totals.blocked} blocked</span>
+                {totals.cancelled + totals.not_run > 0 && <span className="chip">{totals.cancelled + totals.not_run} not completed</span>}
+                <span className="meta">
+                  Started by {session.requested_by}, {date(session.requested_at)}
+                </span>
+              </div>
+              {current && (
+                <p role="status">
+                  Testing now: <b>{current.title}</b>
+                  {current.current_step &&
+                    ` · step ${Math.min(current.steps_finished + 1, current.steps_total)} of ${current.steps_total}: ${current.current_step.title} (as ${current.current_step.actor})`}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </Panel>
+      {running && watched && (
+        <div className="ft-watch">
+          <LivePreview runId={watched} />
+          <RunDiagnostics key={watched} runId={watched} />
+        </div>
+      )}
+      {session && (
+        <Panel title={session.finished ? "Results" : "Results so far"} id="ft-results">
+          <div className="stack-v gap-sm">
+            <div className="tbl-wrap">
+              <table className="tbl">
+                <caption className="sr-only">Features tested in this session</caption>
+                <thead>
+                  <tr>
+                    <th>Feature tested</th>
+                    <th>Result</th>
+                    <th>Steps passed</th>
+                    <th>
+                      <span className="sr-only">Evidence</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {session.scenarios.map((s) => (
+                    <tr key={s.scenario_id} aria-current={s.status === "running" || undefined}>
+                      <td>
+                        {s.title}
+                        {s.summary && s.status !== "passed" && <div className="meta">{s.summary}</div>}
+                      </td>
+                      <td>
+                        <Status value={WAITING[s.status] ?? s.status} tone={s.status in WAITING ? "neu" : tone(s.status)} />
+                      </td>
+                      <td className="nowrap">{s.run_id ? `${s.steps_passed} of ${s.steps_total}` : "–"}</td>
+                      <td>
+                        {session.finished && s.run_id && (
+                          <button
+                            type="button"
+                            className="btn sm ghost"
+                            aria-pressed={inspected === s.run_id}
+                            aria-label={`Diagnostics of ${s.title}`}
+                            onClick={() => setInspected(inspected === s.run_id ? "" : s.run_id!)}
+                          >
+                            Diagnostics
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {session.finished && inspected && <RunDiagnostics key={inspected} runId={inspected} />}
+            {session.bugs.length > 0 ? (
+              <>
+                <h3 className="ch">What failed</h3>
+                <ul className="ft-bugs" aria-label="Detected bugs">
+                  {session.bugs.map((bug) => (
+                    <Finding key={bug.bug_id} bug={bug} />
+                  ))}
+                </ul>
+              </>
+            ) : (
+              session.finished && (
+                <p>
+                  {totals && totals.passed + totals.blocked > 0
+                    ? "No bug was detected in the scenarios that finished."
+                    : "No scenario finished, so nothing was checked."}
+                </p>
+              )
+            )}
+            {session.finished && (
+              <details>
+                <summary>What these tests did not cover</summary>
+                <div className="tbl-wrap">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Feature</th>
+                        <th>In this session</th>
+                        <th>Not checked</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {session.coverage.map((row) => (
+                        <tr key={row.feature}>
+                          <td>{row.feature}</td>
+                          <td>{COVERED[row.coverage]}</td>
+                          <td>{row.not_checked}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <ul className="meta">
+                  {session.never_tested.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {earlier.length > 0 && (
+              <details>
+                <summary>Earlier sessions</summary>
+                <ul>
+                  {earlier.map((s) => (
+                    <li key={s.session_id}>
+                      {date(s.requested_at)} · {s.summary || titleCase(s.status)}{" "}
+                      {!active(s.status) && (
+                        <a href={sessionReportUrl(s.session_id)} download>
+                          PDF report
+                        </a>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        </Panel>
+      )}
+    </div>
+  );
+}

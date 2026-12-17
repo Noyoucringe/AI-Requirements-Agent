@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     functional_tests_plan_max_cost_usd: float = Field(0.02, ge=0, le=1)
     # What all planning together may spend, whatever LLM_SPEND_ALLOWANCE_USD says.
     functional_tests_plan_allowance_usd: float = Field(1.0, ge=0)
+    # A testing session can also ask the model about each failed scenario, without being asked again.
+    # It costs money, so it is off by default; the planning limits and allowances apply either way.
+    functional_tests_auto_investigate: bool = False
     # The port of the local web entry (the built client and the /api proxy). Loopback only.
     gateway_port: int = Field(5173, ge=1, le=65535)
 

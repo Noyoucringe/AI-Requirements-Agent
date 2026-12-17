@@ -17,17 +17,18 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..app.access import FORBIDDEN, authorize_project, principal_of, visible_project_ids
+from ..app.access import FORBIDDEN, Authorize, authorize_project, principal_of, visible_project_ids
 from ..app.models import Problem
 from ..app.rbac import audit
 from ..app.rbac.principal import ResourceScope
-from . import diagnostics, environments, reports
+from . import diagnostics, environments, reports, sessions
 from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES, PREVIEW
 from .scenarios import SCENARIOS, unavailable
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED, QUEUED, READY, RUNNING, Busy
 
 RunId = Annotated[str, Path(pattern=r"^FTR-[0-9a-f]{32}$")]
 PlanId = Annotated[str, Path(pattern=r"^FTP-[0-9a-f]{32}$")]
+SessionId = Annotated[str, Path(pattern=r"^FTS-[0-9a-f]{32}$")]
 ProjectId = Annotated[str | None, Field(min_length=1, max_length=80)]
 
 router = APIRouter(prefix="/api/functional-tests", tags=["functional tests"])
@@ -56,6 +57,7 @@ RUN = Holds("functional_tests.run")
 REVIEW = Holds("functional_tests.review")
 REPORT_PERMISSIONS = ("functional_tests.report", "functional_tests.read")
 REPORT = Holds(*REPORT_PERMISSIONS)
+RUN_ALL = Authorize("functional_tests.run_all")
 
 
 class PlanRequest(BaseModel):
@@ -70,6 +72,13 @@ class PlanRequest(BaseModel):
 
 class RunRequest(BaseModel):
     """How the person wants to watch. Nothing about what runs can be changed here."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["live", "visible", "headless"] = "live"
+
+
+class SessionRequest(BaseModel):
+    """Only how to watch. A session always runs every scenario."""
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["live", "visible", "headless"] = "live"
@@ -368,15 +377,21 @@ async def get_run(request: Request, run_id: RunId, who=Depends(READ)):
         "title": title_of(run["scenario"]),
         "planned_steps": scenario.describe()["steps"] if scenario else [],
         "steps": await asyncio.to_thread(service(request).runs.steps_of, run_id),
-        "can_stop": run["status"] in {QUEUED, RUNNING} and who.allows("functional_tests.run", scope),
+        "can_stop": run["status"] in {QUEUED, RUNNING} and may_stop(who, run, scope),
         "can_review": run["status"] in FINISHED and who.allows("functional_tests.review", scope),
     }
+
+
+def may_stop(who, run, scope):
+    """Stopping a run of a testing session stops the whole session, so it needs the session's permission."""
+    needed = "functional_tests.run_all" if run.get("session_id") else "functional_tests.run"
+    return who.allows(needed, scope)
 
 
 @router.post("/runs/{run_id}/stop", status_code=202)
 async def stop_run(request: Request, run_id: RunId, who=Depends(RUN)):
     run, scope = await owned(request, who, run_id)
-    if not who.allows("functional_tests.run", scope):
+    if not may_stop(who, run, scope):
         raise Problem(FORBIDDEN, 403)
     if not await service(request).stop_run(who, run_id):
         raise Problem("This run has already finished.", 409)
@@ -534,4 +549,91 @@ async def evidence(request: Request, run_id: RunId, name: str, who=Depends(READ)
         path, media_type=EVIDENCE_TYPES[path.suffix],
         filename=name if path.suffix == ".zip" else None,  # a trace is saved and opened locally
         headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+# Testing sessions: every scenario in one action. Held through the Super User role only.
+
+
+async def own_session(request, who, session_id):
+    session = await asyncio.to_thread(service(request).runs.get_session, session_id, who.organization_id)
+    if session is None:
+        raise Problem("Testing session not found.", 404)
+    return session
+
+
+def session_blocker(request):
+    """Why no scenario at all can run on this server now, or an empty string."""
+    reason = environments.unavailable(environments.ISOLATED, service(request).uri)
+    if reason:
+        return reason
+    problems = [unavailable(s) for s in SCENARIOS.values()]
+    return problems[0] if problems and all(problems) else ""
+
+
+@router.get("/sessions")
+async def list_sessions(request: Request, who=Depends(RUN_ALL)):
+    """What one action would run now, and the latest sessions."""
+    agent = service(request)
+    rows = await asyncio.to_thread(agent.runs.list_sessions, who.organization_id, 10)
+    return {
+        "unavailable": session_blocker(request),
+        "modes": environments.modes(),
+        "scenarios": [
+            {"scenario_id": s.scenario_id, "title": s.title, "unavailable": unavailable(s)} for s in SCENARIOS.values()
+        ],
+        "investigate": agent.cfg.functional_tests_auto_investigate,
+        "sessions": [sessions.brief(row) for row in rows],
+    }
+
+
+@router.post("/sessions", status_code=202)
+async def start_session(request: Request, body: SessionRequest | None = None, who=Depends(RUN_ALL)):
+    """Run every scenario. Nothing about what runs can be chosen or changed."""
+    if reason := session_blocker(request):
+        raise Problem(reason, 409)
+    try:
+        session = await service(request).start_session(who, (body or SessionRequest()).mode)
+    except Busy as exc:
+        raise Problem(str(exc), 409) from None
+    await record(
+        request, who, "functional_test.session_requested", ResourceScope(who.organization_id),
+        "functional_test_session", session["session_id"],
+        {"scenarios": [entry["scenario_id"] for entry in session["scenarios"]]},
+    )
+    return {"session_id": session["session_id"], "status": session["status"]}
+
+
+@router.get("/sessions/{session_id}")
+async def get_session(request: Request, session_id: SessionId, who=Depends(RUN_ALL)):
+    session = await own_session(request, who, session_id)
+    return await asyncio.to_thread(sessions.view, service(request).runs, session)
+
+
+@router.post("/sessions/{session_id}/stop", status_code=202)
+async def stop_session(request: Request, session_id: SessionId, who=Depends(RUN_ALL)):
+    await own_session(request, who, session_id)
+    if not await service(request).stop_session(who, session_id):
+        raise Problem("This testing session has already finished.", 409)
+    await record(
+        request, who, "functional_test.session_stopped", ResourceScope(who.organization_id),
+        "functional_test_session", session_id, {},
+    )
+    return {"session_id": session_id, "stopping": True}
+
+
+@router.get("/sessions/{session_id}/report.pdf")
+async def session_report(request: Request, session_id: SessionId, who=Depends(RUN_ALL)):
+    """One report of everything the session did."""
+    session = await own_session(request, who, session_id)
+    if session["status"] not in FINISHED:
+        raise Problem("The report is available when the testing session has finished.", 409)
+    path = await asyncio.to_thread(reports.ensure_session, service(request).runs, session_id)
+    await record(
+        request, who, "functional_test.report_downloaded", ResourceScope(who.organization_id),
+        "functional_test_session", session_id, {"detailed": True},
+    )
+    return FileResponse(
+        path, media_type="application/pdf", filename=f"functional-testing-report-{session_id}.pdf",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
     )
