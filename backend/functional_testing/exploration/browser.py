@@ -13,15 +13,16 @@ from types import SimpleNamespace
 from ...app.config import ROOT
 from ...app.rbac import permissions as p
 from ..environment import EnvironmentFailed, child_environment, kill_tree, lines_of, spawn
-from ..planner import reference_criteria
+from ..grounding import Grounder, outcome_texts, split_feature
 from ..runner import BrowserLost, TimedOut, watcher
 from ..scenarios import PRIMARY_PROJECT, SUPER_USER_EMAIL, Refusal
-from .rules import succeeded
+from .rules import describe, succeeded
 
 # Collections holding bookkeeping or copies of what happened, not the application's records.
 BOOKKEEPING = re.compile(r"^(audit_logs|auth_sessions|counters|schema_metadata|spend_ledger|notifications|"
                          r"llm_requests|requirement_revisions|deletions|system\..*)$")
 ACCOUNTS = {"analyst": "analyst@example.test", "super_user": SUPER_USER_EMAIL}
+FIELDS = ("textbox", "combobox", "spinbutton", "searchbox", "checkbox", "radio")
 
 
 def pattern(template):
@@ -65,29 +66,60 @@ class Browser:
         self.events = []
         self.policy = SimpleNamespace(expected=[])
         self.watch = watcher(store, run["run_id"], clean, self.policy)
+        # Only the approved revision of a requirement of this project is authoritative.
         self.requirements = list(self.db.requirements.find(
             {"organization_id": self.org, "project_id": self.project, "status": "approved"},
-            {"_id": 0, "requirement_id": 1, "title": 1, "version": 1,
-             "template.criteria": 1, "acceptance_criteria": 1},
+            {"_id": 0, "requirement_id": 1, "title": 1, "version": 1, "status": 1,
+             "template.criteria": 1, "template.functional": 1, "template.workflow": 1,
+             "template.business.constraints": 1, "acceptance_criteria": 1},
         ).limit(100))
+        self.embedder, self.grounder, self.readable = None, None, {}
+
+    def may_read(self, actor):
+        """Whether the synthetic account holds ``requirements.read``, checked once for each account."""
+        if actor not in self.readable:
+            role = p.BUSINESS_ANALYST if actor == "analyst" else p.SUPER_USER
+            scope = p.PROJECT if role == p.BUSINESS_ANALYST else p.ORGANIZATION
+            account = self.db.accounts.find_one({"_id": ACCOUNTS[actor], "status": "active"}, {"account_id": 1})
+            grant = account and self.db.memberships.find_one({
+                "account_id": account["account_id"], "organization_id": self.org, "role_id": role,
+                "scope_type": scope, "scope_id": self.project if scope == p.PROJECT else self.org,
+                "current": True, "status": "active",
+            })
+            self.readable[actor] = bool(grant) and "requirements.read" in p.effective(
+                role, scope, grant.get("permissions") or (), grant.get("restricted_permissions") or ())
+        return self.readable[actor]
+
+    @staticmethod
+    def scene(page, item):
+        """What surrounds a control: the page or dialog heading and the labels of its form's fields."""
+        form = item["form"] if item else -1
+        fields = [c["name"] for c in page["controls"] if c["role"] in FIELDS and (form < 0 or c["form"] == form)]
+        return " ".join([page["heading"], *fields[:12]])
 
     def references(self, page, feature):
-        role = p.BUSINESS_ANALYST if page["actor"] == "analyst" else p.SUPER_USER
-        scope = p.PROJECT if role == p.BUSINESS_ANALYST else p.ORGANIZATION
-        account = self.db.accounts.find_one({"_id": ACCOUNTS[page["actor"]], "status": "active"}, {"account_id": 1})
-        if not account:
+        """The approved criteria that apply to one control, each with the signals that attached it.
+
+        Retrieved text is a scoped lead. It becomes an expectation only through a verbatim quote, and only
+        for a control whose own subject it concerns.
+        """
+        if not self.may_read(page["actor"]):
             return []
-        grant = self.db.memberships.find_one({
-            "account_id": account["account_id"], "organization_id": self.org, "role_id": role,
-            "scope_type": scope, "scope_id": self.project if scope == p.PROJECT else self.org,
-            "current": True, "status": "active",
-        })
-        if not grant or "requirements.read" not in p.effective(
-                role, scope, grant.get("permissions") or (), grant.get("restricted_permissions") or ()):
-            return []
-        # Retrieved text is a scoped lead. It becomes an expectation only through a verbatim quote.
-        rows = reference_criteria(page["heading"] + " " + feature, self.requirements, 3)
-        return self.clean.data([{**row, "text": row["text"][:300]} for row in rows])
+        if self.grounder is None:
+            self.grounder = Grounder(self.requirements, self.embedder)
+        name, context = split_feature(feature)
+        rows = self.grounder.ground(name, context, self.scene(page, describe(page).get(feature)), 3)
+        # The outcomes a criterion states are read from all of it, however much of it is kept.
+        return self.clean.data([{**row, "text": row["text"][:300], "outcomes": outcome_texts(row["text"])}
+                                for row in rows])
+
+    def page_references(self, page, features, limit=4):
+        """The criteria that apply to any of these controls, each with the controls it applies to."""
+        found = {}
+        for feature in features:
+            for row in self.references(page, feature):
+                found.setdefault((row["requirement_id"], row["ref"]), {**row, "applies_to": []})["applies_to"].append(feature)
+        return list(found.values())[:limit]
 
     def access(self, actor):
         """The synthetic account's permissions, at the organization and anywhere, and its projects."""
@@ -133,6 +165,7 @@ class Browser:
             "marks": {m: records_holding(held.get(m, set()), before[2]) for m in sorted(sent)},
             "changed": digest != before[1],
             "permission": self.unauthorized(requests, grants),
+            "affordance": self.offered(writes, grants),
             "scope": self.foreign(observed, projects),
             "consistency": self.inconsistent(observed),
         }
@@ -149,6 +182,21 @@ class Browser:
             found += [f"{request['method']} {request['path']} succeeded although the account does not hold "
                       f"{permission} for the {level}." for permission, level in needs
                       if permission not in held[level]]
+        return found
+
+    def offered(self, writes, held):
+        """Changes the page asked for that the server refused as forbidden. The page offered an action the
+        account may not perform. A route that declares its permission names the one the account lacks; one that
+        checks inside its handler (a creation by kind, a decision by outcome) is refused all the same."""
+        found = []
+        for write in writes:
+            if write.get("status") != 403:
+                continue
+            needs = next((needs for method, match, needs in self.routes
+                          if method == write["method"] and match.match(write["path"])), [])
+            missing = sorted({permission for permission, level in needs if permission not in held[level]})
+            cause = f"the account does not hold {', '.join(missing)}" if missing else "the server refused it for this account"
+            found.append(f"The page offered an action, but {write['method']} {write['path']} returned HTTP 403: {cause}.")
         return found
 
     def foreign(self, observed, projects):

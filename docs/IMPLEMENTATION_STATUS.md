@@ -1,5 +1,23 @@
 # Implementation status
 
+## Autonomous testing: requirements matched by relevance, outcomes fixed before the action, refused actions reported (18 December 2026, `feature/requirement-driven-testing`, not published)
+
+**Cause, from one recorded DeepSeek session** (`FTS-c2bd…`: 407 features found, 100 browser actions, 44 behaviour checks, 9 passed, 0 failed, 35 unverified, 1 suspected defect, 67,158 tokens).
+
+1. *Wrong requirement on a control.* BUG-1 applied a loan renewal criterion to a Save button: any approved criterion that shared one word with the control (the word "new") was attached, and a quotation was only checked against the criterion, never against the control it was said to describe.
+2. *Verdict not tied to the objective.* T094 passed under an objective written by the model, while the verdict came from a generic persistence check.
+3. *Unverified with no reason.* Nothing said what would have settled a test.
+4. *Offered but refused (T024, T041).* The client showed "New project" to roles without `projects.create`, and the requirement review page showed Approve, Reject, Rewrite, Reevaluate and Delete to roles without those permissions; the server answered 403.
+5. *Effort.* Navigation and unrelated controls were tried before the workflows a page exists for.
+
+**Changed.** Approved requirements are matched to a control by relevance (`grounding.py`): the words that name the control must be shared with the criterion's subject, semantic similarity counts only above fixed thresholds, and a generic interface word, a boilerplate word or one shared word attaches nothing. Retrieval uses the existing hybrid index (the project's approved revisions, the local embedder where it is cached, BM25 otherwise) and respects `requirements.read`. The outcomes a criterion states are read from it before the action; a quotation is accepted only if it belongs to a criterion grounded for that control. A test's objective is what its check establishes, and the model's wording is kept as its intent. A test the code can judge with a stated outcome passes only if that exact text appeared because of the action. Every unverified test records a reason (refused, no expectation, input not kept, no acceptance signal, inconclusive). A new rule, *Offered action*, reports any write the page sent that the server refused with HTTP 403, naming the missing permission when the route declares one, unless a requirement documents the refusal text and it appeared. The client now offers project creation, requirement approval, rejection, rewrite, reevaluation and deletion only to roles that hold the permission the server checks. Limits, spending and the disposable test copy are unchanged, and no limit was raised.
+
+**Measured** with real Edge on the disposable test copy, 100 actions and the loopback stand-in model, so no paid request (`python -m backend.tests.benchmark.efficiency`): 12 passed, 0 failed, 19 unverified (each with a reason), 26 pages reached, 39 model requests, about 50,400 estimated input tokens. The same run before the offered-action rule reached 10 passed and 20 unverified, three of them refused saves, and reported no defect; with the rule and the old client it found the three refused saves as suspected defects.
+
+**Checks.** The functional testing and role-permission suites against a scratch MongoDB: 121 passed (17 minutes). 18 new unit tests (relevance, outcomes, objectives, verdict gating, offered actions); the browser tests with planted defects, a healthy application and a bad model (3 passed). Frontend: 17 tests for creation and review actions, `tsc`, ESLint and the production build. `ruff check backend` passed.
+
+**Not verified:** any real model, so the effect on planning quality and cost with DeepSeek is unknown; the full backend suite and `scripts/check.ps1`.
+
 ## Autonomous exploration: budget spent on testable behaviour (18 December 2026, `feature/autonomous-functional-testing`, not published)
 
 **Cause, from two recorded runs on this workspace** (sessions `FTS-33bd…` and `FTS-e850…`). Every browser action cost one model request of about 2,560 input tokens (40 requests, 102,843 input tokens, stopped at the action limit; 45 requests, 116,455 of 120,000 tokens, stopped at the token limit). 36 of 40 and 39 of 45 actions set a filter, a sort box or a picker, and the pickers of one screen counted as new again on each of the four addresses that show it. Buttons with "register" or "submit" in their names ranked as changes although they only open pages. The generate workflow and the Super User role were never reached, and the permission checks were never chosen. Choosing from a list is a step, not a check, so both runs ended with 0 passed, 0 failed and 1 unverified.

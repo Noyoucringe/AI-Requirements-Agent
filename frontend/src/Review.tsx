@@ -52,6 +52,7 @@ import {
   type WorkflowStep,
   visibleNumber,
 } from "./api";
+import { canAnything, type Can } from "./access/model";
 import { ContextPicker, contextNames, useCatalog, type Context } from "./Projects";
 import { inProject } from "./scope";
 import { AuthoringChecklist, SectionsEditor, SectionsView } from "./TemplateTwo";
@@ -1438,12 +1439,15 @@ export function RequirementDetail({
   readOnly = false,
   onChanged,
   onBack,
+  can = canAnything,
 }: {
   item: RecordItem;
   catalog: Catalog;
   readOnly?: boolean;
   onChanged?: (deleted?: boolean) => void;
   onBack?: () => void;
+  /** Offers an action only where the person's role holds the permission the server checks. */
+  can?: Can;
 }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -1506,57 +1510,65 @@ export function RequirementDetail({
         <div className="dt-acts">
           {!readOnly && (
             <>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={!!busy || frozen}
-                onClick={() => void decide("approved")}
-              >
-                {busy === "approved" ? <span className="spin" aria-hidden /> : <Check aria-hidden />}
-                Approve
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={!!busy || frozen || item.status === "rejected"}
-                onClick={() => {
-                  setReason("");
-                  setError("");
-                  setRejecting(true);
-                }}
-              >
-                <X aria-hidden />
-                Reject
-              </button>
+              {can("requirements.approve") && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={!!busy || frozen}
+                  onClick={() => void decide("approved")}
+                >
+                  {busy === "approved" ? <span className="spin" aria-hidden /> : <Check aria-hidden />}
+                  Approve
+                </button>
+              )}
+              {can("requirements.reject") && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!!busy || frozen || item.status === "rejected"}
+                  onClick={() => {
+                    setReason("");
+                    setError("");
+                    setRejecting(true);
+                  }}
+                >
+                  <X aria-hidden />
+                  Reject
+                </button>
+              )}
               {!frozen && (
                 <>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={!!busy}
-                    onClick={() => setDrawer("rewrite")}
-                  >
-                    <Pencil aria-hidden />
-                    Rewrite
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={!!busy}
-                    onClick={() =>
-                      void run("reevaluate", async () => {
-                        await api(at("/reevaluation"), json(guard));
-                        onChanged?.();
-                      })
-                    }
-                  >
-                    {busy === "reevaluate" ? (
-                      <span className="spin" aria-hidden />
-                    ) : (
-                      <ScanSearch aria-hidden />
-                    )}
-                    Reevaluate
-                  </button>
+                  {can("requirements.rewrite") && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!!busy}
+                      onClick={() => setDrawer("rewrite")}
+                    >
+                      <Pencil aria-hidden />
+                      Rewrite
+                    </button>
+                  )}
+                  {can("requirements.reevaluate") && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!!busy}
+                      onClick={() =>
+                        void run("reevaluate", async () => {
+                          await api(at("/reevaluation"), json(guard));
+                          onChanged?.();
+                        })
+                      }
+                    >
+                      {busy === "reevaluate" ? (
+                        <span className="spin" aria-hidden />
+                      ) : (
+                        <ScanSearch aria-hidden />
+                      )}
+                      Reevaluate
+                    </button>
+                  )}
                 </>
               )}
             </>
@@ -1570,7 +1582,7 @@ export function RequirementDetail({
             <History aria-hidden />
             History
           </button>
-          {!readOnly && (
+          {!readOnly && can("requirements.delete") && (
             <>
               <span className="grow" />
               <button
@@ -1977,6 +1989,7 @@ export function Review({
   setSid,
   context,
   onContext,
+  can = canAnything,
 }: {
   approved: boolean;
   /** List the project's rejected requirements instead of reviewing an analysis. */
@@ -1985,6 +1998,7 @@ export function Review({
   setSid: (v: string) => void;
   context: Context;
   onContext: (c: Context) => void;
+  can?: Can;
 }) {
   const { catalog } = useCatalog();
   const archive = approved || rejected;
@@ -2177,16 +2191,18 @@ export function Review({
                 ))}
               </select>
             </div>
-            <button
-              type="button"
-              className="btn"
-              aria-label="Delete analysis session"
-              disabled={busy || !session || running}
-              onClick={() => setRemoving(true)}
-            >
-              <Trash2 aria-hidden />
-              Delete analysis
-            </button>
+            {can("requirements.delete") && (
+              <button
+                type="button"
+                className="btn"
+                aria-label="Delete analysis session"
+                disabled={busy || !session || running}
+                onClick={() => setRemoving(true)}
+              >
+                <Trash2 aria-hidden />
+                Delete analysis
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -2343,6 +2359,7 @@ export function Review({
               key={current.requirement_id + "-" + current.version + "-" + current.status}
               item={current}
               catalog={catalog}
+              can={can}
               onBack={() => setDetail(false)}
               onChanged={(deleted) => {
                 if (deleted) {
@@ -2372,6 +2389,7 @@ export function Review({
               key={current.requirement_id + "-" + current.version + "-" + current.status}
               item={current}
               catalog={catalog}
+              can={can}
               onChanged={() => {
                 setSelected("");
                 refresh();

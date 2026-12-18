@@ -586,6 +586,7 @@ function AppShell({
               setSid={setSid}
               context={ctx}
               onContext={setContext}
+              can={can}
             />
           )}
           {page === "history" && (

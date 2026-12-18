@@ -71,6 +71,9 @@ class Diagnosis(Strict):
     evidence: str = Field(max_length=12)
 
 
+# What the worker establishes outside the browser, from permission, scope and storage records.
+VIOLATIONS = ("permission", "scope", "consistency", "affordance")
+
 # Trusted invariants, independent of model judgments and of text in the page.
 RULES = {
     "permission": ("Permission declared on the route", "An account without the permission is refused."),
@@ -81,6 +84,7 @@ RULES = {
     "phantom": ("Success message", "Success is reported only after the change was sent to the server."),
     "rejected": ("Success message", "A change the server refused is not reported as successful."),
     "requirement": ("Approved criterion", "The quoted outcome is visible after the action."),
+    "affordance": ("Offered action", "An action the page offers to an account is one the account may perform."),
     "deny": ("Organization-level authorization", "A project-only account receives HTTP 403."),
     "invalid": ("HTML field constraints", "An invalid submission is rejected without a successful write."),
     "save": ("Form submission", "A submitted value is stored exactly once and reported truthfully."),
@@ -103,6 +107,7 @@ FIXES = {
     "phantom": "Send the change to the server and report success only from its response.",
     "rejected": "Show the server's refusal instead of a success message.",
     "requirement": "Compare the behaviour with the quoted criterion, then correct whichever is wrong.",
+    "affordance": "Hide or disable the action for accounts without the permission the server enforces.",
     "deny": "Enforce the declared organization permission in the request handler.",
     "invalid": "Apply the declared constraints before accepting or saving the form.",
     "link": "Check the link target and the route serving it.",
@@ -110,10 +115,10 @@ FIXES = {
     "server": "Correlate the failing request with the server log and handle the error.",
 }
 CRITICAL = frozenset({"permission", "scope", "deny"})
-MINOR = frozenset({"link", "requirement"})
+MINOR = frozenset({"link", "requirement", "affordance"})
 # Safe to repeat from a reloaded page to see whether the same symptom happens again.
 REPRODUCIBLE = frozenset({"runtime", "server", "permission", "scope", "consistency", "persist", "duplicate",
-                          "phantom", "rejected", "deny", "invalid"})
+                          "phantom", "rejected", "deny", "invalid", "affordance"})
 
 # Controls that are only repeated or offered again with care.
 DESTRUCTIVE = re.compile(r"\b(delete|remove|revoke|deactivate|suspend|retire)\b", re.I)
@@ -368,7 +373,7 @@ def evaluate(option, before, after, events, facts):
             return "failed", "link", f"{event['path']} returned HTTP {event['status']}."
     if after["error"]:
         return "blocked", rule, after["error"]
-    for violation in ("permission", "scope", "consistency"):
+    for violation in VIOLATIONS:
         if facts.get(violation):
             return "failed", violation, facts[violation][0]
     writes = facts.get("writes", [])
@@ -439,16 +444,21 @@ def evaluate(option, before, after, events, facts):
     return "unverified", rule, (messages or " · ".join([identity(after), *changes]))[:350]
 
 
-def check_expectation(expect, references, before, after):
+def check_expectation(expect, references, before, after, allowed=None):
     """Test a model-proposed expectation against the screen, only if its quote really is in the
-    referenced approved criterion. Returns (verdict, quote details) or None when it is unsupported.
+    referenced approved criterion and the criterion applies to the control that was used. Returns
+    (verdict, quote details) or None when it is unsupported.
 
+    ``allowed`` holds the (requirement, criterion) pairs grounded for that control. A model may quote
+    any criterion it was shown, but one that concerns something else says nothing about this action.
     ``met`` needs the text to have appeared through this action. ``unmet`` means it is not there.
     Neither establishes that the model read the criterion correctly.
     """
     if not expect or not 0 < expect["ref"] <= len(references):
         return None
     reference = references[expect["ref"] - 1]
+    if allowed is not None and (reference["requirement_id"], reference["ref"]) not in allowed:
+        return None
     norm = lambda value: " ".join(value.split()).casefold()  # noqa: E731
     quote, wanted = norm(expect["quote"]), norm(expect["text"])
     if quote not in norm(reference["text"]) or wanted not in quote:
@@ -460,3 +470,13 @@ def check_expectation(expect, references, before, after):
         # A long page is only partly read, so nothing can be said to be missing from it.
         return None if len(after.get("text", "")) >= 3900 else ("unmet", detail)
     return ("met" if wanted not in shown(before) else "uninformative"), detail
+
+
+def stated_outcome(outcomes, before, after):
+    """The first outcome an approved criterion states that this action put on screen, or None. An outcome is
+    an exact text fixed before the action; it counts only if it was not already shown, so a label that is
+    always there proves nothing. Nothing is said of an outcome that is absent: a person judges that."""
+    norm = lambda value: " ".join(value.split()).casefold()  # noqa: E731
+    shown = lambda page: norm(" ".join([page.get("text", ""), *page.get("messages", [])]))  # noqa: E731
+    now, then = shown(after), shown(before)
+    return next((row for row in outcomes if norm(row["text"]) in now and norm(row["text"]) not in then), None)

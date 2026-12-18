@@ -79,6 +79,9 @@ class FunctionalTests:
         self.cancels = {}  # run_id or session_id -> threading.Event, for unfinished work
         self.admission = asyncio.Lock()  # a run and a session are never admitted at the same moment
         self.task = self.current = self._planner = self._investigator = self.ledger = None
+        # The application's own embedding model, shared once the application has created it: requirement
+        # retrieval for testing uses the same ranking as the rest of the application.
+        self.embedder = None
         self.investigating = set()  # run_ids being investigated now
         self.investigation = None  # (session_id, task) of the investigation a session is waiting for
         self.closing = False

@@ -76,6 +76,7 @@ async def explore(service, session, cancel):
             stack.push_async_callback(asyncio.to_thread, target.close)
             browser = await asyncio.to_thread(Browser, target, store, run, folder, Redactor(password),
                                               cancel, deadline, cfg.functional_tests_slow_mo_ms)
+            browser.embedder = service.embedder
             browser.check()
             await asyncio.to_thread(browser.__enter__)
             stack.push_async_callback(asyncio.to_thread, browser.__exit__, None, None, None)

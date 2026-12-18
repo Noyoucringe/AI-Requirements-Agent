@@ -3,6 +3,7 @@
 import asyncio
 import re
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from typing import TypedDict
 
@@ -11,10 +12,12 @@ from langsmith import tracing_context
 
 from ...app.models import Problem
 from ..diagnostics import EXPECTED, OK, classify, what
+from ..grounding import outcomes
 from .rules import (
     CRITICAL,
     DESTRUCTION,
     DESTRUCTIVE,
+    ENTRY,
     EXPERIMENT,
     FAILURE,
     FIXES,
@@ -24,6 +27,7 @@ from .rules import (
     RULES,
     TRAVEL,
     VIEW,
+    VIOLATIONS,
     Diagnosis,
     Plan,
     check_expectation,
@@ -34,6 +38,7 @@ from .rules import (
     options,
     place,
     signature,
+    stated_outcome,
 )
 
 # The only ways a run that was not stopped ends without something left unsaid.
@@ -51,7 +56,8 @@ CHOSEN_BY = {"model": "chosen by the model", "plan": "planned by the model", "co
 # Why code takes these steps itself, shown as the test's objective.
 ROUTINE = {"read": "Confirm the account is refused: {}", "inspect": "Compare the project list with the memberships",
            "return": "Finish the untried actions: {}", "switch": "Explore the other role's workspace: {}",
-           "dismiss": "Close the dialog", "view": "Check that the view still works: {}"}
+           "dismiss": "Close the dialog", "view": "Check that the view still works: {}",
+           "workflow": "Fill in what the form needs: {}", "send": "Send the completed form: {}"}
 
 
 class State(TypedDict, total=False):
@@ -133,7 +139,7 @@ def fingerprint(rule, actual):
     route = re.search(r"\b(?:GET|POST|PUT|PATCH|DELETE) /\S+", text)
     if route and rule in ("permission", "deny"):  # one endpoint answering without authorization, however found
         return "access", route[0]
-    if route and rule == "rejected":  # one refusal the page ignores, whatever message it shows with it
+    if route and rule in ("rejected", "affordance"):  # one refusal, whatever control or message shows it
         return rule, route[0]
     return rule, re.sub(r"\s+", " ", text)[:220]
 
@@ -151,7 +157,7 @@ def unreported(defects, events, facts):
         return False
 
     facts = dict(facts, **{rule: [text for text in facts.get(rule, []) if fingerprint(rule, text) not in known]
-                           for rule in ("permission", "scope", "consistency")})
+                           for rule in VIOLATIONS})
     return [event for event in events if not seen(event)], facts
 
 
@@ -188,10 +194,47 @@ def criterion_applies(option, detail):
     return option["tool"] in ("click", "submit", "toggle", "select", "navigate")
 
 
+def opened_view(before, after):
+    """What a click that changed nothing else opened: another page, a dialog, or nothing."""
+    if after["path"] != before["path"]:
+        return f"Opened {after['path']}."
+    if after["modal"] and not before["modal"]:
+        return f"Opened the dialog \"{after['heading']}\"."
+    return ""
+
+
 def only_navigated(option, before, after, status, facts):
-    """A button that just opened another page declares nothing to compare with: navigation, not a check."""
+    """A button that just opened another page or a dialog declares nothing to compare with: it is the
+    way into a workflow, navigation and not a check."""
     return (status == "unverified" and option["tool"] == "click" and not may_claim(option)
-            and not facts.get("writes") and after["path"] != before["path"])
+            and not facts.get("writes") and bool(opened_view(before, after)))
+
+
+PERMISSION_REFUSAL = re.compile(r"\b(permission|not allowed|not authori[sz]ed|forbidden|access denied)\b", re.I)
+
+
+def why_unverified(option, observed, facts):
+    """(code, text): why no verdict could be reached, in words that say what would settle it."""
+    refused = any(w.get("status") == 403 for w in facts.get("writes", []))
+    if refused or any(PERMISSION_REFUSAL.search(m) for m in observed["messages"]):
+        return "refused", "The server refused the action for this account, so its outcome could not be observed."
+    rule = option["rule"]
+    if rule == "unknown":
+        return "no_expectation", ("No approved criterion, declared constraint or documented rule covers this "
+                                  "control, so there is nothing to compare its effect with.")
+    if rule in ("fill", "select", "toggle"):
+        return "input_not_kept", "The control did not keep or show the input in the expected way."
+    if rule == "invalid":
+        return "no_acceptance_signal", "A request succeeded, but nothing shows that the invalid input was accepted."
+    return "inconclusive", "The evidence available does not show whether the expected outcome occurred."
+
+
+def established(option):
+    """What a test establishes, in the words of the check that gives its verdict. The model's own wording
+    is kept apart as its intent: a verdict is never reported against an objective nothing checked."""
+    if option["rule"] == "unknown":
+        return f"Observe {label(option)}. No expected outcome is established."
+    return f"{option['source']}: {label(option)}"
 
 
 def reproduction_steps(history, start):
@@ -377,8 +420,8 @@ class Explorer:
         return {"choices": choices, "frontier": frontier}
 
     async def ground(self, s):
-        names = " ".join(o["feature"] for o in self.worth_asking(s)[:8])
-        refs = await asyncio.to_thread(self.browser.references, s["page"], names)
+        features = [o["feature"] for o in self.worth_asking(s)[:8]]
+        refs = await asyncio.to_thread(self.browser.page_references, s["page"], features)
         return {"references": refs}
 
     def worth_asking(self, s):
@@ -389,6 +432,22 @@ class Explorer:
     def unseen_role(self, s):
         seen = {row["actor"] for row in s["frontier"].values()}
         return next((o for o in s["choices"] if o["tool"] == "switch" and o["args"]["actor"] not in seen), None)
+
+    def workflow_step(self, s):
+        """The next step of a form being completed: fill in what it needs, then send it. These are the
+        steps the page exists for, and they need no decision, so code takes them before anything else."""
+        page, choices, history = s["page"], s["choices"], s["history"]
+        selected = {tuple(row["signature"][:2]) for row in history if row["tool"] == "select"}
+        entries = [o for o in choices if o["tool"] in ("fill", "select", "toggle") and o["tier"] == ENTRY
+                   and not (o["tool"] == "select" and tuple(signature(page, o)[:2]) in selected)]
+        if entries:
+            return self.routine(entries[0], "workflow")
+        last = history[-1] if history else None
+        if last and last["tool"] in ("fill", "select", "toggle") and last["role"] == page["actor"] and not last["stale"]:
+            sends = [o for o in choices if o["tool"] == "submit" and o["rule"] in ("save", "invalid")]
+            if sends:
+                return self.routine(sends[0], "send")
+        return None
 
     def routine(self, option, kind=""):
         """A step that needs no decision: a fixed check, or moving to where untried actions are."""
@@ -406,6 +465,12 @@ class Explorer:
             for i, step in enumerate(agenda):
                 if option := matching(choices, step):
                     return {**step, "option": option, "by": "plan"}, agenda[i + 1:]
+            agenda = []
+        # Where an approved criterion applies, the model plans first so that it can quote what it expects.
+        # Otherwise the work a page exists for is done before anything else, with no request.
+        grounded = bool(s["references"]) and s.get("planned") != identity(page)
+        if not grounded and (workflow := self.workflow_step(s)):
+            return workflow, agenda
         here = self.worth_asking(s)
         # A way back to real work, in this role before the other one.
         back = min((o for o in choices if o["tool"] == "return" and o["tier"] is not None), default=None,
@@ -533,14 +598,18 @@ class Explorer:
         proposal = s["proposal"]
         intent = "Check " + option["source"] if option["rule"] != "unknown" else "Explore an unverified control"
         tid = f"T{len(s['tests']) + 1:03d}"
+        references = await asyncio.to_thread(self.browser.references, page, option["feature"])
         test = {
             "id": tid, "feature": option["feature"], "page": identity(page), "role": page["actor"],
             "area": area(page, option["tool"], option.get("chrome")),
-            "objective": proposal["objective"], "expected": option["expected"], "source": option["source"],
+            "objective": proposal["objective"] if proposal["by"] in ("code", "replay") else established(option),
+            "intent": proposal["objective"] if proposal["by"] in ("model", "plan") else "",
+            "expected": option["expected"], "source": option["source"],
             "assertion": option["rule"], "action": label(option), "status": "running", "actual": "",
             "kind": "navigation" if option["tool"] in TRAVEL else
                     "input" if option["tool"] in ("fill", "select") else "test",
-            "references": await asyncio.to_thread(self.browser.references, page, option["feature"]),
+            "references": references,
+            "outcomes": outcomes(references),
             "preconditions": f"Synthetic {page['actor']} at {page['path']} · {page['heading']}",
             "invariants": [RULES["runtime"][1], RULES["server"][1]],
             "before": page["screenshot"], "diagnostics": {}, "screenshots": [], "reproductions": 0,
@@ -603,6 +672,10 @@ class Explorer:
         events, facts = s["events"], s["facts"]
         if not s["repeating"]:  # a fault already reported must not hide what this action itself does
             events, facts = unreported(s["defects"], events, facts)
+        # What the approved criteria for this control said, before it was used, the screen would show.
+        stated = None if s["repeating"] else stated_outcome(test["outcomes"], s["page"], observed)
+        if stated and facts.get("affordance"):  # the requirement documents the refusal the page showed
+            facts = {**facts, "affordance": []}
         status, rule, actual = evaluate(s["option"], s["page"], observed, events, facts)
         result = {"status": status, "rule": rule, "actual": actual}
         defects = s["defects"]
@@ -610,10 +683,12 @@ class Explorer:
         if not s["repeating"]:
             test.update(status=status, actual=actual, checked=rule)
             if only_navigated(s["option"], s["page"], observed, status, facts):
-                test.update(kind="navigation", actual=f"Opened {observed['path']}. No destination is declared to compare with.")
+                test.update(kind="navigation",
+                            actual=f"{opened_view(s['page'], observed)} No destination is declared to compare with.")
             # A planned step quotes the criteria it was planned with.
             references = s["proposal"].get("references", s["references"])
-            checked = check_expectation(history[-1]["expect"], references, s["page"], observed)
+            applies = {(r["requirement_id"], r["ref"]) for r in test["references"]}
+            checked = check_expectation(history[-1]["expect"], references, s["page"], observed, applies)
             if checked:
                 outcome, detail = checked
                 test["expectation"] = {**detail, "result": outcome}
@@ -624,8 +699,17 @@ class Explorer:
                 elif (outcome == "unmet" and status != "failed" and criterion_applies(s["option"], detail)
                       and not explains_absence(s["events"], observed)):
                     defects = self.requirement_finding(s, test, detail)
+            # The criteria grounded for this control named a text before it was used, and it appeared.
+            if stated and test["status"] == "unverified" and test["kind"] != "navigation" and not test.get("defect"):
+                said = (f"\"{stated['text']}\" appeared, as {stated['requirement_id']} {stated['ref']} "
+                        f"v{stated['version']} states.")
+                test.update(status="passed", checked="requirement", actual=said, expectation={**stated, "result": "met"})
+                result = {"status": "passed", "rule": "requirement", "actual": said}
         else:
             test.update(reproductions=1, reproduction=result)
+        if test["status"] == "unverified" and not s["repeating"]:
+            code, text = why_unverified(s["option"], observed, facts)
+            test.update(reason_code=code, reason=text)
         history[-1]["result"] = result
         await self.step(history, result["status"], actor)
         return {"result": result, "tests": s["tests"], "history": history, "defects": defects, "errors": errors}
@@ -754,6 +838,9 @@ class Explorer:
                 "pages": [{"page": key, "open": len(untried(value, {tuple(h["signature"]) for h in history}))}
                           for key, value in s.get("frontier", {}).items()],
                 "page": identity(page) if page else "", "remaining": self.budget(s), "counts": counts(tests),
+                "reasons": dict(Counter(t["reason_code"] for t in tests
+                                        if t["status"] == "unverified" and t.get("kind", "test") == "test"
+                                        and t.get("reason_code"))),
                 "elapsed": round(self.cfg.functional_tests_timeout_seconds - self.budget(s)["seconds"], 1),
                 "usage": self.usage.totals(),
                 "cancelled": self.browser.cancel.is_set(), "reason": reason or s.get("reason", ""),

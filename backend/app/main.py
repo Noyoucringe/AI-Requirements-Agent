@@ -120,6 +120,8 @@ def make_app(cfg=None, provider=None, verifier=None):
         app.state.jobs = jobs
         functional = FunctionalTests(store, provider) if cfg.functional_tests_enabled else None
         app.state.functional = functional
+        if functional:
+            functional.embedder = jobs.retriever.embedder
         try:
             app.state.migration = await store.setup(migrate)
             provider.ledger = Ledger(store.db, cfg.llm_spend_allowance_usd)

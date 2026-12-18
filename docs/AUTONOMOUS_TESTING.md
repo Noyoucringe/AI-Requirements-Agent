@@ -37,7 +37,7 @@ The LangGraph definition, its conditional edges, state and nodes are in
 | Nodes | Work and routing |
 |---|---|
 | initialize → observe | Start counters, sign the synthetic analyst in, read the first page. A page that fails while loading is reported and reloaded once. |
-| discover → understand → ground | Add what this page shows to the inventory, drop actions already tried, and fetch up to three related approved criteria. |
+| discover → understand → ground | Add what this page shows to the inventory, drop actions already tried, and ground the approved criteria that concern the page's own controls (see *Requirements and expectations*). |
 | select | Finish on a limit, on replay completion, or when no untried safe action remains on any page reached. |
 | generate → plan → validate | Take the next routine or already planned step, or ask the model for a short plan of this page. A reply without a usable step is asked for once more, then the run stops. |
 | execute → observe_result → verify | Run exactly that action, read the screen, network, console and storage, and let code assign the verdict. |
@@ -69,6 +69,29 @@ the same dialog whichever page opened it. A control of the navigation frame (`na
 or the page banner) is tried once per role, and so is a button that asks for no change and is tied to no
 row or form. The live view says for each objective whether the model chose it or it was a routine step.
 
+## Requirements and expectations
+
+Retrieval is scoped to the approved requirements of the project under test and to the reader's
+`requirements.read` permission, and uses the application's own ranking: BM25 on terms plus the local
+embedding model (when it is installed), combined by reciprocal rank fusion
+([grounding.py](../backend/functional_testing/grounding.py)). Ranking alone attaches nothing. A criterion is
+attached to a control only when the control's own subject words (interface words such as *new*, *save* or
+*close* excluded on both sides) overlap the criterion's, or the embeddings agree closely. Each attachment
+keeps the signals that justified it and the requirement revision it came from. One requirement is therefore
+not attached to every button of a page because a word such as "new" occurs in both.
+
+Before a control is used, the exact texts its criteria say the screen shows (the quoted phrases of the
+"then" clause) are recorded on the test as its expected outcomes. After the action they are compared with
+the screen. A text that was not there before and now is makes an otherwise unverified test **passed** by
+requirement. A text that is absent decides nothing by itself.
+
+A model may still quote a criterion, but only one that was grounded for the control it used. A test's
+*objective* is what its check establishes; the model's own words are kept apart as its *intent*, so a
+verdict is never reported against an objective that nothing checked.
+
+Every unverified test says why: no expected outcome exists for the control, the server refused the action
+for the account, the input was not kept, or the evidence is inconclusive. These are reasons, not passes.
+
 ## Who decides what
 
 The model receives the page's text and field names, the actions worth choosing between (at most 24), the
@@ -85,6 +108,7 @@ found again in storage.
 | Uncaught exception, server error, broken link | A browser exception, a 5xx response or a 404/410 document during the action |
 | Permission not enforced | A successful request to a route whose declared permission the account does not hold |
 | Records of another project | A response record whose project the account is not a member of |
+| Offered action refused | A write the page itself sent was refused with HTTP 403 for the signed-in account, unless an applying approved criterion documents that refusal and its text is shown |
 | Wrong data returned | A name or title in a response differs from the stored record it identifies. Records listed inside another record are not compared |
 | Saved but not stored | The change was acknowledged and no stored record holds the typed value |
 | Duplicate records | One submission created two or more records holding its value |
@@ -94,6 +118,7 @@ found again in storage.
 
 - **Confirmed**: the same symptom happened again after a reload.
 - **Suspected**: seen once, or resting on the model's choice of criterion.
+- **Offered action refused** (minor): the page offered an account something the server then refused, so the page and the server disagree about what the role may do.
 - **Expected refusal**: a 401/403/validation response the rules expect. Listed under errors, not as a defect.
 - **Unverified**: nothing independent says what should happen. This is undocumented behaviour, not a pass.
 
