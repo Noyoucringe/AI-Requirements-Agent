@@ -78,6 +78,21 @@ export function holdsAny(held: Set<string>, anyOf?: string[]) {
   return !anyOf?.length || anyOf.some((p) => held.has(p));
 }
 
+/**
+ * Whether a screen may offer an action. Offering is a courtesy only: the server checks every
+ * request again, so a refusal should never be the first sign that an action is not the person's.
+ */
+export type Can = (permission: string) => boolean;
+
+/** For a screen no workspace limits (local mode): everything is offered and the server decides. */
+export const canAnything: Can = () => true;
+
+/** Offers an action only when the person's role holds its permission. `limited` is false outside a workspace. */
+export const canOffer =
+  (held: Set<string>, limited: boolean): Can =>
+  (permission) =>
+    !limited || held.has(permission);
+
 export function useAccessMe() {
   const [me, setMe] = useState<AccessMe | null>(null);
   const [error, setError] = useState("");
