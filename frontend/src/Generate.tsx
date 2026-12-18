@@ -36,7 +36,8 @@ import {
   visibleNumber,
   type Session,
 } from "./api";
-import { ContextPicker, useCatalog, type Context } from "./Projects";
+import { canAnything, type Can } from "./access/model";
+import { ContextPicker, creating, useCatalog, type Context } from "./Projects";
 import { inProject } from "./scope";
 import { Note, PageHeader, Panel, Soon, Status } from "./ui";
 import { Voice } from "./Voice";
@@ -145,6 +146,7 @@ export function Generate({
   onReview,
   onSettings,
   onCreateProject,
+  can = canAnything,
 }: {
   prefs: Prefs | null;
   context: Context;
@@ -153,6 +155,8 @@ export function Generate({
   onReview: (id: string) => void;
   onSettings?: () => void;
   onCreateProject?: () => void;
+  /** Creating a project, feature or release is offered only to someone who may do it. */
+  can?: Can;
 }) {
   const { catalog } = useCatalog();
   const validContext = Object.values(association).every(Boolean);
@@ -414,10 +418,12 @@ export function Generate({
         title="AI-Assisted Setup"
         description="Combine documents, spreadsheets, recordings and written context, then generate traceable requirements for review."
         actions={
-          <button type="button" className="btn" onClick={onCreateProject}>
-            <Plus aria-hidden />
-            Create New Project
-          </button>
+          can(creating.projects) && (
+            <button type="button" className="btn" onClick={onCreateProject}>
+              <Plus aria-hidden />
+              Create New Project
+            </button>
+          )
         }
       />
       <Panel
@@ -429,6 +435,7 @@ export function Generate({
           value={association}
           onChange={onContext}
           create
+          can={can}
           disabled={busy || recording}
         />
       </Panel>

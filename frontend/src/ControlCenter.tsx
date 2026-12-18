@@ -15,8 +15,9 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
+import { canAnything, type Can } from "./access/model";
 import type { Page } from "./api";
-import { emptyContext, figure, useAccess, useCatalog, type Context } from "./Projects";
+import { creating, emptyContext, figure, useAccess, useCatalog, type Context } from "./Projects";
 import { Empty, Note, PageHeader, Panel, Soon, Spinner, Status } from "./ui";
 
 type Action = { tone: string; icon: LucideIcon; title: string; text: string; act: string; run: () => void };
@@ -25,10 +26,13 @@ export function ControlCenter({
   go,
   openProject,
   startIn,
+  can = canAnything,
 }: {
   go: (p: Page) => void;
   openProject: (id: string) => void;
   startIn: (c: Context) => void;
+  /** Creating a project is offered only to someone who may do it. */
+  can?: Can;
 }) {
   const { catalog, error, loading, reload } = useCatalog();
   const access = useAccess();
@@ -126,10 +130,12 @@ export function ControlCenter({
         ))}
       </section>
       <section className="panel qa" aria-label="Quick actions">
-        <button type="button" className="btn primary" onClick={() => go("projects")}>
-          <Plus aria-hidden />
-          Create New Project
-        </button>
+        {can(creating.projects) && (
+          <button type="button" className="btn primary" onClick={() => go("projects")}>
+            <Plus aria-hidden />
+            Create New Project
+          </button>
+        )}
         <button type="button" className="btn" onClick={() => go("generate")}>
           <Sparkles aria-hidden />
           Generate Requirements
@@ -210,13 +216,17 @@ export function ControlCenter({
               icon={FolderKanban}
               title="No projects yet"
               action={
-                <button type="button" className="btn primary" onClick={() => go("projects")}>
-                  <Plus aria-hidden />
-                  Create New Project
-                </button>
+                can(creating.projects) && (
+                  <button type="button" className="btn primary" onClick={() => go("projects")}>
+                    <Plus aria-hidden />
+                    Create New Project
+                  </button>
+                )
               }
             >
-              Create a project, then add its features and releases.
+              {can(creating.projects)
+                ? "Create a project, then add its features and releases."
+                : "Ask an administrator to create a project or to give you access to one."}
             </Empty>
           ) : (
             <div className="tbl-wrap">

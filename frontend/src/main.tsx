@@ -30,7 +30,7 @@ import {
   type Page,
   type Prefs,
 } from "./api";
-import { permissionsOf, projectIdsForRole, useAccessMe, type AccessMe } from "./access/model";
+import { canOffer, permissionsOf, projectIdsForRole, useAccessMe, type AccessMe } from "./access/model";
 import { PendingAccess } from "./access/PendingAccess";
 import { ArrivalToast, NotificationBell, useNotifications, type NotificationRow } from "./notifications/Notifications";
 import { ACCOUNT_KEY, forgetPreviousAccount } from "./access/session";
@@ -192,6 +192,9 @@ function AppShell({
   const resolved = workspaceMode && me ? resolveRoute(me, sameAccount ? route : null) : null;
   const pageDef = resolved?.def.pages.find((p) => p.key === resolved.page);
   const held = permissionsOf(me, resolved?.role ?? "");
+  // What this screen may offer: only what the workspace's role holds. Outside a workspace (local
+  // mode) nothing limits it, and the server still decides every request.
+  const can = canOffer(held, !!resolved);
   const scopedIds = projectIdsForRole(me, resolved?.role ?? "");
   const page: Page | "workspace" = resolved ? (pageDef?.native ?? "workspace") : legacyPage;
   useEffect(() => {
@@ -523,6 +526,7 @@ function AppShell({
           )}
           {page === "control" && (
             <ControlCenter
+              can={can}
               go={go}
               openProject={(id) => {
                 setContext({ ...emptyContext, project_id: id });
@@ -537,6 +541,7 @@ function AppShell({
           {page === "projects" && (
             <Projects
               content={!resolved || held.has("requirements.read")}
+              can={can}
               selected={ctx.project_id}
               onSelect={(id) => setContext(id === ctx.project_id ? ctx : { ...emptyContext, project_id: id })}
               onRemoved={(kind, id) =>
@@ -569,6 +574,7 @@ function AppShell({
               }}
               onSettings={() => go("settings")}
               onCreateProject={() => go("projects")}
+              can={can}
             />
           </div>
           {(page === "review" || page === "approved" || page === "rejected") && (

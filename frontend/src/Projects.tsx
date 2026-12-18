@@ -22,6 +22,7 @@ import {
   visibleNumber,
   type Session,
 } from "./api";
+import { canAnything, type Can } from "./access/model";
 import { AlignmentBar, Drawer, Empty, Note, PageHeader, Panel, Status, useToast } from "./ui";
 
 export type Context = { project_id: string; feature_id: string; release_id: string };
@@ -31,6 +32,12 @@ export type Catalog = Record<Kind, CatalogEntry[]>;
 const kinds: Kind[] = ["projects", "features", "releases"];
 const keys = { projects: "project_id", features: "feature_id", releases: "release_id" } as const;
 const labels = { projects: "Project", features: "Feature", releases: "Release" };
+/** What the server asks for before it creates one: a feature or release is saved as an update of its project. */
+export const creating: Record<Kind, string> = {
+  projects: "projects.create",
+  features: "projects.update",
+  releases: "projects.update",
+};
 const empty: Catalog = { projects: [], features: [], releases: [] };
 
 /** A figure the server withheld (no permission to read it) is shown as a dash, never as zero. */
@@ -296,6 +303,7 @@ export function ContextPicker({
   create = false,
   disabled = false,
   requireProject = false,
+  can = canAnything,
 }: {
   value: Context;
   onChange: (v: Context) => void;
@@ -304,6 +312,8 @@ export function ContextPicker({
   disabled?: boolean;
   /** Project-specific views: there is no "All projects" choice. */
   requireProject?: boolean;
+  /** The "New …" actions are offered only for what the person may create. */
+  can?: Can;
 }) {
   const { catalog, error } = useCatalog();
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -345,19 +355,21 @@ export function ContextPicker({
                   </option>
                 ))}
               </select>
-              {(manage || create) && (
+              {(manage || create) && (can(creating[kind]) || (manage && selected)) && (
                 <div className="row gap-sm">
-                  <button
-                    type="button"
-                    className="linkbtn ctx-new"
-                    disabled={locked}
-                    onClick={() =>
-                      setEditing({ kind, name: "", description: "", project_id: value.project_id })
-                    }
-                  >
-                    <Plus aria-hidden />
-                    New {labels[kind].toLowerCase()}
-                  </button>
+                  {can(creating[kind]) && (
+                    <button
+                      type="button"
+                      className="linkbtn ctx-new"
+                      disabled={locked}
+                      onClick={() =>
+                        setEditing({ kind, name: "", description: "", project_id: value.project_id })
+                      }
+                    >
+                      <Plus aria-hidden />
+                      New {labels[kind].toLowerCase()}
+                    </button>
+                  )}
                   {manage && selected && (
                     <button
                       type="button"
@@ -463,7 +475,8 @@ function ChildTable({
   rows: CatalogEntry[];
   onEdit: (row: CatalogEntry) => void;
   onDelete: (row: CatalogEntry) => void;
-  onNew: () => void;
+  /** Absent when the person may not create one: the action is then not offered. */
+  onNew?: () => void;
 }) {
   const label = labels[kind];
   return (
@@ -475,10 +488,12 @@ function ChildTable({
           : "Releases belong to this project; any feature can be delivered in any release."
       }
       actions={
-        <button className="btn sm" onClick={onNew}>
-          <Plus aria-hidden />
-          New {label.toLowerCase()}
-        </button>
+        onNew && (
+          <button className="btn sm" onClick={onNew}>
+            <Plus aria-hidden />
+            New {label.toLowerCase()}
+          </button>
+        )
       }
       bodyClass="tbl-wrap"
     >
@@ -526,7 +541,7 @@ function ChildTable({
         </table>
       ) : (
         <Empty icon={Folder} title={"No " + label.toLowerCase() + "s yet"}>
-          Create one to use it as generation context.
+          {onNew ? "Create one to use it as generation context." : "Ask an administrator to add one."}
         </Empty>
       )}
     </Panel>
@@ -666,9 +681,12 @@ export function Projects({
   onGenerate,
   onReview,
   content = true,
+  can = canAnything,
 }: {
   /** False for an administrator without content access: metadata and lifecycle only. */
   content?: boolean;
+  /** The "Create" and "New" actions are offered only for what the person may create. */
+  can?: Can;
   selected: string;
   onSelect: (id: string) => void;
   /** A feature or release was deleted; pages must stop using it as their context. */
@@ -707,13 +725,15 @@ export function Projects({
         title="Projects"
         description={content ? "Projects own their features and releases. Select one to manage its metadata and requirements." : "Project metadata and lifecycle. Requirement content is available only to people assigned to a project."}
         actions={
-          <button
-            className="btn primary"
-            onClick={() => setEditing({ kind: "projects", name: "", description: "" })}
-          >
-            <FolderPlus aria-hidden />
-            Create New Project
-          </button>
+          can(creating.projects) && (
+            <button
+              className="btn primary"
+              onClick={() => setEditing({ kind: "projects", name: "", description: "" })}
+            >
+              <FolderPlus aria-hidden />
+              Create New Project
+            </button>
+          )
         }
       />
       {error && (
@@ -811,14 +831,19 @@ export function Projects({
             icon={Folder}
             title={q ? "No matching projects" : "No projects yet"}
             action={
-              !q && (
+              !q &&
+              can(creating.projects) && (
                 <button className="btn primary" onClick={() => setEditing({ kind: "projects", name: "", description: "" })}>
                   Create New Project
                 </button>
               )
             }
           >
-            {q ? "Adjust the search." : "Create a project to organize features, releases and requirements."}
+            {q
+              ? "Adjust the search."
+              : can(creating.projects)
+                ? "Create a project to organize features, releases and requirements."
+                : "Ask an administrator to create a project or to give you access to one."}
           </Empty>
         )}
       </Panel>
@@ -906,7 +931,7 @@ export function Projects({
               <ChildTable
                 kind="features"
                 rows={features}
-                onNew={() => setEditing({ kind: "features", name: "", description: "", project_id: selected })}
+                onNew={can(creating.features) ? () => setEditing({ kind: "features", name: "", description: "", project_id: selected }) : undefined}
                 onEdit={(r) => setEditing({ kind: "features", id: r.feature_id, name: r.name, description: r.description })}
                 onDelete={(r) =>
                   setEditing({
@@ -923,7 +948,7 @@ export function Projects({
               <ChildTable
                 kind="releases"
                 rows={releases}
-                onNew={() => setEditing({ kind: "releases", name: "", description: "", project_id: selected })}
+                onNew={can(creating.releases) ? () => setEditing({ kind: "releases", name: "", description: "", project_id: selected }) : undefined}
                 onEdit={(r) => setEditing({ kind: "releases", id: r.release_id, name: r.name, description: r.description })}
                 onDelete={(r) =>
                   setEditing({
