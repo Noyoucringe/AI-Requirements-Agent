@@ -138,6 +138,12 @@ function observe({ selector, prefix }) {
   const clip = (s, n = 90) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
   const shown = (el) => el.getClientRects().length && getComputedStyle(el).visibility === "visible"
     && !el.closest('[hidden],[inert],[aria-hidden="true"],[data-sensitive]');
+  // A closed section keeps its boxes in the layout, so its contents have to be ruled out by hand.
+  const folded = (el) => {
+    for (let node = el; node.parentElement; node = node.parentElement)
+      if (node.parentElement.tagName === "DETAILS" && !node.parentElement.open && node.tagName !== "SUMMARY") return true;
+    return false;
+  };
   const visible = (q) => [...document.querySelectorAll(q)].filter(shown);
   const modal = visible('dialog[open],[role="dialog"],[role="alertdialog"]').at(-1);
   const forms = [...document.forms];
@@ -150,7 +156,7 @@ function observe({ selector, prefix }) {
   const controls = [];
   const all = [...document.querySelectorAll(selector)];
   for (const [index, el] of all.entries()) {
-    if (!shown(el) || (modal && !modal.contains(el)) || controls.length >= 80) continue;
+    if (!shown(el) || folded(el) || (modal && !modal.contains(el)) || controls.length >= 80) continue;
     const type = el.type || "";
     if (["file", "password", "hidden"].includes(type) || /secret|token|password|api.?key|one.time/i.test(
       [el.name, el.autocomplete, el.id, el.getAttribute("aria-label")].join(" "))) continue;
@@ -183,9 +189,11 @@ function observe({ selector, prefix }) {
         filled: !!el.value, synthetic: !!el.value && el.value.startsWith(prefix),
         min: el.min || "", max: el.max || "", limit: el.maxLength, minimum: el.minLength });
     }
+    if (el.matches("summary")) item.disclosure = true;
     if (role === "checkbox" || role === "radio") item.checked = el.checked ?? (el.getAttribute("aria-checked") === "true");
     if (el.matches("select")) {
       item.selected = el.selectedIndex;
+      item.current = clip(el.options[el.selectedIndex]?.label || "", 45);
       item.options = [...el.options].slice(0, 20).flatMap((o, i) => o.disabled || !o.value ? [] : [{ i, label: clip(o.label, 45) }]);
     }
     controls.push(item);

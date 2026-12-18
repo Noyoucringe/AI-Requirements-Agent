@@ -13,15 +13,19 @@ from ...app.models import Problem
 from ..diagnostics import EXPECTED, OK, classify, what
 from .rules import (
     CRITICAL,
+    DESTRUCTION,
     DESTRUCTIVE,
+    EXPERIMENT,
     FAILURE,
     FIXES,
     MINOR,
+    REPEAT,
     REPRODUCIBLE,
     RULES,
     TRAVEL,
-    Choice,
+    VIEW,
     Diagnosis,
+    Plan,
     check_expectation,
     describe,
     evaluate,
@@ -29,7 +33,6 @@ from .rules import (
     may_claim,
     options,
     place,
-    shared,
     signature,
 )
 
@@ -38,8 +41,17 @@ EXPLORED = "No untried safe actions remain on any page reached."
 REPLAYED = "Reviewed test replay finished."
 PAGES_KEPT = 100
 RELOAD = {"feature": "Reload the page", "tool": "refresh", "rule": "unknown", "source": RULES["unknown"][0],
-          "expected": "The page reloads.", "variant": "", "priority": 0, "args": {}}
+          "expected": "The page reloads.", "variant": "", "priority": 0, "args": {}, "tier": None, "once": False,
+          "name": ""}
 ARRIVALS = ("navigate", "switch", "return", "back", "refresh")
+ASK = "ask"  # the next step needs a decision from the model
+CHOICES_SENT = 24
+CHOSEN_BY = {"model": "chosen by the model", "plan": "planned by the model", "code": "routine step, no model request",
+             "replay": "reviewed replay"}
+# Why code takes these steps itself, shown as the test's objective.
+ROUTINE = {"read": "Confirm the account is refused: {}", "inspect": "Compare the project list with the memberships",
+           "return": "Finish the untried actions: {}", "switch": "Explore the other role's workspace: {}",
+           "dismiss": "Close the dialog", "view": "Check that the view still works: {}"}
 
 
 class State(TypedDict, total=False):
@@ -66,6 +78,10 @@ class State(TypedDict, total=False):
     remaining: dict
     cancelled: bool
     reason: str
+    pick: dict
+    offered: list
+    agenda: list
+    planned: str
 
 
 def counts(tests):
@@ -75,8 +91,30 @@ def counts(tests):
             for key in ("passed", "failed", "blocked", "unverified", "running")}
 
 
-def public_choice(option):
-    return {k: option[k] for k in ("tool", "feature", "variant", "expected", "rule")}
+def public_choice(number, option):
+    """What the model needs to choose: nothing the verdict rests on has to be repeated per choice."""
+    row = {"id": number, "tool": option["tool"], "feature": option["feature"]}
+    if option["variant"]:
+        row["variant"] = option["variant"]
+    if option["tool"] == "submit":
+        row["checks"] = option["rule"]
+    return row
+
+
+def matching(choices, step):
+    """The option a planned step meant, on the page as it is now. A form's state may have changed."""
+    for option in choices:
+        if option["tool"] != step["tool"] or option["feature"] != step["feature"]:
+            continue
+        if option["tool"] in ("fill", "select", "toggle") and not option["once"] and option["variant"] != step["variant"]:
+            continue
+        return option
+    return {}
+
+
+def untried(value, handled):
+    """The ranks of a remembered page's actions that have not been run since it was seen."""
+    return [rank for rank, *row in value["untried"] if tuple(row) not in handled]
 
 
 def evidence(events):
@@ -186,6 +224,7 @@ class Explorer:
         self.session, self.target, self.usage = session, target, usage
         self.replay = session.get("replay")
         self.run_id = browser.run["run_id"]
+        self.diagnosed = set()  # defects the model has been asked about
         self.last = State()
         graph = StateGraph(State)
         for node in (self.initialize, self.discover, self.observe, self.understand, self.ground, self.select,
@@ -215,24 +254,29 @@ class Explorer:
                 "seconds": max(0, round(self.browser.deadline - time.monotonic(), 1))}
 
     def candidates(self, s, page, frontier):
+        history, actor = s["history"], page["actor"]
+        visited = {row["path"] for row in frontier.values() if row["actor"] == actor} | {page["path"]}
+        opened = {tuple(h["opened"]) for h in history if h.get("opened") and h["role"] == actor}
+
         def offered(others):
             return options(page, self.browser.restricted, self.browser.marker, s["depth"],
-                           self.cfg.functional_tests_max_depth, step=len(s["history"]) + 1,
-                           frontier=others, entry=self.browser.entry)
+                           self.cfg.functional_tests_max_depth, step=len(history) + 1,
+                           frontier=others, entry=self.browser.entry, visited=visited, opened=opened)
 
         # Not every page carries the same navigation: what this one does not offer needs a return trip.
-        handled = {tuple(row["signature"]) for row in s["history"]} | {signature(page, o) for o in offered(())}
+        handled = {tuple(row["signature"]) for row in history} | {signature(page, o) for o in offered(())}
         others = []
         for key, value in frontier.items():
-            elsewhere = sum(tuple(row) not in handled for row in value.get("shared", []))
-            if key != identity(page) and value["open"] + elsewhere > 0:
-                others.append({"page": key, **value, "open": value["open"] + elsewhere})
-        found = offered(sorted(others, key=lambda row: -row["open"])[:4])
+            left = untried(value, handled)
+            if key != identity(page) and left:
+                others.append({"page": key, **value, "open": len(left), "best": min(left)})
+        found = offered(sorted(others, key=lambda row: (row["best"] >= VIEW, row["actor"] != actor, row["best"],
+                                                        -row["open"]))[:4])
         return [*found, dict(RELOAD)] if self.replay else found
 
     async def initialize(self, s):
         return State(inventory={}, frontier={}, tests=[], history=[], attempts=0, defects=[], errors=[], depth=0, queue=[],
-                     repeating=False, remaining=self.budget(s), reason="", cancelled=False)
+                     repeating=False, remaining=self.budget(s), reason="", cancelled=False, agenda=[], planned="")
 
     async def observe(self, s):
         before = await asyncio.to_thread(self.browser.stored)
@@ -299,60 +343,120 @@ class Explorer:
                 continue
             if feature and option["expected"] not in feature["expectations"]:
                 feature["expectations"].append(option["expected"])
+            if option["tier"] == REPEAT and not self.replay:
+                if feature and feature["status"] == "untested":
+                    feature["reason"] = "Cosmetic, or opens what another control already opened"
+                continue
             key = list(signature(page, option))
             # A scope check or a change of account does not become a new test on every page.
             if option["tool"] in ("inspect", "switch"):
                 previous = [h for h in s["history"] if h["signature"][1:] == key[1:]]
             else:
                 previous = [h for h in s["history"] if h["signature"] == key]
+            # Going back and closing a dialog are repeated as needed. Only an attempt that failed counts.
+            if option["tool"] == "return":
+                previous = [h for h in previous if "Return to " + h.get("after", "") != option["feature"]]
+            elif option["tool"] == "dismiss":
+                previous = [h for h in previous if h.get("after") == identity(page)]
             # A reviewed replay follows its recorded trail; exploration does not repeat itself.
             if not self.replay and previous and (
                     len(previous) >= self.cfg.functional_tests_max_repeats or not previous[-1].get("stale")):
+                if feature and option["once"] and feature["status"] == "untested":
+                    feature["reason"] = "Same control as " + previous[-1]["test"]
                 continue
             choices.append(option)
         frontier = dict(s["frontier"])
         if not page["modal"] and (identity(page) in frontier or len(frontier) < PAGES_KEPT):
-            untried = [o for o in choices if o["tool"] not in TRAVEL]
-            frontier[identity(page)] = {
-                "actor": page["actor"], "path": page["path"], "depth": s["depth"],
-                "open": sum(not shared(o) for o in untried),
-                "shared": [list(signature(page, o)) for o in untried if shared(o)],
-            }
+            left = {}
+            for o in choices:
+                if o["tool"] not in TRAVEL:
+                    key = signature(page, o)
+                    left[key] = min(o["tier"], left.get(key, o["tier"]))
+            frontier[identity(page)] = {"actor": page["actor"], "path": page["path"], "depth": s["depth"],
+                                        "untried": [[rank, *key] for key, rank in left.items()]}
         return {"choices": choices, "frontier": frontier}
 
     async def ground(self, s):
-        names = " ".join(o["feature"] for o in s["choices"][:8])
+        names = " ".join(o["feature"] for o in self.worth_asking(s)[:8])
         refs = await asyncio.to_thread(self.browser.references, s["page"], names)
         return {"references": refs}
 
-    def worthwhile(self, s):
-        """Something left to test here, another page with untried actions, or a role not yet seen.
-        Refreshing and going back alone do not keep a run going."""
+    def worth_asking(self, s):
+        """What on this page is worth a model request, most useful first."""
+        ranked = [o for o in s["choices"] if o["tool"] not in TRAVEL and o["tier"] < VIEW]
+        return sorted(ranked, key=lambda o: (o["tier"], -o["priority"]))
+
+    def unseen_role(self, s):
         seen = {row["actor"] for row in s["frontier"].values()}
-        return any(o["tool"] not in TRAVEL or o["tool"] in ("return", "dismiss")
-                   or (o["tool"] == "switch" and o["args"]["actor"] not in seen) for o in s["choices"])
+        return next((o for o in s["choices"] if o["tool"] == "switch" and o["args"]["actor"] not in seen), None)
+
+    def routine(self, option, kind=""):
+        """A step that needs no decision: a fixed check, or moving to where untried actions are."""
+        return {"option": option, "tool": option["tool"], "expect": None, "by": "code",
+                "objective": ROUTINE[kind or option["tool"]].format(option["feature"])[:160]}
+
+    def next_step(self, s):
+        """(step, rest of the plan). The step is one code takes itself, the model's next planned step,
+        ASK for a new plan, or None when nothing is left."""
+        page, choices, agenda = s["page"], s["choices"], s.get("agenda") or []
+        probe = next((o for o in choices if o["tool"] in ("read", "inspect")), None)
+        if probe:
+            return self.routine(probe), agenda
+        if s.get("planned") == identity(page):  # a new page ends the plan
+            for i, step in enumerate(agenda):
+                if option := matching(choices, step):
+                    return {**step, "option": option, "by": "plan"}, agenda[i + 1:]
+        here = self.worth_asking(s)
+        # A way back to real work, in this role before the other one.
+        back = min((o for o in choices if o["tool"] == "return" and o["tier"] is not None), default=None,
+                   key=lambda o: (o["tier"] >= VIEW, o["args"]["actor"] != page["actor"], o["tier"]))
+        switch = self.unseen_role(s)
+        if switch and len(s["history"]) >= self.cfg.functional_tests_max_actions // 2:
+            return self.routine(switch), []  # leave budget for the other role
+        # Go elsewhere first for an experiment found there, or to explore before destroying anything here.
+        elsewhere = (here and back and back["args"]["actor"] == page["actor"] and back["tier"] < here[0]["tier"]
+                     and (back["tier"] <= EXPERIMENT or here[0]["tier"] == DESTRUCTION))
+        if here and not elsewhere:
+            return ASK, []
+        if back and back["tier"] < VIEW:
+            return self.routine(back), []
+        if switch:
+            return self.routine(switch), []
+        if page["modal"] and (close := next((o for o in choices if o["tool"] == "dismiss"), None)):
+            return self.routine(close), []
+        if view := next((o for o in choices if o["tool"] not in TRAVEL and o["tier"] == VIEW), None):
+            return self.routine(view, "view"), []
+        return (self.routine(back), []) if back else (None, [])
 
     async def select(self, s):
-        reason = ""
+        reason, step, agenda, offered = "", {}, [], []
         if self.replay and self.replay["version"] != self.browser.version:
             reason = "Application build changed. Review the test again before replay."
         elif self.replay and len(s["history"]) >= len(self.replay["actions"]):
             reason = REPLAYED
         elif self.replay and not s["choices"]:
             reason = "Reviewed control no longer available. Replay blocked."
-        elif not s["choices"] or (not self.replay and not self.worthwhile(s)):
-            reason = EXPLORED
+        elif not self.replay:
+            step, agenda = self.next_step(s)
+            if step is None:
+                reason = EXPLORED
+        if reason:
+            pass
         elif s["remaining"]["actions"] <= 0:
             reason = "Browser action limit reached."
-        elif not self.replay and (self.usage.budget.exhausted or not all(
+        elif step == ASK and (self.usage.budget.exhausted or not all(
                 s["remaining"][key] for key in ("requests", "tokens", "usd"))):
             reason = "Model budget reached."
         elif len(s["inventory"]) >= 500:
             reason = "Inventory limit reached."
         elif len(s["history"]) >= 3 and all(h["stale"] for h in s["history"][-3:]):
             reason = "Repeated unavailable actions."
+        if step == ASK:
+            switch = self.unseen_role(s)
+            offered = self.worth_asking(s)[:CHOICES_SENT - 1] + ([switch] if switch else [])
         await self.persist(s, reason)
-        return {"reason": reason, "attempts": 0, "repeating": False, "queue": [], "option": {}}
+        return {"reason": reason, "attempts": 0, "repeating": False, "queue": [], "option": {},
+                "pick": step if isinstance(step, dict) else {}, "agenda": agenda, "offered": offered}
 
     async def ask(self, payload, schema):
         self.browser.check()
@@ -371,53 +475,68 @@ class Explorer:
                 await asyncio.gather(task, return_exceptions=True)
 
     async def generate(self, s):
-        """Generate an objective before dispatch. Never accept free-form commands or verdicts."""
+        """Ask the model for a short plan of the page. Routine, planned and replayed steps need no request."""
         if self.replay:
             saved = self.replay["actions"][len(s["history"])]
-            for i, choice in enumerate(s["choices"], 1):
+            for choice in s["choices"]:
                 if list(signature(s["page"], choice)) == saved["signature"] and choice["expected"] == saved["expected"]:
-                    return {"proposal": {"id": i, "tool": choice["tool"], "objective": saved["objective"],
-                                         "expect": saved.get("expect")}}
+                    return {"pick": {"option": choice, "tool": choice["tool"], "objective": saved["objective"],
+                                     "expect": saved.get("expect"), "by": "replay"}}
             return {"proposal": {}, "reason": "Reviewed preconditions, control or assertion changed. Replay blocked."}
+        if s["pick"]:
+            return {}
         page = s["page"]
         payload = {
-            "task": "choose", "page": identity(page), "dialog": page["modal"], "text": page["text"][:450],
-            "messages": page["messages"], "fields": [
-                {k: c[k] for k in ("name", "type", "required", "invalid", "filled", "disabled")}
-                for c in page["controls"] if "filled" in c][:10],
-            "choices": [dict(public_choice(o), id=i) for i, o in enumerate(s["choices"][:40], 1)],
-            "recent": [{k: t[k] for k in ("action", "actual", "status")} for t in s["tests"][-3:]],
-            "pages_with_untried_actions": sum(row["open"] > 0 for row in s["frontier"].values()),
+            "task": "choose", "page": identity(page), "text": page["text"][:450], "messages": page["messages"],
+            "fields": [{k: c[k] for k in ("name", "required", "invalid", "filled")}
+                       for c in page["controls"] if "filled" in c and (c["required"] or c["invalid"] or c["filled"])][:8],
+            "choices": [public_choice(i, o) for i, o in enumerate(s["offered"], 1)],
+            "recent": [{"action": t["action"], "actual": t["actual"][:160], "status": t["status"]}
+                       for t in s["tests"][-3:]],
             "references": [{"ref": i, "requirement": r["requirement_id"], "criterion": r["ref"], "text": r["text"]}
                            for i, r in enumerate(s["references"], 1)],
-            "remaining": s["remaining"],
-            "correction": "Choose an offered id and its exact tool." if s["attempts"] else "",
+            "remaining": {key: s["remaining"][key] for key in ("actions", "requests")},
+            "correction": "Each step needs an offered id and its exact tool." if s["attempts"] else "",
         }
         try:
-            answer = await self.ask(payload, Choice)
+            answer = await self.ask(payload, Plan)
             return {"proposal": self.browser.clean.data(answer.model_dump())}
         except Problem as exc:
-            if exc.category == "invalid_structured_output":
+            if exc.category in ("invalid_structured_output", "output_truncated"):
                 return {"proposal": {}}
             raise
 
     async def plan(self, s):
-        proposal = s["proposal"]
-        i = proposal.get("id", 0)
-        option = s["choices"][i - 1] if 0 < i <= len(s["choices"]) else {}
-        return {"option": option, "attempts": s["attempts"] + 1}
+        """Bind the step to an action on offer. The first usable step of a reply runs now, the rest wait."""
+        attempts = s["attempts"] + 1
+        if pick := s["pick"]:
+            return {"option": pick["option"], "proposal": pick, "attempts": attempts}
+        steps = []
+        for step in s["proposal"].get("steps", []):
+            option = s["offered"][step["id"] - 1] if 0 < step["id"] <= len(s["offered"]) else {}
+            if option and step["tool"] == option["tool"] and step["objective"].strip():
+                steps.append({"option": option, "tool": option["tool"], "feature": option["feature"],
+                              "variant": option["variant"], "objective": step["objective"],
+                              "expect": step.get("expect"), "references": s["references"]})
+        if not steps:
+            return {"option": {}, "attempts": attempts}
+        first, *rest = steps
+        return {"option": first["option"], "proposal": {**first, "by": "model"}, "agenda": rest,
+                "planned": identity(s["page"]), "attempts": attempts}
 
     async def validate(self, s):
         self.browser.check()
         option, page = s["option"], s["page"]
-        if not option or s["proposal"]["tool"] != option["tool"] or not s["proposal"]["objective"].strip():
+        if not option:
             reason = s["reason"] or ("Invalid planning responses." if s["attempts"] >= 2 else "")
             return {"option": {}, "reason": reason}
+        proposal = s["proposal"]
+        intent = "Check " + option["source"] if option["rule"] != "unknown" else "Explore an unverified control"
         tid = f"T{len(s['tests']) + 1:03d}"
         test = {
             "id": tid, "feature": option["feature"], "page": identity(page), "role": page["actor"],
             "area": area(page, option["tool"], option.get("chrome")),
-            "objective": s["proposal"]["objective"], "expected": option["expected"], "source": option["source"],
+            "objective": proposal["objective"], "expected": option["expected"], "source": option["source"],
             "assertion": option["rule"], "action": label(option), "status": "running", "actual": "",
             "kind": "navigation" if option["tool"] in TRAVEL else
                     "input" if option["tool"] in ("fill", "select") else "test",
@@ -425,7 +544,7 @@ class Explorer:
             "preconditions": f"Synthetic {page['actor']} at {page['path']} · {page['heading']}",
             "invariants": [RULES["runtime"][1], RULES["server"][1]],
             "before": page["screenshot"], "diagnostics": {}, "screenshots": [], "reproductions": 0,
-            "decision": "Check " + option["source"] if option["rule"] != "unknown" else "Explore an unverified control",
+            "decision": f"{intent} · {CHOSEN_BY[proposal['by']]}",
         }
         return {"tests": [*s["tests"], test]}
 
@@ -446,6 +565,7 @@ class Explorer:
         entry = {"step": step, "test": test["id"], "signature": list(signature(s["page"], option)),
                  "tool": option["tool"], "action": label(option), "objective": test["objective"],
                  "expected": option["expected"], "expect": s["proposal"].get("expect"),
+                 "by": "code" if s["repeating"] else s["proposal"]["by"], "role": s["page"]["actor"],
                  "reproduction": s["repeating"], "stale": False}
         history = [*s["history"], entry]
         await self.persist({**s, "history": history})
@@ -462,6 +582,13 @@ class Explorer:
         s["history"][-1].update(after=identity(observed), screenshot=observed["screenshot"],
                                 messages=observed["messages"], dialog=observed["dialog"])
         facts = await asyncio.to_thread(self.browser.facts, observed, s["events"], s["before"])
+        option, page = s["option"], s["page"]
+        # What a button opened without changing anything, so the same way in is not explored again.
+        if option["tool"] in ("click", "navigate") and not observed["error"] and not facts.get("writes"):
+            kind = "dialog" if observed["modal"] and not page["modal"] else (
+                "page" if observed["path"] != page["path"] else "")
+            if kind:
+                s["history"][-1]["opened"] = [kind, option["name"], page["path"]]
         return {"tests": s["tests"], "history": s["history"], "remaining": self.budget(s), "facts": facts}
 
     async def verify(self, s):
@@ -484,7 +611,9 @@ class Explorer:
             test.update(status=status, actual=actual, checked=rule)
             if only_navigated(s["option"], s["page"], observed, status, facts):
                 test.update(kind="navigation", actual=f"Opened {observed['path']}. No destination is declared to compare with.")
-            checked = check_expectation(history[-1]["expect"], s["references"], s["page"], observed)
+            # A planned step quotes the criteria it was planned with.
+            references = s["proposal"].get("references", s["references"])
+            checked = check_expectation(history[-1]["expect"], references, s["page"], observed)
             if checked:
                 outcome, detail = checked
                 test["expectation"] = {**detail, "result": outcome}
@@ -522,12 +651,16 @@ class Explorer:
         start = arrival(history)
         # The same symptom through another control or role is the same defect.
         prior = next((d for d in defects if fingerprint(d["rule"], d["actual"]) == key), None)
+        proven = bool(prior and prior["status"] == "confirmed")
         test["trail"] = reproduction_steps(history, start)  # kept from the first attempt, before any repeat
         if not prior:
             prior = finding(defects, test, rule, test["actual"], steps=test["trail"])
         test["defect"] = prior["id"]
         await self.persist({**s, "defects": defects})
-        if not self.replay and test["diagnostics"] and s["remaining"]["requests"]:
+        # A defect is diagnosed once. The same symptom met again adds nothing to ask.
+        if (not self.replay and test["diagnostics"] and s["remaining"]["requests"]
+                and prior["id"] not in self.diagnosed):
+            self.diagnosed.add(prior["id"])
             try:
                 answer = await self.ask({"task": "investigate", "expected": prior["expected"],
                                          "actual": test["actual"], "events": test["diagnostics"]}, Diagnosis)
@@ -548,8 +681,9 @@ class Explorer:
                         and earlier["signature"] not in [failing["signature"], *trail]):
                     trail.append(earlier["signature"])
             queue = ["reload", *trail[-6:], failing["signature"]]
-        # Repeating uses the browser only, so a spent model budget does not prevent it.
-        may_repeat = (not self.replay and used < self.cfg.functional_tests_max_repeats
+        # Repeating uses the browser only, so a spent model budget does not prevent it. A defect that was
+        # already reproduced is not reproduced again each time another control shows it.
+        may_repeat = (not self.replay and not proven and used < self.cfg.functional_tests_max_repeats
                       and remaining["actions"] >= len(queue) and rule in REPRODUCIBLE
                       and not DESTRUCTIVE.search(test["feature"]))
         return {"defects": defects, "tests": s["tests"], "repeating": may_repeat, "queue": queue if may_repeat else []}
@@ -597,13 +731,15 @@ class Explorer:
         elif identity(page) != test["page"]:
             depth += 1
         frontier = dict(s["frontier"])
-        if moved == "return" and test["status"] != "passed":
+        if moved == "return" and (test["status"] != "passed" or test["feature"] != "Return to " + identity(page)):
             # The address does not lead back to that page: stop offering it.
             for key, value in frontier.items():
                 if "Return to " + key == test["feature"]:
-                    frontier[key] = {**value, "open": 0, "shared": []}
+                    frontier[key] = {**value, "untried": []}
+        # A plan made before something went wrong no longer describes the page.
+        agenda = [] if test["status"] == "failed" or history[-1]["stale"] else s["agenda"]
         return {"page": page, "inventory": s["inventory"], "depth": depth, "defects": s["defects"],
-                "frontier": frontier, "queue": [], "repeating": False}
+                "frontier": frontier, "queue": [], "repeating": False, "agenda": agenda}
 
     async def report(self, s):
         await self.persist(s)
@@ -615,7 +751,8 @@ class Explorer:
         page = s.get("observed") or s.get("page", {})
         data = {"tests": tests, "history": history, "defects": s.get("defects", []), "errors": s.get("errors", []),
                 "inventory": list(s.get("inventory", {}).values()), "version": self.browser.version,
-                "pages": [{"page": key, "open": value["open"]} for key, value in s.get("frontier", {}).items()],
+                "pages": [{"page": key, "open": len(untried(value, {tuple(h["signature"]) for h in history}))}
+                          for key, value in s.get("frontier", {}).items()],
                 "page": identity(page) if page else "", "remaining": self.budget(s), "counts": counts(tests),
                 "elapsed": round(self.cfg.functional_tests_timeout_seconds - self.budget(s)["seconds"], 1),
                 "usage": self.usage.totals(),

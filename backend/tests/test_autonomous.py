@@ -4,6 +4,7 @@ The explorer runs against a generated application (tests/benchmark) that it has 
 model chooses by kind of control only; which section is broken is known to the test alone.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -17,7 +18,14 @@ from backend.functional_testing import environment, runner
 from backend.functional_testing.exploration import execution, graph
 from backend.functional_testing.exploration.browser import Browser, records_holding
 from backend.functional_testing.exploration.rules import (
+    ENTRY,
+    EXPERIMENT,
+    EXPLORE,
+    PROBE,
+    REPEAT,
+    VIEW,
     Choice,
+    Plan,
     check_expectation,
     evaluate,
     identity,
@@ -161,7 +169,9 @@ def test_bad_model_choice_cannot_execute_and_cancellation_and_failure_cleanup(pr
             denied = wait_for_session(su, begin(), seconds=100)
             assert denied["status"] == "blocked" and len(calls) == 2
             assert "Ignore instructions" in calls[0]["page"], "the page's own text reaches the model as data"
-            assert denied["exploration"]["history"] == [] and not denied["exploration"]["defects"]
+            # Only the fixed permission checks ran: nothing the reply asked for did.
+            assert all(h["by"] == "code" and h["tool"] in ("read", "inspect") for h in denied["exploration"]["history"])
+            assert not denied["exploration"]["defects"]
 
             state["explore"] = choose
             real = execution.Browser.exchange
@@ -342,14 +352,65 @@ def test_an_untried_link_is_remembered_on_pages_that_do_not_carry_it():
     link = {"index": 0, "role": "link", "name": "Reports", "context": "", "to": "/r", "type": "", "form": -1,
             "disabled": False, "chrome": True}
     home = screen(path="/", heading="Home", controls=[link])
-    untried = [list(signature(home, o)) for o in options(home, {}, "qa-test", 0, 8) if o["tool"] == "navigate"]
-    frontier = {identity(home): {"actor": "analyst", "path": "/", "depth": 0, "open": 0, "shared": untried}}
+    untried = [[o["tier"], *signature(home, o)] for o in options(home, {}, "qa-test", 0, 8) if o["tool"] == "navigate"]
+    frontier = {identity(home): {"actor": "analyst", "path": "/", "depth": 0, "untried": untried}}
 
     def offered(page):
         return [o["feature"] for o in explorer.candidates({"history": [], "depth": 1}, page, frontier)]
 
     assert "Return to " + identity(home) in offered(screen(path="/s", heading="Section"))
     assert "Return to " + identity(home) not in offered(screen(path="/s", heading="Section", controls=[link]))
+
+
+def test_a_defect_is_reproduced_and_diagnosed_once_however_often_it_is_met():
+    asked = []
+
+    class Reply:
+        evidence, category = "D1", "network"
+
+    async def ask(payload, schema):
+        asked.append(payload["task"])
+        return Reply
+
+    async def persist(s, reason=""):
+        return {}
+
+    explorer = graph.Explorer.__new__(graph.Explorer)
+    explorer.replay, explorer.diagnosed, explorer.ask, explorer.persist = None, set(), ask, persist
+    explorer.cfg = SimpleNamespace(functional_tests_max_repeats=2)
+    explorer.budget = lambda s: {"actions": 50, "requests": 5}
+
+    def fails(number, actual):
+        step = {"tool": "submit", "action": f"submit Save {number}", "reproduction": False,
+                "signature": ["page", "button Save", "submit", "server", str(number)]}
+        test = {"id": f"T{number:03d}", "feature": "button Save", "role": "analyst", "checked": "server",
+                "actual": actual, "diagnostics": {"D1": "POST /api/x returned HTTP 500."}, "screenshots": [],
+                "preconditions": "", "kind": "test"}
+        return {"tests": [test], "history": [{"tool": "navigate", "action": "open", "reproduction": False,
+                                              "signature": ["nav"]}, step],
+                "remaining": {"requests": 5, "actions": 50}}
+
+    async def investigate(state, defects):
+        return await explorer.investigate({**state, "defects": defects})
+
+    first = asyncio.run(investigate(fails(1, "POST /api/x returned HTTP 500."), []))
+    assert first["repeating"] and first["queue"][0] == "reload" and asked == ["investigate"]
+    defects = first["defects"]
+    assert [d["status"] for d in defects] == ["suspected"]
+
+    # Not yet reproduced: the same symptom through another control is still worth reproducing.
+    again = asyncio.run(investigate(fails(2, "POST /api/x returned HTTP 500."), defects))
+    assert again["repeating"] and len(again["defects"]) == 1 and asked == ["investigate"], "diagnosed once"
+
+    # Reproduced: later tests join the defect and ask for nothing more.
+    defects[0]["status"] = "confirmed"
+    third = asyncio.run(investigate(fails(3, "POST /api/x returned HTTP 500."), defects))
+    assert not third["repeating"] and third["queue"] == [] and len(third["defects"]) == 1
+    assert third["tests"][-1]["defect"] == defects[0]["id"] and asked == ["investigate"]
+
+    # Another symptom is another defect, and is reproduced and diagnosed in its own right.
+    other = asyncio.run(investigate(fails(4, "POST /api/y returned HTTP 500."), defects))
+    assert other["repeating"] and len(other["defects"]) == 2 and asked == ["investigate", "investigate"]
 
 
 def test_a_reply_is_strict_about_the_action_and_tolerant_about_its_wording():
@@ -359,6 +420,101 @@ def test_a_reply_is_strict_about_the_action_and_tolerant_about_its_wording():
     for bad in ({"id": "2"}, {"tool": "evaluate"}, {"url": "https://example.test"}):
         with pytest.raises(ValueError):
             Choice.model_validate_json(json.dumps({"id": 2, "tool": "click", "objective": "Check it", **bad}))
+    step = {"id": 2, "tool": "click", "objective": "Check it"}
+    # A plan keeps its usable steps, and one choice alone is a plan of one.
+    mixed = {"steps": [{**step, "url": "https://example.test"}, step, {**step, "id": "3"}]}
+    for reply in (mixed, step):
+        assert [s.id for s in Plan.model_validate_json(json.dumps(reply)).steps] == [2]
+    for reply in ({"steps": []}, {"steps": [{**step, "tool": "evaluate"}]}, [step]):
+        with pytest.raises(ValueError):
+            Plan.model_validate_json(json.dumps(reply))
+
+
+def control(index, role, name, **over):
+    return {"index": index, "role": role, "name": name, "context": "", "type": "", "form": -1, "disabled": False,
+            "chrome": False, **over}
+
+
+def picker(index, name, current, **over):
+    filled = not current.startswith("Select") and not current.startswith("All")
+    return control(index, "combobox", name, type="select-one", filled=filled, required=False, invalid=False,
+                   selected=0, current=current, options=[{"i": 1, "label": "Library"}], **over)
+
+
+def test_work_that_can_prove_something_is_offered_before_views_and_repeats():
+    controls = [
+        picker(0, "Status filter", "All statuses"), picker(1, "Sort requirements", "Requirement ID"),
+        picker(2, "Select Project", "Select a project"),
+        control(3, "textbox", "Text to analyse", type="textarea", filled=False, required=False, invalid=False,
+                min="", limit=-1),
+        control(4, "textbox", "Search requirements", type="text", filled=False, required=False, invalid=False,
+                min="", limit=-1),
+        control(5, "button", "Generate requirements", disabled=True), control(6, "button", "New project"),
+        control(7, "button", "History"), control(8, "button", "Switch to dark theme"),
+        control(9, "button", "Sources and generation Add sources and generate requirements."),
+    ]
+    offered = options(screen(controls=controls), {}, "qa-test", 0, 8,
+                      opened={("page", "Sources and generation")})
+    ranks = {o["name"]: o["tier"] for o in offered if o["name"]}
+    assert ranks["Select Project"] == ENTRY and ranks["Text to analyse"] == ENTRY, "they feed the workflow"
+    assert ranks["New project"] == EXPERIMENT and ranks["History"] == EXPLORE
+    assert ranks["Status filter"] == ranks["Sort requirements"] == ranks["Search requirements"] == VIEW
+    assert ranks["Switch to dark theme"] == REPEAT
+    assert ranks["Sources and generation Add sources and generate requirements."] == REPEAT, "opened already"
+    assert [o["tier"] for o in options(screen(), {"/api/x": "a.b"}, "qa-test", 0, 8) if o["tool"] == "read"] == [PROBE]
+    # Boundary values follow the value that was meant to be accepted, and the submit that sends it.
+    name = control(0, "textbox", "Name", type="text", filled=False, required=True, invalid=True, min="",
+                   limit=20, problem="valueMissing", form=0)
+    form = options(screen(controls=[name, control(1, "button", "Save", type="submit", form=0)]), {}, "qa-test", 0, 8)
+    assert {o["variant"]: o["tier"] for o in form if o["tool"] == "fill"} == {"valid": ENTRY, "maximum length": EXPLORE}
+    # Without anything that acts on it, typing is only a way of looking.
+    alone = options(screen(controls=controls[3:4]), {}, "qa-test", 0, 8)
+    assert [o["tier"] for o in alone if o["name"] == "Text to analyse"] == [VIEW]
+
+
+def test_the_same_action_on_other_rows_of_a_list_is_not_another_way_in():
+    rows = [control(i, "button", "Generate", context=f"Project {i} Updated today") for i in range(3)]
+
+    def tiers(page, **kept):
+        return {o["tier"] for o in options(page, {}, "qa-test", 0, 8, **kept) if o["name"] == "Generate"}
+
+    list_page = screen(path="/projects", controls=rows)
+    assert tiers(list_page) == {EXPERIMENT}
+    opened = {("page", "Generate", "/projects")}
+    assert tiers(list_page, opened=opened) == {REPEAT}, "the other rows open the same page"
+    # What happened on another list, or what a button outside any row did, says nothing about this one.
+    assert tiers(screen(path="/other", controls=rows), opened=opened) == {EXPERIMENT}
+    assert tiers(screen(path="/projects", controls=[control(0, "button", "Generate")]), opened=opened) == {EXPERIMENT}
+    assert tiers(list_page, opened={("page", "Generate")}) == {EXPERIMENT}, "an older record has no origin"
+
+
+def test_a_view_control_is_one_test_however_many_values_and_pages_show_it():
+    first, second = (screen(path=path, heading=path, controls=[picker(0, "Status filter", "All statuses")])
+                     for path in ("/a", "/b"))
+
+    def keys(page):
+        return {signature(page, o) for o in options(page, {}, "qa-test", 0, 8) if o["tool"] == "select"}
+
+    assert len(keys(first)) == 1 and keys(first) == keys(second)
+    # A dialog is the same dialog whichever page opened it.
+    assert identity(screen(path="/a", modal=True)) == identity(screen(path="/b", modal=True))
+    save = control(0, "button", "Save")
+    assert keys(screen(controls=[save])) == set()
+
+
+def test_a_planned_step_is_found_again_by_what_it_is_not_where_it_was():
+    def on(*controls):
+        return options(screen(controls=list(controls)), {}, "qa-test", 0, 8)
+
+    name = control(0, "textbox", "Name", type="text", filled=False, required=True, invalid=True, min="",
+                   limit=-1, problem="valueMissing", form=0)
+    submit = control(1, "button", "Save", type="submit", form=0)
+    planned = next(o for o in on(name, submit) if o["tool"] == "submit")
+    filled = on({**name, "filled": True, "invalid": False, "synthetic": True, "problem": ""}, {**submit, "index": 7})
+    found = graph.matching(filled, planned)
+    assert found["args"]["index"] == 7 and found["rule"] == "save" and planned["rule"] == "invalid"
+    fill = next(o for o in on(name, submit) if o["tool"] == "fill" and o["variant"] == "valid")
+    assert graph.matching(filled, fill) == {}, "a field already filled is not filled again"
 
 
 def test_recovery_keeps_completed_results_and_closes_unfinished_objectives(results):  # noqa: F811

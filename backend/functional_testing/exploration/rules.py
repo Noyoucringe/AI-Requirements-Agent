@@ -11,7 +11,7 @@ Nothing here names a screen, a field or an endpoint of any application.
 import re
 from typing import Literal
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from ...app.models import Strict
 
@@ -46,6 +46,24 @@ class Choice(Strict):
             return handler(value)
         except ValidationError:
             return None
+
+
+class Plan(Strict):
+    """A short ordered plan for the page in view. A badly formed step does not lose the others."""
+
+    steps: list[Choice] = Field(min_length=1, max_length=6)
+
+    @model_validator(mode="before")
+    @classmethod
+    def usable_steps(cls, value):
+        rows = value.get("steps", [value]) if isinstance(value, dict) else []  # one choice is a plan of one
+        kept = []
+        for row in rows if isinstance(rows, list) else []:
+            try:
+                kept.append(Choice.model_validate(row))
+            except ValidationError:
+                pass
+        return {"steps": kept[:6]}
 
 
 class Diagnosis(Strict):
@@ -113,9 +131,21 @@ FAILURE = re.compile(r"\b(not|no|fail\w*|error|unable|could ?n.t|cannot|invalid|
 # Going back over ground already covered, rather than testing something on the current page.
 TRAVEL = frozenset({"switch", "return", "refresh", "back", "dismiss"})
 
+# The order in which actions and model requests are spent, most useful first. Permission probes need no
+# decision. ENTRY prepares an experiment. VIEW only changes what is shown. REPEAT is not run.
+PROBE, ENTRY, EXPERIMENT, EXPLORE, DESTRUCTION, VIEW, REPEAT = range(7)
+# A button that starts with one of these asks for a change or a result.
+ACTING = re.compile(r"(create|add|new|save|update|submit|send|apply|approve|reject|register|record|book|renew|"
+                    r"close|complete|archive|confirm|generate|assign|invite|answer|rewrite|publish|restore|"
+                    r"activate|import|run|start)\b", re.I)
+NARROWING = re.compile(r"\b(search|filter|find|sort)\b", re.I)
+COSMETIC = re.compile(r"\b(theme|collapse navigation|expand navigation)\b", re.I)
+PLACEHOLDER = re.compile(r"\s*(select|choose|pick|--|—|–)", re.I)  # a picker nothing is picked in yet
+
 
 def identity(page):
-    return f"{page['actor']} · {page['path']} · {page['heading']}"
+    # A dialog is the same dialog whichever page opened it.
+    return f"{page['actor']} · {'dialog' if page['modal'] else page['path']} · {page['heading']}"
 
 
 def place(page, chrome=False):
@@ -136,17 +166,74 @@ def describe(page):
     return features
 
 
-def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), entry="/"):
-    """Offer one action at a time. The planner can change course on each fresh observation.
+def repeats(item, opened, path=""):
+    """A button that opens what another already opened: the same dialog from another page, the same page
+    from the navigation frame or a tile (a label with a sentence about where it leads), or the same action
+    on another row of this list. A single word such as "Open" says too little to tell, except between
+    the rows of one list."""
+    name = item["name"].lower()
+    for kind, other, *origin in opened:
+        other = other.lower()
+        if item.get("context") and name == other and origin == [path]:
+            return True
+        if len(name.split()) < 2:
+            continue
+        shorter, longer = sorted((name, other), key=len)
+        if kind == "dialog" and name == other:
+            return True
+        if kind == "page" and (item.get("chrome") or name.endswith(".")) and (
+                longer == shorter or longer.startswith(shorter + " ")):
+            return True
+    return False
+
+
+def rank(item, tool, forms, page_acts, visited, opened, path=""):
+    """How much an action on this control can prove, from its semantics alone."""
+    name = item["name"]
+    if tool in ("click", "submit", "navigate"):
+        if COSMETIC.search(name) or repeats(item, opened, path):
+            return REPEAT
+        if DESTRUCTIVE.search(name):
+            return DESTRUCTION
+        if item.get("disclosure"):  # a section header only shows or hides what is already there
+            return VIEW
+        if tool == "navigate":
+            return VIEW if item["to"] in visited else EXPLORE
+        if tool == "submit":
+            return EXPERIMENT
+        if item["role"] == "radio" and item["form"] in forms:
+            return ENTRY
+        if name.strip().lower() in ("close", "cancel"):
+            return VIEW
+        return EXPERIMENT if ACTING.match(name) else EXPLORE
+    if NARROWING.search(name) or item.get("type") == "search":
+        return VIEW
+    if item["form"] in forms or item.get("required"):
+        return ENTRY
+    if tool == "fill":
+        return ENTRY if page_acts else VIEW  # typing matters when something on the page can use it
+    if tool == "select" and not item.get("filled") and PLACEHOLDER.match(item.get("current", "")):
+        return ENTRY
+    return VIEW
+
+
+def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), entry="/",
+            visited=frozenset(), opened=frozenset()):
+    """Offer one action at a time, each ranked by what it can prove.
 
     ``marker`` prefixes every typed value, and ``step`` makes each value new, so what reached storage
     can be told apart. ``frontier`` lists other observed pages that still have untried actions.
+    ``visited`` and ``opened`` are the addresses this role has been to and what its buttons opened.
     """
     options = []
     controls = page["controls"]
     typed = f"{marker}-{step}"
+    opened = () if page["modal"] else opened  # inside a dialog, the same words confirm rather than reopen
+    forms = {c["form"] for c in controls if c.get("type") == "submit" and c["form"] >= 0}
+    page_acts = bool(forms) or any(c["role"] in ("button", "menuitem") and ACTING.match(c["name"])
+                                   for c in controls)  # disabled ones count: an entry may enable them
 
-    def offer(name, tool, rule, priority, *, item=None, variant="", **args):
+    def offer(name, tool, rule, priority, *, item=None, variant="", tier=None, **args):
         source, expected = RULES[rule]
         if rule == "deny":
             source += " · Authorize(" + restricted[args["path"]] + ")"
@@ -159,11 +246,19 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
             expected += " " + item["to"]
         if rule == "toggle":
             expected += " From " + str(item["checked"]) + "."
+        once = False
         if item is not None:
             args["index"] = item["index"]
+            tier = rank(item, tool, forms, page_acts, visited, opened, page["path"])
+            if tool == "fill" and tier == ENTRY and variant != "valid":
+                tier = EXPLORE  # a boundary value comes after the form has been sent once as intended
+            # A view control, or a button tied to no row or form, is the same wherever it appears.
+            once = tier == VIEW or (tool == "click" and tier == EXPLORE and not item["context"])
+        elif tool in ("read", "inspect"):
+            tier = PROBE
         options.append({"feature": name, "tool": tool, "rule": rule, "source": source, "expected": expected,
-                        "variant": variant, "priority": priority, "args": args,
-                        "chrome": bool(item and item.get("chrome"))})
+                        "variant": variant, "priority": priority, "args": args, "tier": tier, "once": once,
+                        "name": item["name"] if item else "", "chrome": bool(item and item.get("chrome"))})
 
     if not page["modal"]:
         if page.get("catalog"):
@@ -178,7 +273,7 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
         offer("Refresh", "refresh", "unknown", 1)
         for known in frontier:
             offer("Return to " + known["page"], "return", "return", 3, actor=known["actor"], path=known["path"],
-                  entry=entry)
+                  entry=entry, tier=known.get("best"))
     else:
         offer("Dismiss dialog", "dismiss", "unknown", 2)
 
@@ -223,13 +318,15 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
 
 
 def shared(option):
-    """Offered on every page of a role, so tried once per role: the navigation frame and permission probes."""
-    return bool(option.get("chrome")) or option["tool"] == "read"
+    """The same wherever a role meets it, so tried once: the navigation frame, permission probes, view
+    controls and buttons tied to no row or form."""
+    return bool(option.get("chrome") or option.get("once")) or option["tool"] == "read"
 
 
 def signature(page, option):
     where = f"{page['actor']} · every page" if shared(option) else identity(page)
-    return (where, option["feature"], option["tool"], option["rule"], option["variant"])
+    # One value shows that a view control works; its other values are not separate tests.
+    return (where, option["feature"], option["tool"], option["rule"], "" if option.get("once") else option["variant"])
 
 
 def succeeded(write):

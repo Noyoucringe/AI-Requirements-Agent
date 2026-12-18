@@ -32,8 +32,10 @@ KINDS = {
     "state": ("action", ("requirement",)),
     "runtime": ("action", ("runtime",)),
     "server": ("action", ("server",)),
-    "deny": ("restricted", ("deny", "permission")),
-    "permission": ("restricted", ("permission", "deny")),
+    # The requirement of a restricted section says what a refusal shows, so a page that does not refuse is
+    # also reported against that requirement.
+    "deny": ("restricted", ("deny", "permission", "requirement")),
+    "permission": ("restricted", ("permission", "deny", "requirement")),
 }
 NOUNS = ("lantern", "harbor", "orchard", "kettle", "beacon", "meadow", "anvil", "saddle", "falcon", "pebble",
          "violin", "cellar", "glacier", "thimble", "marble", "parcel", "awning", "trellis", "summit", "dynamo",

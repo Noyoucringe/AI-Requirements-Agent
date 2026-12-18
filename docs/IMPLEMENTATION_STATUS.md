@@ -1,5 +1,26 @@
 # Implementation status
 
+## Autonomous exploration: budget spent on testable behaviour (18 December 2026, `feature/autonomous-functional-testing`, not published)
+
+**Cause, from two recorded runs on this workspace** (sessions `FTS-33bd…` and `FTS-e850…`). Every browser action cost one model request of about 2,560 input tokens (40 requests, 102,843 input tokens, stopped at the action limit; 45 requests, 116,455 of 120,000 tokens, stopped at the token limit). 36 of 40 and 39 of 45 actions set a filter, a sort box or a picker, and the pickers of one screen counted as new again on each of the four addresses that show it. Buttons with "register" or "submit" in their names ranked as changes although they only open pages. The generate workflow and the Super User role were never reached, and the permission checks were never chosen. Choosing from a list is a step, not a check, so both runs ended with 0 passed, 0 failed and 1 unverified.
+
+**Changed.** Actions are ranked by what they can prove. Permission checks, trips back to pages with work left, closing dialogs, view checks and a switch of role at halfway need no model request. One request returns a plan of up to six steps. A view control, a dialog, a button that only opens something and the same action on another row of a list are tested once rather than once per page, value or row; section headers and theme toggles are not treated as experiments; boundary values follow the valid submit. A defect is reproduced and diagnosed once: when another control or role shows the same symptom, the test joins the defect. Spending limits, the disposable test copy and the rules that decide verdicts are unchanged, and no limit was raised.
+
+**Measured** on the product's disposable test copy with 100 actions, real Edge and loopback stand-in models that follow the offered order (no paid request). Tokens are estimated from the request text at 4.05 characters per token, calibrated on a recorded request. `python -m backend.tests.benchmark.efficiency` repeats it.
+
+| | before (`bb5e84f`) | one step per reply | up to six steps per reply |
+|---|---:|---:|---:|
+| Model requests | 100 | 86 | 48 |
+| Estimated input tokens | 198,780 | 108,277 | 59,621 |
+| Pages reached | 10, one role | 16, both roles | 18, both roles |
+| Behaviour checks passed | 5 | 11 | 10 |
+
+The generated applications of the benchmark, with the mock policy, found 12 of 12 planted defects before and after, 11 of them confirmed, with no false positives, on 284 and then 143 model requests. An intermediate run missed one defect (11 of 12): a defect that was already confirmed was reproduced again, up to six actions each time, each time another control showed it, which used 28 of 80 actions in one application and left the section with the permission defect unvisited. That is fixed in the figures above.
+
+**Checks.** `ruff check backend` passed. Run alone on a scratch MongoDB: 26 passed (all autonomous tests, including both generated-application runs, the bad-model, recovery and disabled cases and the new unit tests; the prompt registry; the autonomous one-click browser test). Not run: the full backend suite and `scripts/check.ps1` (the last full run was on `bb5e84f`); the React client is unchanged, only the browser driver `explore.mjs` changed.
+
+**Not verified:** any real model, so planning quality, cost and verdicts with DeepSeek are unknown until an approved live run. The stand-in takes the first offered controls, so the figures show what the worker does with a model that exercises no judgement. A form whose submit button stays disabled until its fields are filled still costs two requests. The Business Analyst is offered "Create New Project" but refused by the server, so such saves stay unverified; that is a product defect, not a testing one.
+
 ## Autonomous functional testing: reviewed and reworked (17 December 2026, `feature/autonomous-functional-testing`, not published)
 
 [How it works, what counts as a defect, limits and the benchmark](AUTONOMOUS_TESTING.md).
