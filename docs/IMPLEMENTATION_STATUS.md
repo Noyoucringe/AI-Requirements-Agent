@@ -35,6 +35,12 @@ that section and passes. The other three (`test_functional_visual.py`, visible m
 because an Edge renderer left behind by a test run I had interrupted was still alive; with it stopped, all seven tests in that
 file pass. That file's tests check that no browser process is left behind and would catch a real leak the same way.
 
+**Fresh checkout (21 December 2026).** A clone of `origin/main` at `675ee52` in an empty folder, set up only with the documented
+`scripts\setup.ps1` (319 seconds; a copy of `.env.example` pointed at a scratch MongoDB on a spare port), started its API with
+`scripts\backend.ps1` (health check answered), and passed `npm run build`, `npm run lint`, 189 client tests, `ruff check backend`
+and 12 backend browser tests (smoke import and run, the workspace visual test, device profiles, the three-application
+benchmark). The primary MongoDB and the live database were not touched.
+
 Not verified here: the layout of the PDF reports as rendered pages (text and structure only), a screen reader, a real
 phone, and any hosted model. The brand logos are not in the repository (`frontend/public/brand` is git-ignored), so every
 logo request returns 404 in a fresh checkout.
