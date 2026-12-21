@@ -135,7 +135,8 @@ CLAIMING = re.compile(r"\b(create|add|save|delete|remove|update|submit|send|appl
 SUCCESS = re.compile(r"\b(saved|created|added|updated|submitted|registered|recorded|sent|approved|booked|"
                      r"renewed|cancelled|deleted|removed|closed|completed|archived|success\w*)\b", re.I)
 FAILURE = re.compile(r"\b(not|no|fail\w*|error|unable|could ?n.t|cannot|invalid|required|denied|refused|"
-                     r"must|already)\b", re.I)
+                     r"must|already|valid|enter|choose|between|unavailable|past|too|least|exceed\w*|missing|empty|"
+                     r"blank|wrong|incorrect|expired|taken|duplicate|forbidden)\b", re.I)
 # Going back over ground already covered, rather than testing something on the current page.
 TRAVEL = frozenset({"switch", "return", "refresh", "back", "dismiss"})
 
@@ -322,7 +323,8 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
                 offer(name, "select", "select", 6, item=item, variant=opt["label"], option=opt["i"])
         elif role == "checkbox":
             offer(name, "toggle", "toggle", 6, item=item)
-        elif item.get("to") and depth < max_depth and (in_scope is None or in_scope(item["to"])):
+        elif (item.get("to") and depth < max_depth and not SKIPPED.search(name)
+              and (in_scope is None or in_scope(item["to"]))):
             offer(name, "navigate", "link", 7, item=item)
         elif item["type"] == "submit" and item["form"] >= 0:
             fields = [c for c in controls if c["form"] == item["form"] and not c["disabled"]]
@@ -352,7 +354,8 @@ def signature(page, option):
 
 
 def succeeded(write):
-    return 200 <= write["status"] < 300
+    """A change the server took: a success, or a redirect, which is how a classic form answers a post."""
+    return 200 <= write["status"] < 400
 
 
 def success_message(before, after):

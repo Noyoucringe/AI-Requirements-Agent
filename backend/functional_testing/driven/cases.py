@@ -10,7 +10,8 @@ from collections import defaultdict
 from datetime import date, timedelta
 from hashlib import sha256
 
-from ..grounding import CONTEXT, overlap, subject_words
+from ...app.rag.lexical import terms
+from ..grounding import CONTEXT, IDENTIFIER, overlap, stem
 
 EDITABLE = ("textbox", "spinbutton", "searchbox")
 LETTERS, DIGITS = "abcdefghijklmnopqrstuvwxyz", "1234567890"
@@ -22,19 +23,23 @@ NEXT = re.compile(r"^(?:next|continue|proceed|submit|save|register|sign\s*up|fin
 VALID_EMAIL, INVALID_EMAILS = "person.name@example.test", ("plainaddress", "name@@example.test", "name example@example.test")
 
 
+def subject_words(text):
+    """The words that name a field. Unlike matching a screen to a requirement, nothing here is interface noise:
+    Date, Time, Type and Status are the names fields have."""
+    return {stem(t) for t in terms(IDENTIFIER.sub(" ", text))}
+
+
 def label_words(name):
     """The words that name a field. Hints in brackets and required markers are not part of the name."""
     return subject_words(CONTEXT.sub(" ", name).replace("*", " "))
 
 
 def fields_for(clause, controls):
-    """The editable controls whose label a clause names in full. Of several, only the most specific labels."""
+    """The controls whose label a clause names in full, leaving out a label that is only part of another one named."""
     wanted = subject_words(clause)
-    hits = [(len(words), c) for c in controls if (words := label_words(c["name"])) and overlap(words, wanted) == words]
-    if not hits:
-        return []
-    best = max(n for n, _ in hits)
-    return [c for n, c in hits if n == best]
+    hits = [(words, c) for c in controls if (words := label_words(c["name"])) and overlap(words, wanted) == words]
+    # A label that is part of another named label ("name" within "patient name") is not named on its own.
+    return [c for words, c in hits if not any(words < other for other, _ in hits)]
 
 
 def made_of(alphabet, length, bad=""):
@@ -82,12 +87,17 @@ def clamp(wanted, low, high):
     return min(n, high) if high is not None else n
 
 
-def valid_sample(control, rules):
+def valid_sample(control, rules, today=None):
     """A value every stated rule of this field accepts, or "" when nothing is stated for it."""
     if not rules:
         return ""
     if any(r["kind"] == "format" and r["params"].get("type") == "email" for r in rules):
         return VALID_EMAIL
+    if band := next((r for r in rules if r["kind"] == "range"), None):
+        return str(band["params"]["low"])
+    if side := next((r for r in rules if r["kind"] == "date_limit"), None):
+        day = (today or date.today()) + timedelta(days=1 if side["params"]["refused"] == "past" else -1)
+        return day.isoformat() if control.get("type") == "date" else ""
     low, high = limits(rules)
     return made_of(alphabet_of(control, rules), max(clamp(6, low, high), 1))
 
@@ -158,6 +168,20 @@ def format_cases(control, rule):
         out.append(case(rule, control, f"email+invalid{n}", value, "reject", "format",
                         f"{control['name']}: malformed address {n}", message=message))
     return out
+
+
+def date_cases(control, rule, today):
+    """Yesterday or tomorrow, whichever side a rule refuses, and today, which it does not. Only a field that takes a
+    date is given one: a date typed into free text has no format that is stated."""
+    if control.get("type") != "date":
+        return []
+    side, name, message = rule["params"]["refused"], control["name"], rule.get("message", "")
+    bad = today - timedelta(days=1) if side == "past" else today + timedelta(days=1)
+    return [
+        case(rule, control, "date-refused", bad.isoformat(), "reject", "boundary_reject",
+             f"{name}: {side} date ({bad.isoformat()})", message=message),
+        case(rule, control, "date-today", today.isoformat(), "accept", "boundary_accept", f"{name}: today ({today.isoformat()})"),
+    ]
 
 
 def range_cases(control, rule):
@@ -270,6 +294,8 @@ def build(rules, page, today=None, tables=()):
                 out += format_cases(control, rule)
             elif rule["kind"] == "range":
                 out += range_cases(control, rule)
+            elif rule["kind"] == "date_limit":
+                out += date_cases(control, rule, today)
     enabled, everything = named(page), named(page, disabled=True)
     for rule in rules:
         if rule["kind"] == "bands":

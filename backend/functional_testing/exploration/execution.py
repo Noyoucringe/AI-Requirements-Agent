@@ -11,6 +11,8 @@ from ...app.ai import Usage
 from ...app.budget import EXHAUSTED, Budget, rates
 from ...app.models import Problem
 from ..environment import EnvironmentFailed, Target, target_name
+from ..external import execution as external
+from ..external.safety import Unsafe
 from ..redaction import Redactor
 from ..runner import EVIDENCE_ROOT, PREVIEW, BrowserLost, TimedOut, salvage
 from ..storage import BLOCKED, CANCELLED, FAILED, PASSED
@@ -52,11 +54,17 @@ async def explore(service, session, cancel):
         return BLOCKED, "Access withdrawn before exploration."
     if cancel.is_set():
         return CANCELLED, "Stopped before exploration."
+    row = None
+    if session.get("environment"):
+        row, refusal = await external.load(service, session)
+        if refusal:
+            return BLOCKED, refusal
     run = await asyncio.to_thread(store.create, session["organization_id"], "autonomous",
-                                  session["requested_by"], mode=session["mode"], session_id=sid)
-    rid, database = run["run_id"], target_name()
+                                  session["requested_by"], project_id=row["project_id"] if row else None,
+                                  mode=session["mode"], session_id=sid)
+    rid, database = run["run_id"], ("external:" + row["environment_id"] if row else target_name())
     folder = EVIDENCE_ROOT / rid
-    status, summary, explorer = BLOCKED, "Exploration interrupted.", None
+    status, summary, explorer, redactor, kept = BLOCKED, "Exploration interrupted.", None, None, ()
     preferences = await service.app_store.prefs()
     # Not an analysis session: the request rows must not point at one.
     usage = Usage(preferences.get("provider"), None)
@@ -68,19 +76,26 @@ async def explore(service, session, cancel):
         (folder / PREVIEW).mkdir(parents=True, exist_ok=True)
         model = None if session.get("replay") else provider_target(service, preferences)
         password = secrets.token_urlsafe(24)
-        deadline = time.monotonic() + cfg.functional_tests_timeout_seconds
+        limit = min(cfg.functional_tests_timeout_seconds, row["limits"]["minutes"] * 60) if row \
+            else cfg.functional_tests_timeout_seconds
+        deadline = time.monotonic() + limit
         async with AsyncExitStack() as stack:
-            target = Target(service.uri, database, password, folder / "application.log", "autonomous",
-                            cancel=StartupGuard(cancel, deadline))
-            await asyncio.to_thread(target.__enter__)
-            stack.push_async_callback(asyncio.to_thread, target.close)
-            browser = await asyncio.to_thread(Browser, target, store, run, folder, Redactor(password),
-                                              cancel, deadline, cfg.functional_tests_slow_mo_ms)
+            if row:
+                browser, redactor = await external.attach(service, row, run, folder, cancel, deadline)
+            else:
+                target = Target(service.uri, database, password, folder / "application.log", "autonomous",
+                                cancel=StartupGuard(cancel, deadline))
+                await asyncio.to_thread(target.__enter__)
+                stack.push_async_callback(asyncio.to_thread, target.close)
+                browser = await asyncio.to_thread(Browser, target, store, run, folder, Redactor(password),
+                                                  cancel, deadline, cfg.functional_tests_slow_mo_ms)
             browser.embedder = service.embedder
             browser.check()
             await asyncio.to_thread(browser.__enter__)
             stack.push_async_callback(asyncio.to_thread, browser.__exit__, None, None, None)
             explorer = Explorer(browser, service, session, model, usage)
+            if row:  # an environment can shorten a session, never lengthen it
+                explorer.cfg = cfg.model_copy(update={"functional_tests_max_actions": row["limits"]["max_actions"]})
             summary = await explorer.run()
             if summary in (EXPLORED, REPLAYED):
                 status = PASSED
@@ -96,6 +111,8 @@ async def explore(service, session, cancel):
         summary = "Model budget reached." if exc.category == EXHAUSTED else "Model planning unavailable."
     except EnvironmentFailed:
         summary = "Isolated environment unavailable."
+    except Unsafe as exc:
+        summary = str(exc)
     except Exception as exc:
         log.warning("Exploration interrupted: %s", type(exc).__name__)
         summary = "Worker interrupted. Remaining coverage is unverified."
@@ -121,7 +138,11 @@ async def explore(service, session, cancel):
         finally:
             # Only masked screenshots survive, even on a worker or browser fault.
             try:
-                manifest = await asyncio.to_thread(salvage, rid)
+                if row and redactor:
+                    kept, notes = await asyncio.to_thread(external.finalize, folder, redactor, cfg)
+                    if explorer and notes:
+                        explorer.last["notes"] = notes
+                manifest = await asyncio.to_thread(salvage, rid, kept)
             except OSError:
                 manifest = []
             await asyncio.to_thread(store.finish, rid, status, summary, manifest)

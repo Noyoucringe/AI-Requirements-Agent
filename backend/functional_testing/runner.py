@@ -27,7 +27,7 @@ log = logging.getLogger("requirements_studio.functional_testing")
 EVIDENCE_ROOT = STATE / "functional-tests"
 EVIDENCE_TYPES = {
     ".png": "image/png", ".json": "application/json", ".log": "text/plain", ".txt": "text/plain",
-    ".zip": "application/zip",
+    ".zip": "application/zip", ".webm": "video/webm",
 }
 RAW = "raw"  # traces as the browser wrote them: never listed or served, always removed
 STOP_GRACE_SECONDS = 20
@@ -54,7 +54,7 @@ def evidence_manifest(folder):
     return rows
 
 
-def salvage(run_id):
+def salvage(run_id, keep=()):
     """What an interrupted run may keep. Its traces and logs were never cleaned of credentials, and
     the values needed to clean them are gone with the process, so they are removed. Screenshots,
     which only ever show the screen, stay as evidence. Returns the manifest of what is left."""
@@ -64,7 +64,7 @@ def salvage(run_id):
     shutil.rmtree(folder / RAW, ignore_errors=True)
     shutil.rmtree(folder / PREVIEW, ignore_errors=True)
     for path in folder.iterdir():
-        if path.is_file() and path.suffix != ".png":
+        if path.is_file() and path.suffix != ".png" and path.name not in keep:
             path.unlink(missing_ok=True)
     return evidence_manifest(folder)
 

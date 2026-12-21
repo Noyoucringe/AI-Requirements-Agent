@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from ..driven.runner import Driven
 from ..exploration.browser import Channel
+from ..exploration.rules import DESTRUCTIVE
 from ..runner import watcher
 from .config import fingerprint
 
@@ -31,6 +32,7 @@ def in_scope(prefixes):
 
 class ExternalBrowser(Channel):
     roles = ("tester",)
+    grace = 25
 
     def __init__(self, environment, requirements, store, run, folder, clean, cancel, deadline, slow_mo, *,
                  policy, pins, addresses, credentials=None, embedder=None):
@@ -53,6 +55,15 @@ class ExternalBrowser(Channel):
         today = date.fromisoformat(reference["date"]) if reference.get("date") else None
         self.driven = Driven(self.requirements, today=today, tables=reference.get("tables", ()),
                              writes=bool(environment["allowed_writes"]), files=True)
+
+    def permits(self, option, page):
+        """An authorized application is not ours to tidy: removing something is tried only on a row that holds a
+        value this run created, so that data which was already there is never touched."""
+        if option["tool"] in ("click", "submit") and DESTRUCTIVE.search(option.get("name", "")):
+            item = next((c for c in page["controls"] if c["index"] == option["args"].get("index")), None)
+            context = (item or {}).get("row") or (item or {}).get("context", "")
+            return bool(context) and (self.marker in context or any(v in context for v in self.driven.created))
+        return True
 
     def may_read(self, actor):
         return True  # the requirements were read for the person who started the session, in its project

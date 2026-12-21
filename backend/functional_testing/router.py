@@ -83,7 +83,8 @@ class RunRequest(BaseModel):
 class SessionRequest(BaseModel):
     """Only the strategy and how to watch. No targets or actions from the client."""
 
-    strategy: Literal["regression", "autonomous"] = "regression"
+    strategy: Literal["regression", "autonomous", "environment"] = "regression"
+    environment_id: str | None = Field(None, pattern=r"^TE-[0-9a-f]{32}$")
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["live", "visible", "headless"] = "live"
@@ -642,25 +643,61 @@ async def list_sessions(request: Request, who=Depends(RUN_ALL)):
     }
 
 
+async def environment_for(request, who, environment_id):
+    """What a session on an authorized environment is bound to, or the reason it cannot start. No model and
+    no application is contacted."""
+    agent = service(request)
+    if not is_operator(who):
+        raise Problem(FORBIDDEN, 403)
+    if not environment_id:
+        raise Problem("Choose the testing environment.", 422)
+    from .external import config
+
+    row = await asyncio.to_thread(agent.environments.get, environment_id, who.organization_id)
+    if row is None:
+        raise Problem("Testing environment not found.", 404)
+    await authorize_project(database(request), who, row["project_id"], "requirements.read")
+    if reason := config.usable(row):
+        raise Problem(reason, 409)
+    if not agent.cfg.functional_tests_autonomous:
+        raise Problem("Autonomous testing is off. Set FUNCTIONAL_TESTS_AUTONOMOUS=true and restart the server.", 409)
+    if reason := unavailable(EXPLORER):
+        raise Problem(reason, 409)
+    from .exploration.execution import provider_target
+
+    try:
+        target = provider_target(agent, await agent.app_store.prefs())
+    except Problem as exc:
+        raise Problem(exc.message, 409) from None
+    if setting := used_up(await agent.spending(), target.local):
+        raise Problem(f"The spending allowance ({setting}) is used up.", 409)
+    return {"environment_id": row["environment_id"], "name": row["name"], "type": row["type"],
+            "project_id": row["project_id"], "fingerprint": row["authorization"]["fingerprint"]}
+
+
 @router.post("/sessions", status_code=202)
 async def start_session(request: Request, body: SessionRequest | None = None, who=Depends(RUN_ALL)):
     body = body or SessionRequest()
     agent = service(request)
+    environment = None
     if body.strategy == "autonomous":
         if not is_operator(who):
             raise Problem(FORBIDDEN, 403)
         if reason := await autonomous_blocker(request, who):
             raise Problem(reason, 409)
+    elif body.strategy == "environment":
+        environment = await environment_for(request, who, body.environment_id)
     elif reason := session_blocker(request):
         raise Problem(reason, 409)
     try:
-        session = await agent.start_session(who, body.mode, body.strategy)
+        session = await agent.start_session(who, body.mode, body.strategy, environment=environment)
     except Busy as exc:
         raise Problem(str(exc), 409) from None
     await record(
         request, who, "functional_test.session_requested", ResourceScope(who.organization_id),
         "functional_test_session", session["session_id"],
-        {"strategy": body.strategy, "scenarios": [entry["scenario_id"] for entry in session["scenarios"]]},
+        {"strategy": body.strategy, "scenarios": [entry["scenario_id"] for entry in session["scenarios"]],
+         **({"environment_id": environment["environment_id"]} if environment else {})},
     )
     return {"session_id": session["session_id"], "status": session["status"]}
 

@@ -176,3 +176,42 @@ def test_a_control_with_no_stated_rule_gets_nothing_and_the_form_is_asked_for_it
     assert found["name"] == "Next"
     assert cases.valid_sample(field(0, "x"), []) == "" and cases.valid_sample(
         field(0, "Code"), extract(requirement(("C", "g", "w", "The code must be exactly 4 digits")))) == "1234"
+
+
+def test_a_confirmation_is_never_what_a_refused_value_is_expected_to_show():
+    assert message_of('the quantity is between 1 and 10 and "Added to cart." is shown') == ""
+    assert message_of('"Customer registered." is shown') == ""
+    assert message_of('"First name is required." is shown when it is empty') == "First name is required."
+    assert message_of('"Registration is closed" is shown') == "Registration is closed"
+    assert message_of('"You do not have access" is shown') == "You do not have access"
+
+
+def test_a_rule_belongs_to_the_field_of_its_own_statement_not_to_every_field_a_sentence_names():
+    spec = requirement(("Registration", "staff open the form", "staff select Register",
+                        "First name is required and at most 18 letters, Age is between 18 and 99, and "
+                        "\"Customer registered.\" is shown"))
+    controls = [field(0, "First name"), field(1, "Age", role="spinbutton", type="number")]
+    built = cases.build(extract(spec), page(*controls))
+    by_field = {}
+    for item in built:
+        by_field.setdefault(item["control"], set()).add(item["tag"])
+    assert not any(tag.startswith("range") for tag in by_field["First name"])
+    assert by_field["Age"] >= {"range-low", "range-high", "range-under", "range-over"}
+    # Lists inside one statement stay together, and a quoted message with commas is not split.
+    assert kinds("Surname holds letters, spaces, hyphens and apostrophes only")
+    assert [c["clause"] for c in extract(requirement(("A", "g", "w", 'Name is required, "Name, as typed, is required." is shown')))]
+
+
+def test_a_date_that_must_not_lie_on_one_side_of_today_is_tried_on_that_side_and_on_today():
+    from backend.functional_testing.driven.constraints import date_side
+
+    assert date_side("Dates in the past are refused") == "past"
+    assert date_side("A date before today cannot be chosen") == "past"
+    assert date_side("A future date is not allowed") == "future"
+    assert date_side("Past appointments are listed") is None, "listing says nothing about refusing"
+    assert date_side("The date is shown") is None
+    spec = requirement(("Booking", "a patient opens the form", "selects Book", "Dates in the past are refused"))
+    built = cases.build(extract(spec), page(field(0, "Date", type="date")), today=date(2026, 12, 21))
+    by_tag = {c["tag"]: (c["value"], c["expect"]["outcome"]) for c in built}
+    assert by_tag == {"date-refused": ("2026-12-20", "reject"), "date-today": ("2026-12-21", "accept")}
+    assert cases.build(extract(spec), page(field(0, "Date")), today=date(2026, 12, 21)) == []

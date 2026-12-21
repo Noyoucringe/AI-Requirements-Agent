@@ -55,6 +55,12 @@ OPTIONAL = re.compile(r"\b(?:is|are)\s+optional\b|\bcan\s+be\s+left\s+(?:empty|b
 REQUIRES = re.compile(
     r"\b(?:requires?|needs?|must\s+(?:enter|provide|complete|fill(?:\s+in)?))\s+(.{3,160}?)"
     r"(?:\s+(?:before|to\s+(?:continue|proceed|advance|go\s+on|move\s+on))|[.;]|$)", re.I)
+# A date that must not lie on one side of today: "dates in the past are refused", "a future date is not allowed".
+DATE_SIDE = re.compile(
+    r"\b(?:(?:in\s+the|a)\s+(past|future)|(?:before|earlier\s+than|prior\s+to)\s+today|(?:after|later\s+than)\s+today|"
+    r"(past|future)\s+dates?)\b", re.I)
+DATE_REFUSED = re.compile(r"\b(?:refus\w*|reject\w*|not\s+(?:be\s+)?(?:allowed|accepted|permitted|selectable|chosen)|"
+                          r"cannot\s+be\s+(?:chosen|selected|booked|entered)|invalid|disabled|blocked|prevent\w*)\b", re.I)
 EMAIL = re.compile(r"\bvalid\s+e-?mail(?:\s+address)?(?:\s+format)?\b|\be-?mail\s+(?:format|address)\s+(?:is|must be)\s+valid\b", re.I)
 DEPENDS = (
     re.compile(r"(?:a\s+|the\s+)?(?:valid\s+)?(?P<source>[a-z][a-z ]{1,24}?)\s+(?:auto[- ]?(?:populates?|fills?|completes?)|"
@@ -69,6 +75,9 @@ FILE_TYPE = re.compile(r"\b(" + "|".join(FILE_TYPES) + r")\b", re.I)
 FILE_SIZE = re.compile(r"(\d{1,5}(?:\.\d+)?)\s*(kb|mb|gb)\b", re.I)
 QUOTED = re.compile(r"\"([^\"]{3,160})\"|“([^“”]{3,160})”")
 SPLIT = re.compile(r"\s*;\s*|(?<=[.!?])\s+(?=[A-Z])|\n+|,\s+(?:and|but|while|whereas)\s+(?=[A-Za-z]+\s+[a-z]+\s+(?:must|should|is|are|can))")
+# A comma that opens a new statement about another field: ", Age is between ...". A comma inside a list of
+# values ("letters, spaces and hyphens") or inside a quoted message is not one.
+SUBJECT = re.compile(r",\s+(?=[A-Z][A-Za-z' -]{1,30}?\s+(?:is|are|must|should|cannot|can|may|has|have)\b)")
 NORMALIZE = ((re.compile(r"\be[- ]mail\b", re.I), "email"), (re.compile(r"[–—]"), "-"),
              (re.compile(r"\bpost(?:al)?[- ]?code\b", re.I), "zip code"))
 
@@ -110,10 +119,17 @@ def clauses(requirement):
     return [(ref, text) for ref, text in found if str(text).strip()]
 
 
+REFUSING = re.compile(
+    r"\b(?:required|invalid|must|cannot|can't|not|no|error|refus\w*|reject\w*|denied|already|unavailable|too|between|"
+    r"at\s+least|at\s+most|only|closed|fail\w*|unable|forbidden|exceed\w*|mandatory|enter|choose|select|valid|"
+    r"missing|empty|blank|past|expired)\b", re.I)
+
+
 def message_of(clause):
-    """The quoted text a clause says is shown, if any."""
+    """The quoted text a clause says is shown when a value is refused, if any. A quoted confirmation, such as
+    \"Saved\", is what an accepted value shows, so it is never what a refused one is expected to show."""
     quoted = [" ".join((a or b).split()) for a, b in QUOTED.findall(clause)]
-    return quoted[0] if quoted else ""
+    return next((q for q in quoted if REFUSING.search(q)), "")
 
 
 CHAR_UNITS = {"character": "character", "char": "character", "letter": "letter", "digit": "digit",
@@ -202,6 +218,20 @@ def upload(clause):
     return {"types": types, "max_bytes": limit}
 
 
+def date_side(clause):
+    """"past" or "future" when a clause says that dates on that side of today are refused, else None."""
+    if not DATE_REFUSED.search(clause) or not re.search(r"\bdates?\b|\bday\b", clause, re.I):
+        return None
+    match = DATE_SIDE.search(clause)
+    if not match:
+        return None
+    word = (match.group(1) or match.group(2) or "").lower()
+    text = match.group(0).lower()
+    if word in ("past", "future"):
+        return word
+    return "past" if re.match(r"before|earlier|prior", text) else "future"
+
+
 def rules(clause):
     """[(kind, params)] stated by one clause."""
     found = []
@@ -215,6 +245,8 @@ def rules(clause):
         found.append(("required", {}))
     if EMAIL.search(clause):
         found.append(("format", {"type": "email"}))
+    if (side := date_side(clause)) is not None:
+        found.append(("date_limit", {"refused": side}))
     table = bands(clause)
     if table:
         found.append(("bands", {"bands": table, "basis": "birth" if re.search(r"\b(?:birth|dob)\b", clause, re.I) else "age"}))
@@ -230,23 +262,37 @@ def rules(clause):
     return found
 
 
+def statements(sentence):
+    """One sentence as the statements it makes, each about its own field: a rule belongs to the words around it,
+    not to every field the sentence happens to name."""
+    if not sentence:
+        return []
+    quoted = []
+
+    def keep(match):
+        quoted.append(match.group(0))
+        return f"\x00{len(quoted) - 1}\x00"
+
+    masked = QUOTED.sub(keep, sentence)
+    return [re.sub(r"\x00(\d+)\x00", lambda m: quoted[int(m.group(1))], piece).strip()
+            for piece in SUBJECT.split(masked) if piece.strip()]
+
+
 def extract(requirement):
     """Every rule an approved requirement states, with the revision and criterion that state it. A clause
     that states no rule yields nothing."""
     out = []
     for ref, text in clauses(requirement):
-        for sentence in SPLIT.split(normalize(text)):
-            sentence = sentence.strip()
-            if not sentence:
-                continue
-            stated = rules(sentence)
-            message = message_of(sentence)
-            for kind, params in stated:
-                out.append({
-                    "kind": kind, "params": params, "message": message, "clause": sentence[:300],
-                    "source": {"requirement_id": requirement["requirement_id"], "version": requirement.get("version", 1),
-                               "ref": ref, "hash": digest(sentence)},
-                })
+        for whole in SPLIT.split(normalize(text)):
+            for sentence in statements(whole.strip()):
+                stated = rules(sentence)
+                message = message_of(sentence)
+                for kind, params in stated:
+                    out.append({
+                        "kind": kind, "params": params, "message": message, "clause": sentence[:300],
+                        "source": {"requirement_id": requirement["requirement_id"], "version": requirement.get("version", 1),
+                                   "ref": ref, "hash": digest(sentence)},
+                    })
     return out
 
 

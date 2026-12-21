@@ -284,7 +284,7 @@ class RunStore:
     # Testing sessions: every scenario, one after another, started by one action.
 
     def create_session(self, organization_id, scenarios, requested_by, mode="live", investigate=False,
-                       strategy="regression", replay=None):
+                       strategy="regression", replay=None, extra=None):
         """``scenarios`` is (scenario_id, title) in the order they will run. Busy while a run or another
         session is unfinished."""
         running = {"organization_id": organization_id, "active": True}
@@ -306,6 +306,7 @@ class RunStore:
             "investigate": bool(investigate),
             "strategy": strategy,
             **({"replay": replay} if replay else {}),
+            **(extra or {}),
             "stop_requested_by": None,
             "summary": "",
             "scenarios": [

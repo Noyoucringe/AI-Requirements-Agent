@@ -103,7 +103,10 @@ class Channel:
         # No inherited browser user profile, debug log, raw trace or shell command.
         env.pop("NODE_OPTIONS", None)
         env.pop("DEBUG", None)
-        self.process = spawn([node, str(ROOT / self.script), self.address()], env, subprocess.DEVNULL)
+        # What the driver says about itself stays beside the evidence while the run lasts, and is discarded with
+        # everything that is not a screenshot when it ends.
+        self.driver_log = open(self.folder / "driver.log", "ab")  # noqa: SIM115
+        self.process = spawn([node, str(ROOT / self.script), self.address()], env, self.driver_log)
         self.output = lines_of(self.process.stdout)
         return self
 
@@ -151,9 +154,11 @@ class Channel:
     def __exit__(self, *exc):
         try:
             self.process.stdin.close()
-            self.process.wait(5)
+            self.process.wait(getattr(self, "grace", 5))
         except (OSError, subprocess.TimeoutExpired):
             kill_tree(self.process)
+        finally:
+            self.driver_log.close()
 
 
 class Browser(Channel):

@@ -679,7 +679,7 @@ def _exploration_report(session, pictures):
             outcome = {"met": "shown after the action", "unmet": "not shown after the action",
                        "uninformative": "already shown before the action"}[quote["result"]]
             w.add(f"Criterion {quote['requirement_id']} v{quote['version']} {quote['ref']}: "
-                  f"\"{quote['quote']}\" was {outcome}.", "small")
+                  f"\"{quote.get('quote') or quote.get('text', '')}\" was {outcome}.", "small")
         w.add("Related criteria · " + (", ".join(
             f"{r['requirement_id']} v{r['version']} {r['ref']}" for r in t["references"]) or "None"), "small")
         w.story[start:] = [KeepTogether(w.story[start:] + [Spacer(1, 4)])]

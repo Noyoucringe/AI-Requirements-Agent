@@ -115,7 +115,9 @@ async function guard(context) {
         return route.abort();
       }
       // A change is made only where an administrator allowed that very request.
-      const permitsIt = (external.writes || []).some((rule) => rule.method === method && new RegExp(rule.path).test(url.pathname));
+      // Signing in as the testing account is part of the authorization itself; nothing else is implied by it.
+      const signsIn = external.auth?.method === "form" && method === "POST" && url.pathname === external.auth.login;
+      const permitsIt = signsIn || (external.writes || []).some((rule) => rule.method === method && new RegExp("^(?:" + rule.path + ")$").test(url.pathname));
       if (!reading.has(method) && !permitsIt) {
         refused.push(method + " " + url.pathname);
         return route.abort("blockedbyclient");
@@ -273,7 +275,9 @@ function observe({ selector, prefix, files }) {
     const item = { index, role, name, type, form, chrome: frame(el),
       disabled: el.matches(':disabled,[aria-disabled="true"]') || !!el.readOnly,
       context: clip(el.closest("tr")?.innerText || el.closest("fieldset")?.querySelector("legend")?.innerText
-        || el.form?.getAttribute("aria-label") || el.closest("nav")?.getAttribute("aria-label"), 60) };
+        || el.form?.getAttribute("aria-label") || el.closest("nav")?.getAttribute("aria-label"), 60),
+      // The row a control belongs to, as its own text: what lets a removal be tried only on what the run created.
+      row: clip(el.closest("tr,li,article,[role=row]")?.innerText, 160) };
     if (el.matches("a")) {
       const dest = new URL(el.href, location.href);
       if (dest.origin !== location.origin || dest.username || dest.password || dest.pathname.startsWith("/api/")

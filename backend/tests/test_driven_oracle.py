@@ -137,3 +137,35 @@ def test_an_automatic_fill_is_checked_for_the_valid_value_and_for_a_stale_fill_a
     # With no authorized reference data configured, nothing is entered and the case says why.
     blocked = cases.build(rules, screen(zipcode, city, state))
     assert [c["expect"]["outcome"] for c in blocked] == ["blocked"] and "No authorized reference data" in blocked[0]["blocked"]
+
+
+def test_a_page_built_again_after_a_post_repeating_its_message_still_refuses_the_value():
+    spec = requirement(("Quantity", "a shopper views the catalog", "adds an item", "the quantity is between 1 and 10"))
+    controls = [field(0, "Quantity", role="spinbutton", type="number")]
+    case = next(c for c in cases.build(extract(spec), page(*controls), today=date(2026, 12, 21))
+                if c["expect"]["outcome"] == "reject")
+    message = "Quantity must be between 1 and 10."
+    before = dict(page(*controls), messages=[message], modal="", text="")
+    after = dict(before)
+    trial = {"typed": case["value"], "kept": case["value"], "error": "", "invalid": False, "attempted": True,
+             "blocked": False}
+    redirect = {"writes": [{"method": "POST", "path": "/cart/add", "status": 303, "ack": False}]}
+    assert judge(case, trial, before, after, redirect)[0] == "passed"
+    # Without a rebuilt page, the same unchanged message says nothing about this value.
+    quiet = {"writes": [{"method": "POST", "path": "/x", "status": 200, "ack": False}]}
+    assert judge(case, trial, before, after, quiet)[0] != "passed"
+
+
+def test_a_refusal_that_names_another_field_does_not_prove_this_value_was_refused():
+    spec = requirement(("Registration", "staff open the form", "staff select Register",
+                        "First name is required and at most 18 letters"))
+    controls = [field(0, "First name"), field(1, "Email")]
+    built = cases.build(extract(spec), page(*controls), today=date(2026, 12, 21))
+    empty = next(c for c in built if c["tag"] == "required+empty")
+    before = dict(page(*controls), messages=[], modal="", text="")
+    trial = {"typed": "", "kept": "", "error": "", "invalid": False, "attempted": True, "blocked": False}
+    write = {"writes": [{"method": "POST", "path": "/customers", "status": 303, "ack": False}]}
+    other = judge(empty, trial, before, dict(before, messages=["Enter a valid email address."]), write)
+    assert other[0] == "unverified" and other[3] == "other_field", other
+    own = judge(empty, trial, before, dict(before, messages=["First name is required."]), write)
+    assert own[0] == "passed", own

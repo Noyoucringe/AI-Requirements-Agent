@@ -48,6 +48,7 @@ def brief(session):
     return {
         "session_id": session["session_id"], "status": session["status"], "summary": session["summary"],
         "strategy": session.get("strategy", "regression"),
+        "environment": session.get("environment"),
         "requested_by": session["requested_by"]["name"], "requested_at": session["requested_at"],
         "finished_at": session["finished_at"],
     }

@@ -66,6 +66,8 @@ INPUT_WHY = {
     "no_signal": "Nothing the page showed says whether the value was accepted or refused.",
     "input_not_kept": "The field did not hold the value, so the case could not be checked.",
     "blocked": "This environment does not allow the form to be submitted, and nothing at the field settled it.",
+    "other_field": "The page refused the form for a reason that names another field, so it is not known that this "
+                   "value was the one refused.",
 }
 
 
@@ -197,9 +199,15 @@ def area(page, tool, chrome=False):
     return f"{page['actor']} · API permission checks" if tool == "read" else place(page, chrome)
 
 
+def refusals(observed):
+    """Requests the test environment refused that could have changed the outcome: a change, or a page outside the
+    permitted part. A script or image from another origin that the page asked for is noted, but it stops nothing."""
+    return [b for b in observed.get("blocked") or [] if not str(b).startswith("outside http")]
+
+
 def explains_absence(events, after):
     """A crash, a server error or a request the test copy refused is why an outcome is missing."""
-    return bool(after.get("blocked")) or any(
+    return bool(refusals(after)) or any(
         e["kind"] == "exception" or (e["kind"] == "network" and e.get("status", 0) >= 500) for e in events)
 
 
@@ -335,10 +343,12 @@ class Explorer:
 
     def offer(self, page, depth, step, frontier=(), *, visited=frozenset(), opened=frozenset(), again=False):
         """What this page offers: its controls, and the cases the approved requirements call for on its fields."""
-        return options(page, self.browser.restricted, self.browser.marker, depth, self.cfg.functional_tests_max_depth,
+        rows = options(page, self.browser.restricted, self.browser.marker, depth, self.cfg.functional_tests_max_depth,
                        step=step, frontier=frontier, entry=self.browser.entry, visited=visited, opened=opened,
                        roles=self.browser.roles, driven=self.driven.offer(page, again=again),
                        in_scope=getattr(self.browser, "in_scope", None))
+        permits = getattr(self.browser, "permits", None)  # an authorized application may limit what is tried
+        return [row for row in rows if permits is None or permits(row, page)]
 
     def candidates(self, s, page, frontier):
         history, actor = s["history"], page["actor"]
@@ -777,6 +787,8 @@ class Explorer:
             test.update(reproductions=1, reproduction=result)
         if s["option"].get("case") and not s["repeating"]:
             test["input"] = {key: trial.get(key) for key in ("typed", "kept", "error", "invalid", "attempted") if key in trial}
+            if observed.get("blocked"):  # which requests the test environment refused, so a person can see why
+                test["input"]["refused"] = [str(b)[:160] for b in observed["blocked"]][:5]
             if status != "blocked" and not observed["error"]:
                 self.driven.finish(s["page"], s["option"]["case"], test["id"], test["status"], trial)
         if test["status"] == "unverified" and not s["repeating"]:
@@ -795,7 +807,7 @@ class Explorer:
         names = {str(c["index"]): feature_of(c) for c in page["controls"]}
         trial["watched"] = {names[i]: v for i, v in (trial.get("watched") or {}).items() if i in names and v is not None}
         trial["watched_before"] = self.driven.seen.get((identity(page), case["feature"]), {})
-        trial["blocked"] = bool(observed.get("blocked"))
+        trial["blocked"] = bool(refusals(observed))
         status, rule, actual, why = oracle.judge(case, trial, page, observed, facts)
         return status, rule, actual, why, trial
 

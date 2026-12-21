@@ -544,3 +544,11 @@ def test_disabled_without_approval_and_strict_input(provider_server):
         assert su.post(BASE + "/sessions", json={"strategy": "autonomous", "url": "https://example.com"}).status_code == 422
         assert world.user("ba").post(BASE + "/sessions", json={"strategy": "autonomous"}).status_code == 403
         assert not su.get(BASE + "/sessions").json()["sessions"]
+
+
+def test_a_redirect_answers_a_form_post_and_a_foreign_script_stops_nothing():
+    from backend.functional_testing.exploration.rules import succeeded
+
+    assert succeeded({"status": 303}) and succeeded({"status": 201}) and not succeeded({"status": 403})
+    assert not graph.refusals({"blocked": ["outside http://tracker.example"]})
+    assert graph.refusals({"blocked": ["POST /cart/add"]}) and graph.refusals({"blocked": ["outside scope /admin"]})

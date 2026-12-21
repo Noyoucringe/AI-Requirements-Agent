@@ -5,7 +5,7 @@ success status, is not that: a value that must be refused and was not is a failu
 page behaved. Where the page gave no signal either way, the result is unverified and says why.
 """
 
-from ..exploration.rules import FAILURE, describe, identity, succeeded
+from ..exploration.rules import FAILURE, SUCCESS, describe, identity, succeeded
 
 REFUSALS = (400, 409, 422)
 
@@ -29,6 +29,27 @@ def progressed(case, before, after):
     return identity(before) != identity(after) or case["feature"] not in describe(after)
 
 
+def about_another_field(text, case, page):
+    """Whether a refusal names another field of the form and not the one that was tried: then it is not known to be
+    this value that was refused."""
+    from ..grounding import overlap
+    from .cases import feature_of, label_words, subject_words
+
+    words = subject_words(text)
+    mine, theirs = set(), []
+    for control in page.get("controls", []):
+        labelled = label_words(control["name"])
+        if not labelled:
+            continue
+        if feature_of(control) == case["feature"]:
+            mine = labelled
+        else:
+            theirs.append(labelled)
+    if mine and overlap(mine, words) == mine:
+        return False
+    return any(overlap(other, words) == other for other in theirs)
+
+
 def refused_text(trial, messages):
     """What the page says in refusing a value: the field's own message, else a new alert or status."""
     return trial.get("error") or next((m for m in messages if FAILURE.search(m)), "")
@@ -42,8 +63,11 @@ def judge(case, trial, before, after, facts):
         return filled(case, trial)
     outcome, typed, name = case["expect"]["outcome"], case["value"], case["control"]
     kept = trial.get("kept")
-    messages = fresh(before, after)
     writes = facts.get("writes", [])
+    # A classic form answers a post with a redirect to a newly built page: whatever that page says is new, even
+    # when it repeats what the page said after an earlier value.
+    rebuilt = any(300 <= w["status"] < 400 for w in writes)
+    messages = list(after.get("messages", [])) if rebuilt else fresh(before, after)
     done = [w for w in writes if succeeded(w)]
     attempted, blocked = bool(trial.get("attempted")), bool(trial.get("blocked"))
     held_back = kept is not None and typed != "" and kept != typed  # the field would not hold what was typed
@@ -51,7 +75,10 @@ def judge(case, trial, before, after, facts):
     refused = [w for w in writes if w["status"] in REFUSALS]
     said = refused_text(trial, messages)
     moved = attempted and not blocked and progressed(case, before, after)
-    accepted = bool(done) or moved
+    # A redirect is how a classic form answers whether it took the value or not: it counts as taken only when the
+    # page moved on or said so. A success status from an interface call is an answer by itself.
+    said_so = any(SUCCESS.search(m) and not FAILURE.search(m) for m in messages)
+    accepted = any(not 300 <= w["status"] < 400 for w in done) or moved or (bool(done) and said_so)
     source = f"{case['source']['requirement_id']} {case['source']['ref']} v{case['source']['version']}".strip() \
         if case["source"].get("requirement_id") else "the page's own constraint"
 
@@ -61,6 +88,9 @@ def judge(case, trial, before, after, facts):
                     + ("The form moved on." if moved else f"HTTP {done[0]['status']} for {done[0]['path']}."), "")
         if held_back or inline or said or refused or (attempted and not blocked and not accepted):
             wanted = case["expect"]["message"]
+            if said and not inline and not wanted and about_another_field(said, case, before):
+                return ("unverified", "input", f"{name}: {shown(typed)} was refused, but the page said \"{said}\", which "
+                        f"is about another field of the form.", "other_field")
             if wanted and (inline or said) and not any(norm(wanted) in norm(t) for t in (trial.get("error"), said, *messages)):
                 return ("failed", "requirement", f"{name}: {shown(typed)} was refused with \"{said or trial.get('error')}\", "
                         f"but {source} documents \"{wanted}\".", "")
