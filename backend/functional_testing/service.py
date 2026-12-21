@@ -20,6 +20,7 @@ from ..app.rbac import resolve
 from ..app.rbac.principal import Principal, ResourceScope
 from .environment import drop_target
 from .environments import ENVIRONMENTS, ISOLATED
+from .external.config import EnvironmentStore
 from .reports import purge_reports, write_both, write_session
 from .runner import execute, purge_evidence, salvage
 from .scenarios import SCENARIOS, unavailable
@@ -75,6 +76,7 @@ class FunctionalTests:
         self.cfg = store.cfg
         self.uri = self.cfg.mongodb_uri.get_secret_value()
         self.runs = RunStore(self.uri, self.cfg.functional_results_database)
+        self.environments = EnvironmentStore(self.runs.db)
         self.queue = asyncio.Queue()  # (kind, id); the store admits one unfinished run or session at a time
         self.cancels = {}  # run_id or session_id -> threading.Event, for unfinished work
         self.admission = asyncio.Lock()  # a run and a session are never admitted at the same moment
@@ -94,6 +96,7 @@ class FunctionalTests:
         )
         await self.ledger.open()
         await asyncio.to_thread(self.runs.setup)
+        await asyncio.to_thread(self.environments.setup)
         await asyncio.to_thread(recover, self.runs, self.uri, self.app_store.org_id)
         await self.purge()
         self.task = asyncio.create_task(self.loop())

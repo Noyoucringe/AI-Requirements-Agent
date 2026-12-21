@@ -112,6 +112,10 @@ _GROUPS = {
         "functional_tests.review": "Record a review of a finished functional test result.",
         "functional_tests.report": "View functional test quality reports: outcomes, without evidence.",
         "functional_tests.run_all": "Run every functional test scenario in one action and read its session report.",
+        "testing_environments.read": "View the authorized testing environments of a project, without credentials.",
+        "testing_environments.manage": "Create, change and archive testing environments.",
+        "testing_environments.validate": "Check an environment's address, resolution and credential reference without browsing.",
+        "testing_environments.authorize": "Authorize or withdraw a testing environment for automated testing.",
     },
     "Governance": {
         "actions.read": "View assigned actions and approvals.",
@@ -148,6 +152,10 @@ ADMIN_PERMISSIONS = frozenset(
         "settings.manage",
         # One action that runs every scenario: held through the Super User role only, never granted.
         "functional_tests.run_all",
+        # Pointing a browser at a client application is an administrative decision.
+        "testing_environments.manage",
+        "testing_environments.validate",
+        "testing_environments.authorize",
     }
 )
 # Everything else is working content. These are the only permissions that may be granted
@@ -269,6 +277,7 @@ _QE = _pick(
     # Runs use a throwaway copy of the application, never the project's own records.
     "functional_tests.read",
     "functional_tests.run",
+    "testing_environments.read",
     "coverage.read",
     "coverage.evaluate",
     "traceability.read",
@@ -292,12 +301,14 @@ _REVIEWER = _READ_ONLY_WORK | _pick(
     "actions.review",
     "functional_tests.read",
     "functional_tests.review",
+    "testing_environments.read",
     # Deciding an assigned action is never part of the Reviewer preset: it is granted explicitly
     # per membership (provisional policy: "Reviewers must receive explicit decision permissions").
 )
 _MEMBER = _READ_ONLY_WORK
 _QCOE = _READ_ONLY_WORK | _pick(
     "functional_tests.report",
+    "testing_environments.read",
     "requirements.review",
     "test_scenarios.review",
     "test_cases.review",
