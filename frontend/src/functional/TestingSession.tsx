@@ -193,7 +193,7 @@ export function TestingSession({ environment = null, device = "desktop" }: { env
     setBusy("");
   };
 
-  const exploring = session?.strategy === "autonomous" || session?.strategy === "replay";
+  const exploring = session?.strategy === "autonomous" || session?.strategy === "replay" || session?.strategy === "smoke";
   const running = !!session && !session.finished;
   const totals = session?.totals;
   const total = session?.scenarios.length ?? 0;

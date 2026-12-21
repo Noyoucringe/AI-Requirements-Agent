@@ -74,6 +74,33 @@ describe("AI Functional Testing workspace", () => {
     expect(group.textContent).toMatch(/not native apps/);
   });
 
+  it("imports a smoke suite, approves exactly what was imported, then runs it on the chosen application", async () => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    const suite = { suite_id: "SMK-" + "a".repeat(24), name: "suite.csv", state: "pending_review", version: 1,
+      cases: [{ case_id: "TC-1", title: "Open the list", steps: [{}], problems: [] }] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ method: init?.method ?? "GET", url, body: typeof init?.body === "string" ? JSON.parse(init.body) : init?.body });
+      if (url.endsWith("/smoke") && init?.method === "POST") return reply(suite, 201);
+      if (url.endsWith("/approve")) return reply({ suite_id: suite.suite_id, state: "approved", version: 2 });
+      if (url.endsWith("/functional-tests/sessions") && init?.method === "POST") return reply({ session_id: "FTS-1", status: "queued" }, 202);
+      if (url.includes("/environments")) return reply({ types: ["staging"], environments: [environment(true)] });
+      if (url.includes("/functional-tests/sessions")) return reply({ unavailable: "", scenarios: [], investigate: false, sessions: [], autonomous: true, cost_limit: 1 });
+      return reply({});
+    }));
+    render(<FunctionalWorkspace me={me} catalog={catalog}
+      held={new Set(["functional_tests.run_all", "testing_environments.read", "testing_environments.manage"])} />);
+    fireEvent.change(await screen.findByLabelText("Application"), { target: { value: "TE-1" } });
+    const file = new File(["Case ID,Title,Steps\nTC-1,Open the list,open /"], "suite.csv", { type: "text/csv" });
+    fireEvent.change(await screen.findByLabelText(/Spreadsheet of cases/), { target: { files: [file] } });
+    expect(await screen.findByText(/1 cases · waiting for approval/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run smoke suite" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve exactly these cases" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run smoke suite" }));
+    await screen.findByText(/smoke suite is running/);
+    const start = calls.find((c) => c.method === "POST" && c.url.endsWith("/functional-tests/sessions"));
+    expect(start?.body).toEqual({ strategy: "smoke", environment_id: "TE-1", suite_id: suite.suite_id, device: "desktop" });
+  });
+
   it("does not start testing on an application that is not authorized", async () => {
     serve([], false, {});
     render(<FunctionalWorkspace me={me} catalog={catalog}

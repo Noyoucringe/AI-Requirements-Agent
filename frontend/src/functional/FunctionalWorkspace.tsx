@@ -4,6 +4,7 @@ import type { AccessMe } from "../access/model";
 import type { Catalog } from "../Projects";
 import { Note, Panel, Status } from "../ui";
 import { FunctionalTests } from "./FunctionalTests";
+import { SmokeSuites } from "./SmokeSuites";
 import { TestingSession } from "./TestingSession";
 import { AccessManagement, RequestAccess, useAccessStatus, useDecisionNotice } from "./AccessRequests";
 
@@ -184,6 +185,7 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
       {runnable && (
         <TestingSession key={target} device={device} environment={chosen ? { environment_id: chosen.environment_id, name: chosen.name } : null} />
       )}
+      {runnable && manage && chosen && projectId && <SmokeSuites key={chosen.environment_id} projectId={projectId} environmentId={chosen.environment_id} device={device} />}
       <details>
         <summary>Regression plans and run history of Requirements Studio</summary>
         <FunctionalTests me={me} />

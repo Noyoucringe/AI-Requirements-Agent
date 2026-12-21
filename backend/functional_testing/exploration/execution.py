@@ -18,6 +18,7 @@ from ..runner import EVIDENCE_ROOT, PREVIEW, BrowserLost, TimedOut, salvage
 from ..storage import BLOCKED, CANCELLED, FAILED, PASSED
 from .browser import Browser
 from .graph import EXPLORED, REPLAYED, Explorer
+from .smoke_run import SmokeRunner
 
 log = logging.getLogger("requirements_studio.functional_testing")
 
@@ -74,7 +75,7 @@ async def explore(service, session, cancel):
     try:
         await asyncio.to_thread(store.start, rid, database)
         (folder / PREVIEW).mkdir(parents=True, exist_ok=True)
-        model = None if session.get("replay") else provider_target(service, preferences)
+        model = None if session.get("replay") or session.get("strategy") == "smoke" else provider_target(service, preferences)
         password = secrets.token_urlsafe(24)
         limit = min(cfg.functional_tests_timeout_seconds, row["limits"]["minutes"] * 60) if row \
             else cfg.functional_tests_timeout_seconds
@@ -94,11 +95,15 @@ async def explore(service, session, cancel):
             browser.check()
             await asyncio.to_thread(browser.__enter__)
             stack.push_async_callback(asyncio.to_thread, browser.__exit__, None, None, None)
-            explorer = Explorer(browser, service, session, model, usage)
+            if session.get("strategy") == "smoke":
+                # No model: the approved cases are the plan.
+                explorer = SmokeRunner(browser, service, session, session["smoke"], usage)
+            else:
+                explorer = Explorer(browser, service, session, model, usage)
             if row:  # an environment can shorten a session, never lengthen it
                 explorer.cfg = cfg.model_copy(update={"functional_tests_max_actions": row["limits"]["max_actions"]})
             summary = await explorer.run()
-            if summary in (EXPLORED, REPLAYED):
+            if summary in (EXPLORED, REPLAYED, SmokeRunner.DONE):
                 status = PASSED
     except InterruptedError:
         status, summary = CANCELLED, "Testing stopped."

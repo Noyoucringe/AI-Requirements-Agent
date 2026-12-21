@@ -152,7 +152,7 @@ export type Report = {
 };
 
 export type SessionBrief = {
-  strategy?: "autonomous" | "regression" | "replay";
+  strategy?: "autonomous" | "regression" | "replay" | "smoke";
   device?: string;
   environment?: { environment_id?: string; name?: string } | null;
   session_id: string;

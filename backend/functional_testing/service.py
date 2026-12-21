@@ -295,7 +295,7 @@ class FunctionalTests:
         return run
 
     async def start_session(self, who, mode="live", strategy="regression", replay=None, environment=None,
-                            device="desktop"):
+                            device="desktop", suite=None):
         """Admit one exploration, approved replay or registered suite through the same lock."""
         # A session on an authorized application is an autonomous session with an environment: the screen, the owner
         # check and the approval of generated tests all know it by that name.
@@ -310,7 +310,8 @@ class FunctionalTests:
                 self.cfg.functional_tests_auto_investigate if strategy == "regression" else False,
                 strategy, replay,
                 {**({"project_id": environment["project_id"], "environment": environment} if environment else {}),
-                 "device": device},
+                 "device": device,
+                 **({"smoke": {"suite_id": suite["suite_id"], "name": suite["name"], "cases": suite["cases"]}} if suite else {})},
             )
             self.cancels[session["session_id"]] = threading.Event()
             self.queue.put_nowait(("session", session["session_id"]))

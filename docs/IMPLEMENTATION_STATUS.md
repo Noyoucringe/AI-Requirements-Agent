@@ -1,5 +1,32 @@
 # Implementation status
 
+## Phase 7, P6 (part 1): smoke-suite execution and self-healing (21 December 2026)
+
+An approved smoke suite (spreadsheet in the fixed grammar, imported and approved by a person as before) now runs on an
+authorized application: `POST /api/functional-tests/sessions` with `{"strategy": "smoke", "environment_id", "suite_id", "device"}`.
+`backend/functional_testing/exploration/smoke_run.py` carries each case out in the same browser, one step at a time, finding
+every control by the label the sheet gives. **No model is used** (zero requests, no spending allowance needed); the environment's
+authorization, scope, permitted writes and limits apply exactly as for the explorer. The workspace has a "Smoke suite" panel
+(import, approve exactly what was imported, run).
+
+- A case whose steps and expectations hold is `passed`; a failed expectation is `failed` and becomes a defect (rule `smoke`,
+  severity from the case's priority); a control that cannot be found, or an option that is missing, is `unverified` with the
+  reason; an action the page refused is `blocked`.
+- **Self-healing** (`heal.py`, now wired): when a label is not found, a control is accepted only if it is plainly the same
+  (same role, nearly the same words) and the only such candidate; where several controls share the label, the one in the form
+  last filled is used. The repair applies to that run only, is written in the case result and `exploration.healed`, and the
+  approved step is never rewritten. Anything less certain is reported as unverified for a person to decide.
+- Results use the autonomous result shape, so the per-session and consolidated reports, Excel and defect review work on them.
+
+Verified (`backend/tests/test_smoke_run.py`, real browser, login-protected register fixture): five cases give 3 passed
+(one through a healed label), 1 failed (an expectation that does not hold, reported as a defect), 1 unverified (a control that
+is not there); zero model requests; the two registrations really exist in the application; an unapproved suite is refused (409).
+
+Not built in P6: **human-assisted Dev Tunnel sign-in** (a person signs in in a visible browser and the agent continues with that
+session). The workspace still diagnoses a tunnel that asks for sign-in and stops; it never bypasses it. The QCoE / generic engine
+split is a boundary in the code (`exploration` and `external` know nothing of Requirements Studio's data; the Studio adapter is
+`exploration/browser.py` and `environment.py`), not a separate package.
+
 ## Phase 7, P5: consolidated PDF and Excel reports (21 December 2026)
 
 `backend/functional_testing/consolidated.py` builds one report over one application and one to four device profiles (one

@@ -101,8 +101,9 @@ class RunRequest(BaseModel):
 class SessionRequest(BaseModel):
     """Only the strategy and how to watch. No targets or actions from the client."""
 
-    strategy: Literal["regression", "autonomous", "environment"] = "regression"
+    strategy: Literal["regression", "autonomous", "environment", "smoke"] = "regression"
     environment_id: str | None = Field(None, pattern=r"^TE-[0-9a-f]{32}$")
+    suite_id: str | None = Field(None, pattern=r"^SMK-[0-9a-f]{24}$")
     device: Literal["desktop", "android", "iphone", "tablet"] = "desktop"
 
     model_config = ConfigDict(extra="forbid")
@@ -612,7 +613,7 @@ async def own_session(request, who, session_id):
 
 async def session_owner(request, who, session):
     """A session on an authorized application, started by this person, on a project they may still test."""
-    return (session.get("strategy") == "autonomous" and bool(session.get("environment"))
+    return (session.get("strategy") in ("autonomous", "smoke") and bool(session.get("environment"))
             and session["requested_by"].get("account_id") == who.account_id and who.account_id is not None
             and await may_run(request, who, session.get("project_id")))
 
@@ -718,29 +719,37 @@ async def environment_for(request, who, environment_id):
 async def start_session(request: Request, body: SessionRequest | None = None, who=Depends(SESSIONS)):
     body = body or SessionRequest()
     agent = service(request)
-    environment = None
+    environment = suite = None
     if body.strategy == "autonomous":
         if not is_operator(who):
             raise Problem(FORBIDDEN, 403)
         if reason := await autonomous_blocker(request, who):
             raise Problem(reason, 409)
-    elif body.strategy == "environment":
+    elif body.strategy in ("environment", "smoke"):
         environment = await environment_for(request, who, body.environment_id)
+        if body.strategy == "smoke":
+            suite = await asyncio.to_thread(agent.suites.get, who.organization_id, body.suite_id or "")
+            if suite is None or suite["project_id"] != environment["project_id"]:
+                raise Problem("Smoke suite not found for this application's project.", 404)
+            if suite["state"] != agent.suites.APPROVED:
+                raise Problem("A smoke suite is run only after a person has approved it.", 409)
     elif not is_operator(who):
         raise Problem(FORBIDDEN, 403)
     elif reason := session_blocker(request):
         raise Problem(reason, 409)
-    if environment and (reason := await autonomous_blocker(request, who, external=True)):
+    if environment and body.strategy != "smoke" and (reason := await autonomous_blocker(request, who, external=True)):  # a smoke run needs no model
         raise Problem(reason, 409)
     try:
-        session = await agent.start_session(who, body.mode, body.strategy, environment=environment, device=body.device)
+        session = await agent.start_session(who, body.mode, body.strategy, environment=environment, device=body.device,
+                                          suite=suite)
     except Busy as exc:
         raise Problem(str(exc), 409) from None
     await record(
         request, who, "functional_test.session_requested", ResourceScope(who.organization_id),
         "functional_test_session", session["session_id"],
         {"strategy": body.strategy, "scenarios": [entry["scenario_id"] for entry in session["scenarios"]],
-         "device": body.device, **({"environment_id": environment["environment_id"]} if environment else {})},
+         "device": body.device, **({"suite_id": suite["suite_id"]} if suite else {}),
+         **({"environment_id": environment["environment_id"]} if environment else {})},
     )
     return {"session_id": session["session_id"], "status": session["status"]}
 
