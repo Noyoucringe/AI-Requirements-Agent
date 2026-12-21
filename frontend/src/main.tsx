@@ -30,7 +30,7 @@ import {
   type Page,
   type Prefs,
 } from "./api";
-import { canOffer, permissionsOf, projectIdsForRole, useAccessMe, type AccessMe } from "./access/model";
+import { canOffer, permissionsOf, projectHomes, projectIdsForRole, useAccessMe, type AccessMe } from "./access/model";
 import { PendingAccess } from "./access/PendingAccess";
 import { ArrivalToast, NotificationBell, useNotifications, type NotificationRow } from "./notifications/Notifications";
 import { ACCOUNT_KEY, forgetPreviousAccount } from "./access/session";
@@ -195,6 +195,8 @@ function AppShell({
   // What this screen may offer: only what the workspace's role holds. Outside a workspace (local
   // mode) nothing limits it, and the server still decides every request.
   const can = canOffer(held, !!resolved);
+  // Where a new project may go, from the same answer: portfolios where projects.create is held.
+  const homes = projectHomes(me);
   const scopedIds = projectIdsForRole(me, resolved?.role ?? "");
   const page: Page | "workspace" = resolved ? (pageDef?.native ?? "workspace") : legacyPage;
   useEffect(() => {
@@ -542,6 +544,7 @@ function AppShell({
             <Projects
               content={!resolved || held.has("requirements.read")}
               can={can}
+              homes={homes}
               selected={ctx.project_id}
               onSelect={(id) => setContext(id === ctx.project_id ? ctx : { ...emptyContext, project_id: id })}
               onRemoved={(kind, id) =>
@@ -575,6 +578,7 @@ function AppShell({
               onSettings={() => go("settings")}
               onCreateProject={() => go("projects")}
               can={can}
+              homes={homes}
             />
           </div>
           {(page === "review" || page === "approved" || page === "rejected") && (

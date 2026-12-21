@@ -93,6 +93,32 @@ export const canOffer =
   (permission) =>
     !limited || held.has(permission);
 
+/**
+ * Where the signed-in person may create a project, read from the same answer as everything else
+ * (GET /api/access/me). The server needs projects.create where the project will sit: in a
+ * portfolio, or, for the few who hold it across the organization, in no portfolio at all.
+ */
+export type ProjectHomes = {
+  /** Portfolios whose permissions for this person include projects.create. */
+  portfolios: { portfolio_id: string; name: string }[];
+  /** True when projects.create is held at organization scope: an unassigned project is allowed. */
+  unassigned: boolean;
+};
+
+/** For a screen without that answer (local mode): the form is as it always was and the server decides. */
+export const anyHome: ProjectHomes = { portfolios: [], unassigned: true };
+
+/** The portfolios offered to a New project form, and whether it may also stay unassigned. */
+export function projectHomes(me: AccessMe | null): ProjectHomes {
+  if (!me) return anyHome;
+  return {
+    portfolios: me.capabilities.portfolios
+      .filter((p) => p.permissions.includes("projects.create"))
+      .map(({ portfolio_id, name }) => ({ portfolio_id, name })),
+    unassigned: me.capabilities.organization.includes("projects.create"),
+  };
+}
+
 export function useAccessMe() {
   const [me, setMe] = useState<AccessMe | null>(null);
   const [error, setError] = useState("");

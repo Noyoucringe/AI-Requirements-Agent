@@ -22,7 +22,7 @@ import {
   visibleNumber,
   type Session,
 } from "./api";
-import { canAnything, type Can } from "./access/model";
+import { anyHome, canAnything, type Can, type ProjectHomes } from "./access/model";
 import { AlignmentBar, Drawer, Empty, Note, PageHeader, Panel, Status, useToast } from "./ui";
 
 export type Context = { project_id: string; feature_id: string; release_id: string };
@@ -38,6 +38,9 @@ export const creating: Record<Kind, string> = {
   features: "projects.update",
   releases: "projects.update",
 };
+/** What the server asks for before it edits (PUT) or deletes (DELETE) a project, feature or release. */
+export const editPermission = "projects.update";
+export const deletePermission = "projects.delete";
 const empty: Catalog = { projects: [], features: [], releases: [] };
 
 /** A figure the server withheld (no permission to read it) is shown as a dash, never as zero. */
@@ -113,6 +116,8 @@ type Editing = {
   name: string;
   description: string;
   project_id?: string;
+  /** A new project only: the portfolio it is created in. Empty means unassigned. */
+  portfolio_id?: string;
   /** Open straight on the delete confirmation instead of the edit form. */
   deleting?: boolean;
 };
@@ -121,6 +126,8 @@ type Editing = {
 function Editor({
   editing,
   projectName,
+  homes,
+  canDelete,
   onClose,
   onSaved,
   onDeleted,
@@ -128,11 +135,22 @@ function Editor({
   editing: Editing;
   /** The project that owns the record. Deleting any record requires typing this name. */
   projectName: string;
+  /** Where a new project may be created. Only the New project form reads it. */
+  homes: ProjectHomes;
+  /** Deleting is offered inside the edit form only to someone who may do it. */
+  canDelete: boolean;
   onClose: () => void;
   onSaved: (row: CatalogEntry) => void;
   onDeleted: () => void;
 }) {
-  const [draft, setDraft] = useState(editing);
+  // A new project is placed in a portfolio when the person may create into one. Someone who may
+  // create only inside a portfolio must choose; someone who may also create unassigned starts there.
+  const placing = editing.kind === "projects" && !editing.id && homes.portfolios.length > 0;
+  const mustChoose = placing && !homes.unassigned;
+  const [draft, setDraft] = useState<Editing>({
+    ...editing,
+    portfolio_id: mustChoose && homes.portfolios.length === 1 ? homes.portfolios[0].portfolio_id : "",
+  });
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   const label = labels[draft.kind].toLowerCase();
@@ -220,7 +238,17 @@ function Editor({
       const body = { name: draft.name.trim(), description: draft.description };
       const row = await api<CatalogEntry>(
         "/catalog/" + draft.kind + (draft.id ? "/" + draft.id : ""),
-        json(draft.id ? body : { ...body, project_id: draft.project_id || null }, draft.id ? "PUT" : "POST"),
+        json(
+          draft.id
+            ? body
+            : {
+                ...body,
+                project_id: draft.project_id || null,
+                // The portfolio is named only when one was chosen: unassigned is sent as it always was.
+                ...(placing && draft.portfolio_id ? { portfolio_id: draft.portfolio_id } : {}),
+              },
+          draft.id ? "PUT" : "POST",
+        ),
       );
       announceCatalog();
       onSaved(row);
@@ -237,7 +265,7 @@ function Editor({
       onClose={onClose}
       footer={
         <>
-          {editing.id && <button className="btn danger" disabled={saving} onClick={() => {
+          {editing.id && canDelete && <button className="btn danger" disabled={saving} onClick={() => {
             setProblem(""); setConfirming(true);
           }}>Delete {label}</button>}
           <button className="btn" onClick={onClose} disabled={saving}>
@@ -247,7 +275,7 @@ function Editor({
             className="btn primary"
             form="catalog-editor"
             type="submit"
-            disabled={saving || !draft.name.trim()}
+            disabled={saving || !draft.name.trim() || (mustChoose && !draft.portfolio_id)}
           >
             {saving && <span className="spin" aria-hidden />}
             Save
@@ -291,6 +319,32 @@ function Editor({
           />
           <span className="hint">Optional · up to 4,000 characters</span>
         </div>
+        {placing && (
+          <div className="field">
+            <label htmlFor="cat-portfolio">Portfolio</label>
+            <select
+              id="cat-portfolio"
+              className="select"
+              required={mustChoose}
+              value={draft.portfolio_id ?? ""}
+              onChange={(e) => setDraft({ ...draft, portfolio_id: e.target.value })}
+            >
+              <option value="" disabled={mustChoose}>
+                {mustChoose ? "Select a portfolio" : "No portfolio (unassigned)"}
+              </option>
+              {homes.portfolios.map((p) => (
+                <option key={p.portfolio_id} value={p.portfolio_id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <span className="hint">
+              {mustChoose
+                ? "Required · you can create projects only inside a portfolio."
+                : "Optional · the project stays unassigned if you leave this empty."}
+            </span>
+          </div>
+        )}
       </form>
     </Drawer>
   );
@@ -304,6 +358,7 @@ export function ContextPicker({
   disabled = false,
   requireProject = false,
   can = canAnything,
+  homes = anyHome,
 }: {
   value: Context;
   onChange: (v: Context) => void;
@@ -312,12 +367,15 @@ export function ContextPicker({
   disabled?: boolean;
   /** Project-specific views: there is no "All projects" choice. */
   requireProject?: boolean;
-  /** The "New …" actions are offered only for what the person may create. */
+  /** The "New …" and "Edit …" actions are offered only for what the person may do. */
   can?: Can;
+  /** Where a new project may be created: the portfolios offered by the New project form. */
+  homes?: ProjectHomes;
 }) {
   const { catalog, error } = useCatalog();
   const [editing, setEditing] = useState<Editing | null>(null);
   const complete = Object.values(value).every(Boolean);
+  const mayEdit = can(editPermission);
   return (
     <>
       <fieldset className="ctx-grid" disabled={disabled} style={{ border: 0, padding: 0, margin: 0 }}>
@@ -355,7 +413,7 @@ export function ContextPicker({
                   </option>
                 ))}
               </select>
-              {(manage || create) && (can(creating[kind]) || (manage && selected)) && (
+              {(manage || create) && (can(creating[kind]) || (manage && selected && mayEdit)) && (
                 <div className="row gap-sm">
                   {can(creating[kind]) && (
                     <button
@@ -370,7 +428,7 @@ export function ContextPicker({
                       New {labels[kind].toLowerCase()}
                     </button>
                   )}
-                  {manage && selected && (
+                  {manage && selected && mayEdit && (
                     <button
                       type="button"
                       className="linkbtn ctx-new"
@@ -413,6 +471,8 @@ export function ContextPicker({
         <Editor
           editing={editing}
           projectName={catalog.projects.find((p) => p.project_id === value.project_id)?.name ?? ""}
+          homes={homes}
+          canDelete={can(deletePermission)}
           onClose={() => setEditing(null)}
           onDeleted={() => {
             onChange(editing.kind === "projects" ? emptyContext : { ...value, [keys[editing.kind]]: "" });
@@ -473,12 +533,15 @@ function ChildTable({
 }: {
   kind: "features" | "releases";
   rows: CatalogEntry[];
-  onEdit: (row: CatalogEntry) => void;
-  onDelete: (row: CatalogEntry) => void;
+  /** Absent when the person may not edit: the action is then not offered. */
+  onEdit?: (row: CatalogEntry) => void;
+  /** Absent when the person may not delete: the action is then not offered. */
+  onDelete?: (row: CatalogEntry) => void;
   /** Absent when the person may not create one: the action is then not offered. */
   onNew?: () => void;
 }) {
   const label = labels[kind];
+  const acting = !!(onEdit || onDelete);
   return (
     <Panel
       title={label + "s"}
@@ -507,9 +570,11 @@ function ChildTable({
               <th className="num">Approved</th>
               <th className="num">Pending</th>
               <th>Updated</th>
-              <th>
-                <span className="sr-only">Actions</span>
-              </th>
+              {acting && (
+                <th>
+                  <span className="sr-only">Actions</span>
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -523,18 +588,24 @@ function ChildTable({
                 <td className="num tnum">{figure(r.counts?.approved)}</td>
                 <td className="num tnum">{figure(r.counts?.pending)}</td>
                 <td className="meta nowrap">{shortDate(r.updated_at)}</td>
-                <td className="num">
-                  <div className="row" style={{ justifyContent: "flex-end" }}>
-                    <button className="btn sm ghost" aria-label={"Edit " + r.name} onClick={() => onEdit(r)}>
-                      <Pencil aria-hidden />
-                      Edit
-                    </button>
-                    <button className="btn sm danger" aria-label={"Delete " + r.name} onClick={() => onDelete(r)}>
-                      <Trash2 aria-hidden />
-                      Delete
-                    </button>
-                  </div>
-                </td>
+                {acting && (
+                  <td className="num">
+                    <div className="row" style={{ justifyContent: "flex-end" }}>
+                      {onEdit && (
+                        <button className="btn sm ghost" aria-label={"Edit " + r.name} onClick={() => onEdit(r)}>
+                          <Pencil aria-hidden />
+                          Edit
+                        </button>
+                      )}
+                      {onDelete && (
+                        <button className="btn sm danger" aria-label={"Delete " + r.name} onClick={() => onDelete(r)}>
+                          <Trash2 aria-hidden />
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -682,11 +753,14 @@ export function Projects({
   onReview,
   content = true,
   can = canAnything,
+  homes = anyHome,
 }: {
   /** False for an administrator without content access: metadata and lifecycle only. */
   content?: boolean;
-  /** The "Create" and "New" actions are offered only for what the person may create. */
+  /** The "Create", "New", "Edit" and "Delete" actions are offered only for what the person may do. */
   can?: Can;
+  /** Where a new project may be created: the portfolios offered by the New project form. */
+  homes?: ProjectHomes;
   selected: string;
   onSelect: (id: string) => void;
   /** A feature or release was deleted; pages must stop using it as their context. */
@@ -719,6 +793,10 @@ export function Projects({
     [catalog.projects, q, order],
   );
   const base = { ...emptyContext, project_id: selected };
+  // The server asks for projects.update to edit and projects.delete to delete, for a project and for
+  // its features and releases alike.
+  const mayEdit = can(editPermission);
+  const mayDelete = can(deletePermission);
   return (
     <>
       <PageHeader
@@ -804,22 +882,24 @@ export function Projects({
                           Generate
                         </button>
                       )}
-                      <button
-                        className="btn sm danger"
-                        aria-label={"Delete " + p.name}
-                        onClick={() =>
-                          setEditing({
-                            kind: "projects",
-                            id: p.project_id,
-                            name: p.name,
-                            description: p.description,
-                            deleting: true,
-                          })
-                        }
-                      >
-                        <Trash2 aria-hidden />
-                        Delete
-                      </button>
+                      {mayDelete && (
+                        <button
+                          className="btn sm danger"
+                          aria-label={"Delete " + p.name}
+                          onClick={() =>
+                            setEditing({
+                              kind: "projects",
+                              id: p.project_id,
+                              name: p.name,
+                              description: p.description,
+                              deleting: true,
+                            })
+                          }
+                        >
+                          <Trash2 aria-hidden />
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -855,15 +935,17 @@ export function Projects({
               <h2 className="sh">{project.name}</h2>
               <p className="meta">{project.description || "No description"}</p>
             </div>
-            <button
-              className="btn sm"
-              onClick={() =>
-                setEditing({ kind: "projects", id: project.project_id, name: project.name, description: project.description })
-              }
-            >
-              <Pencil aria-hidden />
-              Edit project
-            </button>
+            {mayEdit && (
+              <button
+                className="btn sm"
+                onClick={() =>
+                  setEditing({ kind: "projects", id: project.project_id, name: project.name, description: project.description })
+                }
+              >
+                <Pencil aria-hidden />
+                Edit project
+              </button>
+            )}
             {content && (
               <button className="btn sm primary" onClick={() => onGenerate(base)}>
                 <WandSparkles aria-hidden />
@@ -932,15 +1014,18 @@ export function Projects({
                 kind="features"
                 rows={features}
                 onNew={can(creating.features) ? () => setEditing({ kind: "features", name: "", description: "", project_id: selected }) : undefined}
-                onEdit={(r) => setEditing({ kind: "features", id: r.feature_id, name: r.name, description: r.description })}
-                onDelete={(r) =>
-                  setEditing({
-                    kind: "features",
-                    id: r.feature_id,
-                    name: r.name,
-                    description: r.description,
-                    deleting: true,
-                  })
+                onEdit={mayEdit ? (r) => setEditing({ kind: "features", id: r.feature_id, name: r.name, description: r.description }) : undefined}
+                onDelete={
+                  mayDelete
+                    ? (r) =>
+                        setEditing({
+                          kind: "features",
+                          id: r.feature_id,
+                          name: r.name,
+                          description: r.description,
+                          deleting: true,
+                        })
+                    : undefined
                 }
               />
             )}
@@ -949,15 +1034,18 @@ export function Projects({
                 kind="releases"
                 rows={releases}
                 onNew={can(creating.releases) ? () => setEditing({ kind: "releases", name: "", description: "", project_id: selected }) : undefined}
-                onEdit={(r) => setEditing({ kind: "releases", id: r.release_id, name: r.name, description: r.description })}
-                onDelete={(r) =>
-                  setEditing({
-                    kind: "releases",
-                    id: r.release_id,
-                    name: r.name,
-                    description: r.description,
-                    deleting: true,
-                  })
+                onEdit={mayEdit ? (r) => setEditing({ kind: "releases", id: r.release_id, name: r.name, description: r.description }) : undefined}
+                onDelete={
+                  mayDelete
+                    ? (r) =>
+                        setEditing({
+                          kind: "releases",
+                          id: r.release_id,
+                          name: r.name,
+                          description: r.description,
+                          deleting: true,
+                        })
+                    : undefined
                 }
               />
             )}
@@ -980,6 +1068,8 @@ export function Projects({
           editing={editing}
           // A project is confirmed by its own name, which may not be the selected project's.
           projectName={editing.kind === "projects" ? editing.name : (project?.name ?? "")}
+          homes={homes}
+          canDelete={mayDelete}
           onClose={() => setEditing(null)}
           onDeleted={() => {
             if (editing.kind === "projects") {

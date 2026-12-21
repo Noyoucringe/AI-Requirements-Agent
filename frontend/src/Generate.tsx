@@ -36,7 +36,7 @@ import {
   visibleNumber,
   type Session,
 } from "./api";
-import { canAnything, type Can } from "./access/model";
+import { anyHome, canAnything, type Can, type ProjectHomes } from "./access/model";
 import { ContextPicker, creating, useCatalog, type Context } from "./Projects";
 import { inProject } from "./scope";
 import { Note, PageHeader, Panel, Soon, Status } from "./ui";
@@ -147,6 +147,7 @@ export function Generate({
   onSettings,
   onCreateProject,
   can = canAnything,
+  homes = anyHome,
 }: {
   prefs: Prefs | null;
   context: Context;
@@ -157,6 +158,8 @@ export function Generate({
   onCreateProject?: () => void;
   /** Creating a project, feature or release is offered only to someone who may do it. */
   can?: Can;
+  /** Where a new project may be created: the portfolios offered by the New project form. */
+  homes?: ProjectHomes;
 }) {
   const { catalog } = useCatalog();
   const validContext = Object.values(association).every(Boolean);
@@ -436,6 +439,7 @@ export function Generate({
           onChange={onContext}
           create
           can={can}
+          homes={homes}
           disabled={busy || recording}
         />
       </Panel>
