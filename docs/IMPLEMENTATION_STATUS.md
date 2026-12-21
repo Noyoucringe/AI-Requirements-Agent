@@ -1,5 +1,13 @@
 # Implementation status
 
+## Phase 7, milestone 6: client screens (21 December 2026, `feature/requirement-driven-testing`, not pushed)
+
+**Added** to the Organization Control Center, in the existing design language and components: a *Testing environments* panel (list per project, add an environment with a credential **name** and permitted changes, Validate, Authorize, Revoke, and *Start testing* only for an authorization that is current) shown to roles holding `testing_environments.read`, with management shown only to those who hold `.manage`; and a *Defect review* section in the autonomous session results (approve, reject or ask for investigation with a note, publish an approved defect to Jira, download the Excel report). The client never receives or sends a password. The server remains the authority: every button's route is checked there.
+
+**Verified:** type-check, lint, and 33 client tests (3 new) pass. Not checked in a browser by a person in this milestone; the screens were not screenshotted against the Thought Frameworks palette and need that review.
+
+**Still not built:** executing approved smoke suites, wiring healing into a running session, video evidence handling, the QCoE package split, a client screen for smoke import, and a measured benchmark with a real model.
+
 ## Phase 7, milestone 5: smoke-test import and a locator-healing policy (21 December 2026, `feature/requirement-driven-testing`, not pushed)
 
 **Added.** `/api/functional-tests/smoke`: upload an `.xlsx` or `.csv` (2 MiB, 500 rows, 30 columns), preview it with a suggested column mapping, save it as a pending suite, and approve exactly what was imported (a suite with a case that has a problem, or one that changed since it was read, cannot be approved; one file is imported once per project). The sheet is data: steps are lines of a fixed grammar (`open /path`, `click "Label"`, `fill "Label" with "value"`, `select "Label" option "value"`, `expect text "…"`, `expect page /path`); an address of another site, a secret field or value, a formula-looking line, or a case that checks nothing is reported against its row and never interpreted. Super User only. A CSV template can be downloaded. New collection `functional_test_smoke_suites` (additive, one unique index). `heal.py` is the policy for a control that is no longer found: the same role and nearly the same words, and no close rival, is used **for that run only**; anything else is refused with the closest name; nothing is picked silently and nothing changes a recorded step.

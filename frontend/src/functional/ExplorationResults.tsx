@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, errorMessage, json } from "../api";
 import { Note, Panel, Status } from "../ui";
+import { DefectReview } from "./DefectReview";
 import { BASE, evidenceUrl, money, tone, type Session } from "./model";
 
 /** A filled field or an opened page is a step taken, not a check that passed. */
@@ -58,6 +59,9 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
           <span className="chip">{counts.unverified} unverified</span>
         </div>
         <b>{confirmed} confirmed · {defects.length - confirmed} suspected defects</b>
+        {session.finished && session.strategy === "autonomous" && defects.length > 0 && (
+          <DefectReview sessionId={session.session_id} canPublish />
+        )}
         <p className="meta">
           {data.elapsed}s elapsed · {remaining.seconds}s left · {remaining.actions} actions, {remaining.requests} requests,
           {" "}{remaining.tokens} tokens and {money(remaining.usd)} remaining
