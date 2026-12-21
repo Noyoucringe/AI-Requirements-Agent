@@ -12,6 +12,8 @@ from langsmith import tracing_context
 
 from ...app.models import Problem
 from ..diagnostics import EXPECTED, OK, classify, what
+from ..driven import oracle
+from ..driven.cases import feature_of
 from ..grounding import outcomes
 from .rules import (
     CRITICAL,
@@ -57,7 +59,14 @@ CHOSEN_BY = {"model": "chosen by the model", "plan": "planned by the model", "co
 ROUTINE = {"read": "Confirm the account is refused: {}", "inspect": "Compare the project list with the memberships",
            "return": "Finish the untried actions: {}", "switch": "Explore the other role's workspace: {}",
            "dismiss": "Close the dialog", "view": "Check that the view still works: {}",
-           "workflow": "Fill in what the form needs: {}", "send": "Send the completed form: {}"}
+           "workflow": "Fill in what the form needs: {}", "send": "Send the completed form: {}",
+           "restore": "Put a valid value back: {}"}
+# Why a requirement-derived case could not be settled, in words that say what would settle it.
+INPUT_WHY = {
+    "no_signal": "Nothing the page showed says whether the value was accepted or refused.",
+    "input_not_kept": "The field did not hold the value, so the case could not be checked.",
+    "blocked": "This environment does not allow the form to be submitted, and nothing at the field settled it.",
+}
 
 
 class State(TypedDict, total=False):
@@ -129,6 +138,13 @@ def evidence(events):
 
 
 def label(option):
+    """The action as a person would do it. A requirement-derived case says the value entered."""
+    if case := option.get("case"):
+        if option["tool"] == "upload":
+            return f"Attach the synthetic file {case['value']} to {option['name']}"
+        if case["value"] == "":
+            return f"Leave {option['name']} empty and move to the next field"
+        return f"Enter {oracle.shown(case['value'])} in {option['name']} and move to the next field"
     return " ".join(filter(None, [option["tool"], option["feature"], option["variant"]]))
 
 
@@ -248,6 +264,23 @@ def arrival(history):
     return max((i for i, h in enumerate(history[:-1]) if h["tool"] in ARRIVALS), default=-1)
 
 
+UI_VARIANTS = ("maximum length", "below minimum", "malformed", "empty")
+INVARIANTS = frozenset({"permission", "scope", "consistency", "persist", "duplicate", "phantom", "rejected", "deny",
+                        "affordance", "runtime", "server", "link", "save"})
+
+
+def authority_of(option, case):
+    """What entitles a test to its expectation: an approved requirement, a constraint the page itself declares,
+    an invariant every application must keep, or nothing (the behaviour is only observed)."""
+    if case:
+        return case["authority"]
+    if option["rule"] == "invalid" or option["variant"] in UI_VARIANTS:
+        return "ui_constraint"
+    if option["rule"] in INVARIANTS:
+        return "invariant"
+    return "unknown" if option["rule"] == "unknown" else "convention"
+
+
 def finding(defects, test, rule, actual, *, expected=None, steps=()):
     defects.append({
         "id": f"BUG-{len(defects) + 1}", "rule": rule, "feature": test["feature"], "role": test["role"],
@@ -257,6 +290,7 @@ def finding(defects, test, rule, actual, *, expected=None, steps=()):
         "recommendation": FIXES.get(rule, "Review the observed behavior against the contract."),
         "preconditions": test["preconditions"], "steps": list(steps),
         "diagnostics": test["diagnostics"], "screenshots": test["screenshots"],
+        "requirement": test.get("requirement"), "authority": test.get("authority", ""),
     })
     return defects[-1]
 
@@ -266,6 +300,7 @@ class Explorer:
         self.browser, self.service, self.cfg = browser, service, service.cfg
         self.session, self.target, self.usage = session, target, usage
         self.replay = session.get("replay")
+        self.driven = browser.driven
         self.run_id = browser.run["run_id"]
         self.diagnosed = set()  # defects the model has been asked about
         self.last = State()
@@ -291,10 +326,19 @@ class Explorer:
 
     def budget(self, s):
         b = self.usage.budget
-        return {"actions": self.cfg.functional_tests_max_actions - len(s.get("history", [])),
+        # A value typed and then sent is two actions of the same limit, not one.
+        used = sum(h.get("count", 1) for h in s.get("history", []))
+        return {"actions": self.cfg.functional_tests_max_actions - used,
                 "requests": max(0, b.max_requests - b.requests), "tokens": max(0, b.max_tokens - b.tokens),
                 "usd": round(max(0, b.max_cost - b.cost), 6),
                 "seconds": max(0, round(self.browser.deadline - time.monotonic(), 1))}
+
+    def offer(self, page, depth, step, frontier=(), *, visited=frozenset(), opened=frozenset(), again=False):
+        """What this page offers: its controls, and the cases the approved requirements call for on its fields."""
+        return options(page, self.browser.restricted, self.browser.marker, depth, self.cfg.functional_tests_max_depth,
+                       step=step, frontier=frontier, entry=self.browser.entry, visited=visited, opened=opened,
+                       roles=self.browser.roles, driven=self.driven.offer(page, again=again),
+                       in_scope=getattr(self.browser, "in_scope", None))
 
     def candidates(self, s, page, frontier):
         history, actor = s["history"], page["actor"]
@@ -302,9 +346,7 @@ class Explorer:
         opened = {tuple(h["opened"]) for h in history if h.get("opened") and h["role"] == actor}
 
         def offered(others):
-            return options(page, self.browser.restricted, self.browser.marker, s["depth"],
-                           self.cfg.functional_tests_max_depth, step=len(history) + 1,
-                           frontier=others, entry=self.browser.entry, visited=visited, opened=opened)
+            return self.offer(page, s["depth"], len(history) + 1, others, visited=visited, opened=opened)
 
         # Not every page carries the same navigation: what this one does not offer needs a return trip.
         handled = {tuple(row["signature"]) for row in history} | {signature(page, o) for o in offered(())}
@@ -426,7 +468,7 @@ class Explorer:
 
     def worth_asking(self, s):
         """What on this page is worth a model request, most useful first."""
-        ranked = [o for o in s["choices"] if o["tool"] not in TRAVEL and o["tier"] < VIEW]
+        ranked = [o for o in s["choices"] if o["tool"] not in (*TRAVEL, "try", "upload") and o["tier"] < VIEW]
         return sorted(ranked, key=lambda o: (o["tier"], -o["priority"]))
 
     def unseen_role(self, s):
@@ -449,6 +491,17 @@ class Explorer:
                 return self.routine(sends[0], "send")
         return None
 
+    def case_step(self, s):
+        """The next case an approved requirement calls for on this page, or what it needs first. These are the
+        tests the product exists for, and they need no decision, so code takes them before anything else."""
+        tries = [o for o in s["choices"] if o["tool"] in ("try", "upload")]
+        if not tries:
+            return None
+        best = max(tries, key=lambda o: o["priority"])
+        if first := self.driven.prepare(s["page"], s["choices"], best):
+            return self.routine(first, "restore" if first.get("restores") else "workflow")
+        return {"option": best, "tool": best["tool"], "expect": None, "by": "code", "objective": best["case"]["title"][:160]}
+
     def routine(self, option, kind=""):
         """A step that needs no decision: a fixed check, or moving to where untried actions are."""
         return {"option": option, "tool": option["tool"], "expect": None, "by": "code",
@@ -461,6 +514,8 @@ class Explorer:
         probe = next((o for o in choices if o["tool"] in ("read", "inspect")), None)
         if probe:
             return self.routine(probe), agenda
+        if case := self.case_step(s):
+            return case, agenda
         if s.get("planned") == identity(page):  # a new page ends the plan
             for i, step in enumerate(agenda):
                 if option := matching(choices, step):
@@ -599,6 +654,7 @@ class Explorer:
         intent = "Check " + option["source"] if option["rule"] != "unknown" else "Explore an unverified control"
         tid = f"T{len(s['tests']) + 1:03d}"
         references = await asyncio.to_thread(self.browser.references, page, option["feature"])
+        case = option.get("case")
         test = {
             "id": tid, "feature": option["feature"], "page": identity(page), "role": page["actor"],
             "area": area(page, option["tool"], option.get("chrome")),
@@ -610,6 +666,10 @@ class Explorer:
                     "input" if option["tool"] in ("fill", "select") else "test",
             "references": references,
             "outcomes": outcomes(references),
+            "requirement": {"requirement_id": case["source"]["requirement_id"], "version": case["source"]["version"],
+                            "ref": case["source"]["ref"], "rule": case["rule"], "clause": case["clause"],
+                            "objective_id": case["id"], "category": case["category"]} if case else None,
+            "authority": authority_of(option, case),
             "preconditions": f"Synthetic {page['actor']} at {page['path']} · {page['heading']}",
             "invariants": [RULES["runtime"][1], RULES["server"][1]],
             "before": page["screenshot"], "diagnostics": {}, "screenshots": [], "reproductions": 0,
@@ -642,6 +702,10 @@ class Explorer:
         before = await asyncio.to_thread(self.browser.stored)
         observed, events = await asyncio.to_thread(self.browser.exchange, {"tool": option["tool"], **option["args"]}, step)
         entry["stale"] = bool(observed["error"])
+        if (observed.get("trial") or {}).get("attempted"):  # a value that raised no signal was sent with its form
+            entry["count"], entry["action"] = 2, entry["action"] + ", then press the form's button"
+        if option.get("restores"):
+            self.driven.restored(option)
         return {"history": history, "observed": observed, "events": events, "before": before}
 
     async def observe_result(self, s):
@@ -677,6 +741,9 @@ class Explorer:
         if stated and facts.get("affordance"):  # the requirement documents the refusal the page showed
             facts = {**facts, "affordance": []}
         status, rule, actual = evaluate(s["option"], s["page"], observed, events, facts)
+        reason, trial = None, {}
+        if s["option"]["rule"] == "input" and status not in ("failed", "blocked"):
+            status, rule, actual, reason, trial = self.judge_case(s, observed, facts)
         result = {"status": status, "rule": rule, "actual": actual}
         defects = s["defects"]
         errors = noted(s["errors"], s["events"], result, test["id"], self.browser.policy)
@@ -700,19 +767,37 @@ class Explorer:
                       and not explains_absence(s["events"], observed)):
                     defects = self.requirement_finding(s, test, detail)
             # The criteria grounded for this control named a text before it was used, and it appeared.
-            if stated and test["status"] == "unverified" and test["kind"] != "navigation" and not test.get("defect"):
+            if (stated and test["status"] == "unverified" and test["kind"] != "navigation" and not test.get("defect")
+                    and s["option"]["rule"] != "input"):
                 said = (f"\"{stated['text']}\" appeared, as {stated['requirement_id']} {stated['ref']} "
                         f"v{stated['version']} states.")
                 test.update(status="passed", checked="requirement", actual=said, expectation={**stated, "result": "met"})
                 result = {"status": "passed", "rule": "requirement", "actual": said}
         else:
             test.update(reproductions=1, reproduction=result)
+        if s["option"].get("case") and not s["repeating"]:
+            test["input"] = {key: trial.get(key) for key in ("typed", "kept", "error", "invalid", "attempted") if key in trial}
+            if status != "blocked" and not observed["error"]:
+                self.driven.finish(s["page"], s["option"]["case"], test["id"], test["status"], trial)
         if test["status"] == "unverified" and not s["repeating"]:
-            code, text = why_unverified(s["option"], observed, facts)
+            code, text = ((reason, INPUT_WHY.get(reason, INPUT_WHY["no_signal"])) if reason
+                          else why_unverified(s["option"], observed, facts))
             test.update(reason_code=code, reason=text)
         history[-1]["result"] = result
         await self.step(history, result["status"], actor)
         return {"result": result, "tests": s["tests"], "history": history, "defects": defects, "errors": errors}
+
+    def judge_case(self, s, observed, facts):
+        """The verdict of a requirement-derived case: what the page did with the value against what the rule says.
+        Returns (status, rule, actual, reason code, the observation of the field)."""
+        page, case = s["page"], s["option"]["case"]
+        trial = dict(observed.get("trial") or {})
+        names = {str(c["index"]): feature_of(c) for c in page["controls"]}
+        trial["watched"] = {names[i]: v for i, v in (trial.get("watched") or {}).items() if i in names and v is not None}
+        trial["watched_before"] = self.driven.seen.get((identity(page), case["feature"]), {})
+        trial["blocked"] = bool(observed.get("blocked"))
+        status, rule, actual, why = oracle.judge(case, trial, page, observed, facts)
+        return status, rule, actual, why, trial
 
     def requirement_finding(self, s, test, detail):
         """A quoted outcome that is not on screen. The model chose the quote and the moment, so this
@@ -738,7 +823,8 @@ class Explorer:
         proven = bool(prior and prior["status"] == "confirmed")
         test["trail"] = reproduction_steps(history, start)  # kept from the first attempt, before any repeat
         if not prior:
-            prior = finding(defects, test, rule, test["actual"], steps=test["trail"])
+            prior = finding(defects, test, rule, test["actual"], steps=test["trail"],
+                            expected=test["expected"] if rule in ("input", "requirement") and test.get("requirement") else None)
         test["defect"] = prior["id"]
         await self.persist({**s, "defects": defects})
         # A defect is diagnosed once. The same symptom met again adds nothing to ask.
@@ -757,11 +843,13 @@ class Explorer:
         used = sum(h["signature"] == failing["signature"] for h in history)
         # What failed on arriving at a page is checked by loading that page again.
         queue = ["reload"] if failing["tool"] in ARRIVALS else [failing["signature"]]
-        if failing["tool"] in ("submit", "click", "toggle", "select", "fill"):
-            # A form is often cleared by submitting it: reload and set it up again first.
+        if failing["tool"] in ("submit", "click", "toggle", "select", "fill", "try", "upload"):
+            # A form is often cleared by submitting it: reload and set it up again first. A value put back after a
+            # case is not part of it: setting the form up again leaves valid values anyway.
             trail = []
             for earlier in history[start + 1:-1]:
                 if (earlier["tool"] in ("fill", "select", "toggle", "click") and not earlier["reproduction"]
+                        and earlier["signature"][-1] != "restore"
                         and earlier["signature"] not in [failing["signature"], *trail]):
                     trail.append(earlier["signature"])
             queue = ["reload", *trail[-6:], failing["signature"]]
@@ -779,8 +867,7 @@ class Explorer:
         if head == "reload":
             option = dict(RELOAD)
         else:
-            fresh = options(page, self.browser.restricted, self.browser.marker, s["depth"],
-                            self.cfg.functional_tests_max_depth, step=len(s["history"]) + 1, entry=self.browser.entry)
+            fresh = self.offer(page, s["depth"], len(s["history"]) + 1, again=True)
             option = next((o for o in fresh if list(signature(page, o)) == head), {})
         return {"option": option, "page": page, "queue": rest if option else [], "repeating": bool(option)}
 
@@ -841,6 +928,7 @@ class Explorer:
                 "reasons": dict(Counter(t["reason_code"] for t in tests
                                         if t["status"] == "unverified" and t.get("kind", "test") == "test"
                                         and t.get("reason_code"))),
+                "coverage": self.driven.coverage(tests),
                 "elapsed": round(self.cfg.functional_tests_timeout_seconds - self.budget(s)["seconds"], 1),
                 "usage": self.usage.totals(),
                 "cancelled": self.browser.cancel.is_set(), "reason": reason or s.get("reason", ""),

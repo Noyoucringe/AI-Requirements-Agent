@@ -1,5 +1,13 @@
 # Implementation status
 
+## Phase 7 foundation: requirement-derived input cases and external-environment safety (21 December 2026, `feature/requirement-driven-testing`)
+
+**Added, not yet a finished Phase 7.** `driven/` turns the rules approved requirements state (length limits, character sets, mandatory fields, formats, age bands, dependent fields, uploads) into positive, negative and boundary cases laid over the fields a page has; values come from the approved revision, never from the code. Each case fixes its expected outcome before the action, and a deterministic oracle judges it from what the browser saw (a page that merely accepted a click is not a pass). The explorer takes these cases without a model request and records requirement, revision, criterion and authority on each test and defect; it counts a value that is typed and then sent as two actions of the unchanged limit. `external/safety.py` and `external/config.py` hold the authorization policy for client test applications (https only except local fixtures, origin allow-list, address classification, no production, permitted changes, credential references read only from the server); the browser driver gained `try`, `upload`, `open`, scope, trace and external-origin handling.
+
+**Checks.** `ruff check backend`; 33 unit tests (cases, oracle, grounding, offered actions); the 20 autonomous tests including real Edge runs of planted-defect and healthy generated applications passed on this code.
+
+**Not done / not verified:** the external environment is not yet wired into sessions, the API or the client; no run against a loopback fixture site; defect review, Jira (with a mock endpoint), Excel report, video evidence, smoke import and self-healing locators are not built. Requirement-driven cases have unit coverage only.
+
 ## Autonomous testing: requirements matched by relevance, outcomes fixed before the action, refused actions reported (18 December 2026, `feature/requirement-driven-testing`, not published)
 
 **Cause, from one recorded DeepSeek session** (`FTS-c2bd…`: 407 features found, 100 browser actions, 44 behaviour checks, 9 passed, 0 failed, 35 unverified, 1 suspected defect, 67,158 tokens).

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.functional_testing import environment, runner
+from backend.functional_testing.driven.runner import Driven
 from backend.functional_testing.exploration import execution, graph
 from backend.functional_testing.exploration.browser import Browser, records_holding
 from backend.functional_testing.exploration.rules import (
@@ -348,7 +349,8 @@ def test_the_navigation_frame_is_one_control_per_role_and_page_controls_are_not(
 def test_an_untried_link_is_remembered_on_pages_that_do_not_carry_it():
     explorer = graph.Explorer.__new__(graph.Explorer)
     explorer.replay, explorer.cfg = None, SimpleNamespace(functional_tests_max_depth=8)
-    explorer.browser = SimpleNamespace(restricted={}, marker="qa-test", entry="/")
+    explorer.browser = SimpleNamespace(restricted={}, marker="qa-test", entry="/", roles=("analyst", "super_user"))
+    explorer.driven = Driven([])
     link = {"index": 0, "role": "link", "name": "Reports", "context": "", "to": "/r", "type": "", "form": -1,
             "disabled": False, "chrome": True}
     home = screen(path="/", heading="Home", controls=[link])

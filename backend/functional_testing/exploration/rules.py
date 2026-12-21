@@ -94,6 +94,7 @@ RULES = {
     "fill": ("Editable field semantics", "The control retains the generated input."),
     "switch": ("Synthetic fixture", "Open a separate authenticated browser context for the chosen role."),
     "return": ("Previously observed page", "The page seen earlier opens again."),
+    "input": ("Approved requirement", "A value is accepted or refused as the approved requirement states."),
     "unknown": ("Specification gap", "Observe effects. Business outcome requires human review."),
     "runtime": ("Browser invariant", "No uncaught application exception during this action."),
     "server": ("API invariant", "The application handles this action without a server error."),
@@ -108,6 +109,8 @@ FIXES = {
     "rejected": "Show the server's refusal instead of a success message.",
     "requirement": "Compare the behaviour with the quoted criterion, then correct whichever is wrong.",
     "affordance": "Hide or disable the action for accounts without the permission the server enforces.",
+    "input": "Apply the approved rule where the value is entered and where it is stored, then compare the page "
+             "with the requirement.",
     "deny": "Enforce the declared organization permission in the request handler.",
     "invalid": "Apply the declared constraints before accepting or saving the form.",
     "link": "Check the link target and the route serving it.",
@@ -118,7 +121,7 @@ CRITICAL = frozenset({"permission", "scope", "deny"})
 MINOR = frozenset({"link", "requirement", "affordance"})
 # Safe to repeat from a reloaded page to see whether the same symptom happens again.
 REPRODUCIBLE = frozenset({"runtime", "server", "permission", "scope", "consistency", "persist", "duplicate",
-                          "phantom", "rejected", "deny", "invalid", "affordance"})
+                          "phantom", "rejected", "deny", "invalid", "affordance", "input"})
 
 # Controls that are only repeated or offered again with care.
 DESTRUCTIVE = re.compile(r"\b(delete|remove|revoke|deactivate|suspend|retire)\b", re.I)
@@ -137,8 +140,10 @@ FAILURE = re.compile(r"\b(not|no|fail\w*|error|unable|could ?n.t|cannot|invalid|
 TRAVEL = frozenset({"switch", "return", "refresh", "back", "dismiss"})
 
 # The order in which actions and model requests are spent, most useful first. Permission probes need no
-# decision. ENTRY prepares an experiment. VIEW only changes what is shown. REPEAT is not run.
-PROBE, ENTRY, EXPERIMENT, EXPLORE, DESTRUCTION, VIEW, REPEAT = range(7)
+# decision. STATED is a value an approved requirement says how to treat. ENTRY prepares an experiment. VIEW only
+# changes what is shown. REPEAT is not run.
+PROBE, STATED, ENTRY, EXPERIMENT, EXPLORE, DESTRUCTION, VIEW, REPEAT = range(8)
+ROLES = ("analyst", "super_user")
 # A button that starts with one of these asks for a change or a result.
 ACTING = re.compile(r"(create|add|new|save|update|submit|send|apply|approve|reject|register|record|book|renew|"
                     r"close|complete|archive|confirm|generate|assign|invite|answer|rewrite|publish|restore|"
@@ -223,14 +228,19 @@ def rank(item, tool, forms, page_acts, visited, opened, path=""):
 
 
 def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), entry="/",
-            visited=frozenset(), opened=frozenset()):
+            visited=frozenset(), opened=frozenset(), roles=ROLES, driven=None, in_scope=None):
     """Offer one action at a time, each ranked by what it can prove.
 
     ``marker`` prefixes every typed value, and ``step`` makes each value new, so what reached storage
     can be told apart. ``frontier`` lists other observed pages that still have untried actions.
     ``visited`` and ``opened`` are the addresses this role has been to and what its buttons opened.
+    ``roles`` are the accounts that can be used. ``driven`` brings what approved requirements say about
+    this page's fields: the cases, values that keep a form valid, and the fields they cover. ``in_scope`` says
+    whether a path belongs to the part of the application that may be tested.
     """
     options = []
+    driven = driven or {}
+    samples, covered, free = driven.get("samples", {}), driven.get("covered", set()), driven.get("free", {})
     controls = page["controls"]
     typed = f"{marker}-{step}"
     opened = () if page["modal"] else opened  # inside a dialog, the same words confirm rather than reopen
@@ -271,8 +281,9 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
         if page["actor"] == "analyst":
             for path in restricted:
                 offer("GET " + path, "read", "deny", 8, path=path)
-        other = "super_user" if page["actor"] == "analyst" else "analyst"
-        offer("Switch to " + other, "switch", "switch", 2, actor=other, entry=entry)
+        if len(roles) > 1:
+            other = "super_user" if page["actor"] == "analyst" else "analyst"
+            offer("Switch to " + other, "switch", "switch", 2, actor=other, entry=entry)
         if depth:
             offer("Previous page", "back", "unknown", 1)
         offer("Refresh", "refresh", "unknown", 1)
@@ -290,9 +301,14 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
             if item["type"] not in ("text", "search", "textarea", "email", "number", "tel", "url"):
                 continue
             if not item["filled"]:
-                value = {"number": item["min"] or "1", "email": typed + "@example.test",
-                         "tel": "5550100", "url": "http://127.0.0.1/"}.get(item["type"], typed)
+                value = samples.get(item["index"]) or {"number": item["min"] or "1", "email": typed + "@example.test",
+                                                       "tel": "5550100", "url": "http://127.0.0.1/"}.get(item["type"], typed)
+                low, high = free.get(item["index"], (None, None))
+                if item["index"] in free and (low or 0) <= len(typed) and (high is None or len(typed) <= high):
+                    value = typed  # only its length is limited, and the marker fits: what is stored can be found
                 offer(name, "fill", "fill", 9 if item["required"] else 5, item=item, variant="valid", value=value)
+            if item["index"] in covered:  # an approved requirement says how this field is tried
+                continue
             if item["type"] == "email":
                 offer(name, "fill", "fill", 4, item=item, variant="malformed", value="invalid")
             if item["type"] == "number" and re.fullmatch(r"-?\d{1,6}", item["min"]):
@@ -306,7 +322,7 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
                 offer(name, "select", "select", 6, item=item, variant=opt["label"], option=opt["i"])
         elif role == "checkbox":
             offer(name, "toggle", "toggle", 6, item=item)
-        elif item.get("to") and depth < max_depth:
+        elif item.get("to") and depth < max_depth and (in_scope is None or in_scope(item["to"])):
             offer(name, "navigate", "link", 7, item=item)
         elif item["type"] == "submit" and item["form"] >= 0:
             fields = [c for c in controls if c["form"] == item["form"] and not c["disabled"]]
@@ -317,6 +333,7 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
             if SKIPPED.search(name):
                 continue
             offer(name, "click", "unknown", 7 if CHANGING.search(name) else 5, item=item)
+    options += driven.get("options", [])
     if not any(row["tool"] not in TRAVEL for row in options) and any(row["tool"] == "return" for row in options):
         options = [row for row in options if row["tool"] in ("return", "switch", "dismiss")]
     return sorted(options, key=lambda row: -row["priority"])

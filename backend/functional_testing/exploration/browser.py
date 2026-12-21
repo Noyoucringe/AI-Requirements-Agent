@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from ...app.config import ROOT
 from ...app.rbac import permissions as p
+from ..driven.runner import Driven
 from ..environment import EnvironmentFailed, child_environment, kill_tree, lines_of, spawn
 from ..grounding import Grounder, outcome_texts, split_feature
 from ..runner import BrowserLost, TimedOut, watcher
@@ -47,48 +48,21 @@ def collection_of(path, names):
     return None
 
 
-class Browser:
-    def __init__(self, target, store, run, folder, clean, cancel, deadline, slow_mo):
-        self.target, self.store, self.run = target, store, run
-        self.folder, self.clean, self.cancel, self.deadline = folder, clean, cancel, deadline
-        self.db = target.client_database()
-        self.org = self.db.organizations.find_one({"status": "active"})["organization_id"]
-        self.project = self.db.projects.find_one({"organization_id": self.org, "name": PRIMARY_PROJECT})["project_id"]
-        self.slow_mo = slow_mo
-        self.restricted = target.info["restricted"]
-        self.routes = [(method, pattern(path), needs) for method, path, needs in target.info["routes"]]
-        self.entry = target.info["entry"]
-        build = (ROOT / "frontend/dist/index.html").read_bytes()
-        self.version = target.info["version"] + "-" + sha256(build).hexdigest()[:12]
-        # Every typed value starts with this, so what reached storage can be found again.
-        self.marker = "qa-" + re.sub(r"[^a-z0-9]", "", run["run_id"].lower())[-8:]
-        self.mark = re.compile(re.escape(self.marker) + r"-\d+")
-        self.events = []
-        self.policy = SimpleNamespace(expected=[])
-        self.watch = watcher(store, run["run_id"], clean, self.policy)
-        # Only the approved revision of a requirement of this project is authoritative.
-        self.requirements = list(self.db.requirements.find(
-            {"organization_id": self.org, "project_id": self.project, "status": "approved"},
-            {"_id": 0, "requirement_id": 1, "title": 1, "version": 1, "status": 1,
-             "template.criteria": 1, "template.functional": 1, "template.workflow": 1,
-             "template.business.constraints": 1, "acceptance_criteria": 1},
-        ).limit(100))
-        self.embedder, self.grounder, self.readable = None, None, {}
+class Channel:
+    """A browser process driven one validated command at a time, and the approved requirements of the project
+    a run is for. What the application under test is, and what can be read about it, is up to the subclass."""
+
+    script = "frontend/tests/functional/explore.mjs"
 
     def may_read(self, actor):
-        """Whether the synthetic account holds ``requirements.read``, checked once for each account."""
-        if actor not in self.readable:
-            role = p.BUSINESS_ANALYST if actor == "analyst" else p.SUPER_USER
-            scope = p.PROJECT if role == p.BUSINESS_ANALYST else p.ORGANIZATION
-            account = self.db.accounts.find_one({"_id": ACCOUNTS[actor], "status": "active"}, {"account_id": 1})
-            grant = account and self.db.memberships.find_one({
-                "account_id": account["account_id"], "organization_id": self.org, "role_id": role,
-                "scope_type": scope, "scope_id": self.project if scope == p.PROJECT else self.org,
-                "current": True, "status": "active",
-            })
-            self.readable[actor] = bool(grant) and "requirements.read" in p.effective(
-                role, scope, grant.get("permissions") or (), grant.get("restricted_permissions") or ())
-        return self.readable[actor]
+        raise NotImplementedError
+
+    def environment(self):
+        """What the browser process is told. Nothing else of this server's environment reaches it."""
+        raise NotImplementedError
+
+    def address(self):
+        raise NotImplementedError
 
     @staticmethod
     def scene(page, item):
@@ -120,6 +94,114 @@ class Browser:
             for row in self.references(page, feature):
                 found.setdefault((row["requirement_id"], row["ref"]), {**row, "applies_to": []})["applies_to"].append(feature)
         return list(found.values())[:limit]
+
+    def __enter__(self):
+        node = shutil.which("node")
+        if not node:
+            raise EnvironmentFailed("Node.js is unavailable.")
+        env = child_environment(self.environment())
+        # No inherited browser user profile, debug log, raw trace or shell command.
+        env.pop("NODE_OPTIONS", None)
+        env.pop("DEBUG", None)
+        self.process = spawn([node, str(ROOT / self.script), self.address()], env, subprocess.DEVNULL)
+        self.output = lines_of(self.process.stdout)
+        return self
+
+    def check(self):
+        if self.cancel.is_set():
+            raise InterruptedError
+        if time.monotonic() >= self.deadline:
+            raise TimedOut
+
+    def exchange(self, command, step):
+        self.check()
+        payload = dict(command, step=step)
+        if command["tool"] in ("switch", "return"):
+            payload["entry"] = self.entry
+        if command["tool"] == "read":
+            path = command["path"]
+            if path not in self.restricted or not re.fullmatch(r"/api/[a-z0-9/-]+", path):
+                raise EnvironmentFailed("Unapproved read.")
+            self.policy.expected.append(Refusal(step, "GET", re.escape(path), (403,), "Organization grant required."))
+        try:
+            self.process.stdin.write(json.dumps(payload) + "\n")
+            self.process.stdin.flush()
+        except OSError:
+            raise BrowserLost from None
+        while True:
+            self.check()
+            try:
+                line = self.output.get(timeout=0.2)
+            except Empty:
+                continue
+            if line is None:
+                raise BrowserLost
+            event = self.clean.data(json.loads(line))
+            kind = event.pop("event", None)
+            if kind == "crashed":
+                raise BrowserLost
+            if kind == "observed":
+                event["catalog"] = self.entry == "/" and event["actor"] == "analyst"
+                return event, [e for e in self.events if e.get("step_id") == step and e["actor"] == event["actor"]]
+            if kind in ("diagnostic", "browser", "frame", "action"):
+                self.watch(kind, event)
+                if kind == "diagnostic" and len(self.events) < 1500:
+                    self.events.append(dict(event, seq=len(self.events) + 1))
+
+    def __exit__(self, *exc):
+        try:
+            self.process.stdin.close()
+            self.process.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            kill_tree(self.process)
+
+
+class Browser(Channel):
+    def __init__(self, target, store, run, folder, clean, cancel, deadline, slow_mo):
+        self.target, self.store, self.run = target, store, run
+        self.folder, self.clean, self.cancel, self.deadline = folder, clean, cancel, deadline
+        self.db = target.client_database()
+        self.org = self.db.organizations.find_one({"status": "active"})["organization_id"]
+        self.project = self.db.projects.find_one({"organization_id": self.org, "name": PRIMARY_PROJECT})["project_id"]
+        self.slow_mo = slow_mo
+        self.restricted = target.info["restricted"]
+        self.routes = [(method, pattern(path), needs) for method, path, needs in target.info["routes"]]
+        self.entry = target.info["entry"]
+        build = (ROOT / "frontend/dist/index.html").read_bytes()
+        self.version = target.info["version"] + "-" + sha256(build).hexdigest()[:12]
+        # Every typed value starts with this, so what reached storage can be found again.
+        self.marker = "qa-" + re.sub(r"[^a-z0-9]", "", run["run_id"].lower())[-8:]
+        self.mark = re.compile(re.escape(self.marker) + r"-\d+")
+        self.events = []
+        self.policy = SimpleNamespace(expected=[])
+        self.watch = watcher(store, run["run_id"], clean, self.policy)
+        # Only the approved revision of a requirement of this project is authoritative.
+        self.requirements = list(self.db.requirements.find(
+            {"organization_id": self.org, "project_id": self.project, "status": "approved"},
+            {"_id": 0, "requirement_id": 1, "title": 1, "version": 1, "status": 1,
+             "template.criteria": 1, "template.functional": 1, "template.workflow": 1,
+             "template.business.constraints": 1, "acceptance_criteria": 1},
+        ).limit(100))
+        self.embedder, self.grounder, self.readable = None, None, {}
+        # What the approved revisions say about how values are accepted, refused and derived. It is read only
+        # for accounts that may read requirements, like every other use of them.
+        self.roles = tuple(ACCOUNTS)
+        self.driven = Driven(self.requirements if self.may_read("analyst") or self.may_read("super_user") else [])
+
+    def may_read(self, actor):
+        """Whether the synthetic account holds ``requirements.read``, checked once for each account."""
+        if actor not in self.readable:
+            role = p.BUSINESS_ANALYST if actor == "analyst" else p.SUPER_USER
+            scope = p.PROJECT if role == p.BUSINESS_ANALYST else p.ORGANIZATION
+            account = self.db.accounts.find_one({"_id": ACCOUNTS[actor], "status": "active"}, {"account_id": 1})
+            grant = account and self.db.memberships.find_one({
+                "account_id": account["account_id"], "organization_id": self.org, "role_id": role,
+                "scope_type": scope, "scope_id": self.project if scope == p.PROJECT else self.org,
+                "current": True, "status": "active",
+            })
+            self.readable[actor] = bool(grant) and "requirements.read" in p.effective(
+                role, scope, grant.get("permissions") or (), grant.get("restricted_permissions") or ())
+        return self.readable[actor]
 
     def access(self, actor):
         """The synthetic account's permissions, at the organization and anywhere, and its projects."""
@@ -235,68 +317,14 @@ class Browser:
                                  f"storage holds \"{kept[:60]}\".")
         return found
 
-    def __enter__(self):
-        node = shutil.which("node")
-        if not node:
-            raise EnvironmentFailed("Node.js is unavailable.")
-        env = child_environment({
+    def environment(self):
+        return {
             "STUDIO_TEST_PASSWORD": self.target.password, "STUDIO_TEST_EVIDENCE": str(self.folder),
             "STUDIO_TEST_MODE": self.run["mode"], "STUDIO_TEST_SLOW_MO": str(self.slow_mo),
             "STUDIO_PRIMARY_PROJECT": self.project, "STUDIO_PROJECT_NAME": PRIMARY_PROJECT,
             "STUDIO_MARKER": self.marker,
-        })
-        # No inherited browser user profile, debug log, raw trace or shell command.
-        env.pop("NODE_OPTIONS", None)
-        env.pop("DEBUG", None)
-        self.process = spawn([node, str(ROOT / "frontend/tests/functional/explore.mjs"), self.target.info["url"]],
-                             env, subprocess.DEVNULL)
-        self.output = lines_of(self.process.stdout)
-        return self
+        }
 
-    def check(self):
-        if self.cancel.is_set():
-            raise InterruptedError
-        if time.monotonic() >= self.deadline:
-            raise TimedOut
+    def address(self):
+        return self.target.info["url"]
 
-    def exchange(self, command, step):
-        self.check()
-        payload = dict(command, step=step)
-        if command["tool"] in ("switch", "return"):
-            payload["entry"] = self.entry
-        if command["tool"] == "read":
-            path = command["path"]
-            if path not in self.restricted or not re.fullmatch(r"/api/[a-z0-9/-]+", path):
-                raise EnvironmentFailed("Unapproved read.")
-            self.policy.expected.append(Refusal(step, "GET", re.escape(path), (403,), "Organization grant required."))
-        try:
-            self.process.stdin.write(json.dumps(payload) + "\n")
-            self.process.stdin.flush()
-        except OSError:
-            raise BrowserLost from None
-        while True:
-            self.check()
-            try:
-                line = self.output.get(timeout=0.2)
-            except Empty:
-                continue
-            if line is None:
-                raise BrowserLost
-            event = self.clean.data(json.loads(line))
-            kind = event.pop("event", None)
-            if kind == "crashed":
-                raise BrowserLost
-            if kind == "observed":
-                event["catalog"] = self.entry == "/" and event["actor"] == "analyst"
-                return event, [e for e in self.events if e.get("step_id") == step and e["actor"] == event["actor"]]
-            if kind in ("diagnostic", "browser", "frame", "action"):
-                self.watch(kind, event)
-                if kind == "diagnostic" and len(self.events) < 1500:
-                    self.events.append(dict(event, seq=len(self.events) + 1))
-
-    def __exit__(self, *exc):
-        try:
-            self.process.stdin.close()
-            self.process.wait(5)
-        except (OSError, subprocess.TimeoutExpired):
-            kill_tree(self.process)
