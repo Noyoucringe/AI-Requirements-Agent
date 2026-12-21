@@ -24,7 +24,7 @@ export const businessAnalyst: WorkspaceDef = {
     { key: "clar", label: "Clarifications", group: "Requirements", icon: MessageCircleQuestion, native: "review", anyOf: ["requirements.read"], purpose: "Open questions on requirements, answered inside each requirement.", actions: [] },
     { key: "quality", label: "Quality and alignment", group: "Requirements", icon: Gauge, native: "review", anyOf: ["requirements.read"], purpose: "Quality scores and gaps shown on each requirement.", actions: [] },
     { key: "submit", label: "Submit for review", group: "Review", icon: Send, native: "review", anyOf: ["requirements.submit_review"], purpose: "Submit a requirement for review.", actions: [{ label: "Submit a requirement", requires: "requirements.submit_review", opens: "submit" }] },
-    { key: "functional", label: "Functional testing", group: "Review", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.read", "functional_tests.report"], purpose: "Results of functional tests of the application.", actions: [] },
+    { key: "functional", label: "Functional Testing", group: "Review", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.discover"], purpose: "Test an authorized web application with the AI Functional Testing Agent.", actions: [] },
     { key: "profile", label: "My profile", group: "Account", icon: User, native: "account", purpose: "Your account and sign-in.", actions: [] },
   ],
 };

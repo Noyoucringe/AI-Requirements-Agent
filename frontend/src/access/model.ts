@@ -65,7 +65,13 @@ export function permissionsOf(me: AccessMe | null, role: string): Set<string> {
   const held = new Set<string>();
   for (const m of me?.memberships ?? []) if (m.role_id === role) for (const p of m.permissions) held.add(p);
   // A permission for a part this server does not run must not offer a page that cannot work.
-  if (!me?.features?.functional_tests) for (const p of [...held]) if (p.startsWith("functional_tests.")) held.delete(p);
+  if (!me?.features?.functional_tests) {
+    for (const p of [...held]) if (p.startsWith("functional_tests.")) held.delete(p);
+  } else if ((me?.memberships ?? []).some((m) => m.role_id === role)) {
+    // Every role can find Functional Testing when the server runs it. This only shows the entry: what a person may do
+    // there, including asking for access, is decided by the server on every request.
+    held.add("functional_tests.discover");
+  }
   return held;
 }
 

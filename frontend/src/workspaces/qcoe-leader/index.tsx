@@ -24,7 +24,7 @@ export const qcoeLeader: WorkspaceDef = {
     { key: "reports", label: "Quality reports", group: "Governance", icon: FileBarChart, anyOf: ["reports.read"], purpose: "Quality reports.", actions: [{ label: "Export a report", requires: "reports.export" }] },
     { key: "ask", label: "Ask Your Project", group: "Governance", icon: MessageSquare, anyOf: ["project_ask.use"], purpose: "Evidence-backed questions about your projects.", actions: [{ label: "Ask a question", requires: "project_ask.use" }] },
     { key: "risks", label: "Risks and recommendations", group: "Governance", icon: AlertTriangle, anyOf: ["quality.read"], purpose: "Risks with recommended next steps. The register is maintained by the Portfolio Owner.", actions: [] },
-    { key: "functional", label: "Functional test reports", group: "Quality intelligence", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.report", "functional_tests.read"], purpose: "Results of functional tests of the application.", actions: [] },
+    { key: "functional", label: "Functional Testing", group: "Quality intelligence", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.discover"], purpose: "Test an authorized web application with the AI Functional Testing Agent.", actions: [] },
     { key: "profile", label: "My profile", group: "Account", icon: User, native: "account", purpose: "Your account and sign-in.", actions: [] },
     { key: "users", label: "User administration", group: "Account", icon: Lock, locked: "Administering people is not part of the QCoE Leader role.", purpose: "", actions: [] },
   ],

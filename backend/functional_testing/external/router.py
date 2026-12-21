@@ -16,7 +16,7 @@ from ...app.access import FORBIDDEN, authorize_project, principal_of, visible_pr
 from ...app.models import Problem
 from ...app.rbac import audit
 from ...app.rbac.principal import ResourceScope
-from . import config, safety
+from . import config, connect, safety
 
 EnvironmentId = Annotated[str, Path(pattern=r"^TE-[0-9a-f]{32}$")]
 router = APIRouter(prefix="/api/functional-tests/environments", tags=["testing environments"])
@@ -179,6 +179,19 @@ async def validate_environment(request: Request, environment_id: EnvironmentId,
     await record(request, who, "testing_environment.validated", scope, environment_id,
                  {"ok": all(r["ok"] for r in results)})
     return {"environment_id": environment_id, "ok": all(r["ok"] for r in results), "checks": results}
+
+
+@router.post("/{environment_id}/connect")
+async def connect_environment(request: Request, environment_id: EnvironmentId,
+                              who=Depends(Holds("testing_environments.validate"))):
+    """Read the environment's start page from the testing server and say what a person can do if it fails."""
+    row, scope = await owned(request, who, environment_id, "testing_environments.validate")
+    resolver = getattr(request.app.state, "resolver", socket.getaddrinfo)
+    policy = config.policy_of(row, service(request).cfg)
+    result = await asyncio.to_thread(connect.check, row, policy, resolver)
+    await record(request, who, "testing_environment.connection_checked", scope, environment_id,
+                 {"state": result["state"], "ok": result["ok"]})
+    return {"environment_id": environment_id, **result}
 
 
 @router.post("/{environment_id}/authorize")

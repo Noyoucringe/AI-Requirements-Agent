@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Activity, Boxes, BookOpenCheck, Building2, CheckCircle2, ClipboardCheck, ClipboardList, FileSearch, FileText, FolderTree, GitBranch, Inbox, Layers, ListChecks, MessageSquare, Network, ScrollText, ShieldCheck, Sparkles, TestTube2, UserPlus, Users, Gauge, GitCompare, History as HistoryIcon, Lock } from "lucide-react";
 import { PageHeader, Note, Panel, Spinner } from "../ui";
 import { holdsAny, portfoliosForRole, scopesOf } from "../access/model";
@@ -7,8 +6,6 @@ import type { DashboardProps } from "../workspaces/types";
 import { loadPeople, loadTestFigures, share, type PeopleSummary, type TestFigures } from "./data";
 import { figure, RowList, StatGrid, useAsync, WorkTiles, type Row, type Stat } from "./parts";
 import { usePendingCount } from "../admin/PendingUsers";
-import { TestingEnvironments } from "../functional/TestingEnvironments";
-import { TestingSession } from "../functional/TestingSession";
 
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -34,12 +31,20 @@ function Frame({
           ) : undefined
         }
         actions={
-          canAct && action ? (
-            <button type="button" className="btn primary" onClick={() => go(action.page)}>
-              <UserPlus aria-hidden />
-              {action.label}
-            </button>
-          ) : undefined
+          <>
+            {def.pages.some((p) => p.key === "functional") && (
+              <button type="button" className="btn lg primary" onClick={() => go("functional")}>
+                <TestTube2 aria-hidden />
+                Functional Testing
+              </button>
+            )}
+            {canAct && action && (
+              <button type="button" className="btn primary" onClick={() => go(action.page)}>
+                <UserPlus aria-hidden />
+                {action.label}
+              </button>
+            )}
+          </>
         }
       />
       {catalogError && (
@@ -92,7 +97,6 @@ const unavailable = (s: { error: string; loading: boolean }) => (s.loading ? "Lo
 export function OrganizationControlCenter({ props, delegated }: { props: DashboardProps; delegated: boolean }) {
   const { me, def, held, catalog, catalogLoading } = props;
   const portfolios = portfoliosForRole(me, def.role);
-  const [started, setStarted] = useState(0);
   const canPeople = held.has("organization_users.read");
   const people = useAsync<PeopleSummary>(() => loadPeople("organization_users"), canPeople, def.role);
   const canProjects = held.has("projects.read");
@@ -138,14 +142,6 @@ export function OrganizationControlCenter({ props, delegated }: { props: Dashboa
       }
       action={delegated ? { label: "Add portfolio user", page: "pusers", requires: "portfolio_users.create" } : { label: "Add organization user", page: "users", requires: "organization_users.create" }}
     >
-      {held.has("functional_tests.run_all") && <TestingSession key={started} />}
-      {held.has("testing_environments.read") && catalog.projects.length > 0 && (
-        <TestingEnvironments
-          projects={catalog.projects.map((p) => ({ project_id: p.project_id, name: p.name }))}
-          canManage={held.has("testing_environments.manage")}
-          onStarted={() => setStarted((n) => n + 1)}
-        />
-      )}
       <StatGrid stats={stats} label={`${props.def.label} figures`} />
       <Split
         left={

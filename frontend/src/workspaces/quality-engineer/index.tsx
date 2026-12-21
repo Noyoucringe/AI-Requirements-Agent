@@ -22,7 +22,7 @@ export const qualityEngineer: WorkspaceDef = {
     { key: "ac", label: "Acceptance criteria", group: "Test design", icon: FileCheck2, view: { kind: "testdesign", panel: "ac" }, anyOf: ["requirements.read"], purpose: "Map acceptance criteria to scenarios.", actions: [] },
     { key: "coverage", label: "Coverage and gaps", group: "Coverage", icon: ShieldCheck, view: { kind: "testdesign", panel: "coverage" }, anyOf: ["coverage.read"], purpose: "Coverage against expected behaviour.", actions: [{ label: "Evaluate coverage", requires: "coverage.evaluate" }] },
     { key: "trace", label: "Traceability", group: "Coverage", icon: GitBranch, view: { kind: "testdesign", panel: "trace" }, anyOf: ["traceability.read"], purpose: "Requirement to test traceability.", actions: [] },
-    { key: "functional", label: "Functional testing", group: "Test design", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.read"], purpose: "Plan, run and review browser tests of the application.", actions: [] },
+    { key: "functional", label: "Functional Testing", group: "Test design", icon: CirclePlay, view: { kind: "functional" }, anyOf: ["functional_tests.discover"], purpose: "Test an authorized web application with the AI Functional Testing Agent.", actions: [] },
     { key: "submit", label: "Submit for review", group: "Review", icon: Send, view: { kind: "testdesign", panel: "submit" }, anyOf: ["test_scenarios.read"], purpose: "Submit test design for review.", actions: [] },
     { key: "profile", label: "My profile", group: "Account", icon: User, native: "account", purpose: "Your account and sign-in.", actions: [] },
   ],

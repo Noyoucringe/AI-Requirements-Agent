@@ -276,17 +276,15 @@ describe("functional testing page", () => {
     expect(screen.queryByRole("img", { name: /Screenshot/ })).toBeNull();
   });
 
-  it("is offered only when the server runs the feature and the role holds a permission for it", () => {
+  it("is offered to every role when the server runs the feature, and to nobody when it does not", () => {
     const keys = (role: string, value: AccessMe) =>
       visiblePages(workspaceFor(role)!, permissionsOf(value, role)).map((p) => p.key);
     expect(keys("quality_engineer", me())).toContain("functional");
     expect(keys("quality_engineer", me({ features: { functional_tests: false } }))).not.toContain("functional");
-    expect(keys("quality_engineer", me({ memberships: [] }))).not.toContain("functional");
+    // Discoverable by all eight roles; what each may do there is decided by the server.
     for (const role of ["business_analyst", "project_member", "portfolio_owner", "organization_user", "reviewer", "qcoe_leader"]) {
-      expect(keys(role, holding(role, ["requirements.read"]))).not.toContain("functional");
-      expect(keys(role, holding(role, ["functional_tests.read"]))).toContain("functional");
+      expect(keys(role, holding(role, ["requirements.read"]))).toContain("functional");
     }
-    expect(keys("qcoe_leader", holding("qcoe_leader", ["functional_tests.report"]))).toContain("functional");
   });
 
   it("shows the plan for review and runs nothing until it is confirmed", async () => {

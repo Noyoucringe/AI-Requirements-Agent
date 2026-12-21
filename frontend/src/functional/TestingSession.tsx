@@ -106,7 +106,7 @@ const Finding = ({ bug }: { bug: Bug }) => (
 );
 
 /** One action that runs every functional test, and what it found. Offered to the Organization Super User. */
-export function TestingSession() {
+export function TestingSession({ environment = null }: { environment?: { environment_id: string; name: string } | null }) {
   const [strategy, setStrategy] = useState<Mode | null>(null);
   const [setup, setSetup] = useState<SessionSetup | null>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -145,7 +145,7 @@ export function TestingSession() {
     return () => clearTimeout(timer);
   }, [session, show]);
 
-  const selected = strategy ?? (setup?.autonomous ? "autonomous" : "regression");
+  const selected = environment ? "autonomous" : strategy ?? (setup?.autonomous ? "autonomous" : "regression");
   // A server from before autonomous testing says nothing about it.
   const blocked = selected === "regression" ? setup?.unavailable : setup?.autonomous ? ""
     : setup?.autonomous_unavailable ?? "This server does not offer autonomous testing yet. Restart it on this version.";
@@ -153,7 +153,8 @@ export function TestingSession() {
     setBusy("start");
     setError("");
     try {
-      await api(`${BASE}/sessions`, json(selected === "autonomous" ? { strategy: selected } : {}));
+      await api(`${BASE}/sessions`, json(environment ? { strategy: "environment", environment_id: environment.environment_id }
+        : selected === "autonomous" ? { strategy: selected } : {}));
       setWatched("");
       setInspected("");
       await load();
@@ -209,7 +210,9 @@ export function TestingSession() {
     <div className="stack-v gap-md ft-session">
       <Panel
         title="Functional testing"
-        description={selected === "autonomous"
+        description={environment
+          ? `An AI agent explores ${environment.name}, only within what has been authorized for it, and reports only what it checked.`
+          : selected === "autonomous"
           ? "An AI agent explores a throwaway copy with synthetic accounts, decides what to test from what it sees, and reports only what it checked."
           : "Runs every test against a throwaway copy of the application, with synthetic accounts. Your data and your sign-in are not touched."}
         id="ft-session"
@@ -242,6 +245,12 @@ export function TestingSession() {
                 Download PDF Report
               </a>
             )}
+            {session?.finished && exploring && (
+              <a className="btn lg" href={sessionReportUrl(session.session_id).replace(".pdf", ".xlsx")} download>
+                <Download aria-hidden />
+                Download Excel Report
+              </a>
+            )}
           </div>
         }
       >
@@ -251,7 +260,7 @@ export function TestingSession() {
               {error}
             </Note>
           )}
-          {setup && !running && (
+          {setup && !running && !environment && (
             <div className="stack-v gap-sm">
               <div className="seg" role="group" aria-label="Testing mode" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
                 {MODES.map(([mode, label]) => (

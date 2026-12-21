@@ -4,7 +4,7 @@ import { PendingUsers } from "../admin/PendingUsers";
 import { OrganizationStructure } from "../admin/OrganizationStructure";
 import { PortfolioBoard } from "../admin/PortfolioBoard";
 import { TestDesign } from "../testdesign/TestDesign";
-import { FunctionalTests } from "../functional/FunctionalTests";
+import { FunctionalWorkspace } from "../functional/FunctionalWorkspace";
 import { LockedPage, PlannedPage } from "../components/shared/PlannedPage";
 import type { DashboardProps, PageDef, WorkspaceDef } from "../workspaces/types";
 
@@ -41,6 +41,6 @@ export function WorkspacePage({
   if (v?.kind === "structure") return <OrganizationStructure title={page.title ?? page.label} />;
   if (v?.kind === "portfolios") return <PortfolioBoard title={page.title ?? page.label} />;
   if (v?.kind === "testdesign") return <TestDesign me={dashboard.me} panel={v.panel} held={held} />;
-  if (v?.kind === "functional") return <FunctionalTests me={dashboard.me} />;
+  if (v?.kind === "functional") return <FunctionalWorkspace me={dashboard.me} held={held} catalog={dashboard.catalog} />;
   return <PlannedPage page={page} held={held} role={def.label} />;
 }
