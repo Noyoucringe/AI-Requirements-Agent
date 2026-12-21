@@ -197,6 +197,9 @@ export type Exploration = {
   reason: string;
   remaining: { actions: number; requests: number; tokens: number; seconds: number; usd: number };
   elapsed: number;
+  /** Present on a smoke-suite run: which approved suite was run, and the controls found by a close match for this run only. */
+  smoke?: { suite_id: string; name: string; cases: number };
+  healed?: { step: string; used: string }[];
   counts: Record<"passed" | "failed" | "blocked" | "unverified" | "running", number>;
   usage: { attempts: number; total_tokens: number | null; estimated_cost_usd: number | null; token_coverage: string };
   inventory: { page: string; role: string; feature: string; fields: string[]; status: string; reason: string; expectations: string[] }[];
@@ -209,6 +212,7 @@ export type Exploration = {
     preconditions: string; decision: string; action: string; screenshots: string[]; assertion: string;
     /** "input" and "navigation" steps are not behaviour checks unless they fail. */
     kind?: "test" | "input" | "navigation";
+    case?: string;
     references: { requirement_id: string; ref: string; version: number; text: string }[];
     expectation?: { requirement_id: string; ref: string; version: number; quote: string; result: "met" | "unmet" | "uninformative" };
   }[];
@@ -233,6 +237,8 @@ export type Session = SessionBrief & {
 export type SessionSetup = {
   autonomous?: boolean;
   autonomous_unavailable?: string;
+  /** Why a session on an authorized application cannot start for this person now; empty when it can. */
+  environment_unavailable?: string;
   cost_limit?: number;
   unavailable: string;
   scenarios: { scenario_id: string; title: string; unavailable: string }[];

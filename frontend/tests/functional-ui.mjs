@@ -21,8 +21,8 @@ let page;
 const shot = (name) =>
   shots ? page.screenshot({ path: path.join(shots, name + ".png"), fullPage: true, animations: "disabled" }) : null;
 
-/** A new person in their own browser context, on the functional testing page. */
-async function open(account, menu) {
+/** A new person in their own browser context, on the plans-and-results section of the functional testing page. */
+async function open(account) {
   page = await (await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true })).newPage();
   page.setDefaultTimeout(20000);
   page.on("pageerror", (e) => problems.push(e.message));
@@ -33,7 +33,10 @@ async function open(account, menu) {
   await page.getByRole("textbox", { name: "Email" }).fill(account);
   await page.getByRole("textbox", { name: "Password" }).fill(password);
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
-  await page.getByRole("button", { name: menu }).click();
+  // Every role has one "Functional Testing" entry in the sidebar (the dashboard has a button of the same name too). The
+  // workspace keeps the plans, runs and results of this section collapsed below its application workflow.
+  await page.locator("button.ni").and(page.getByRole("button", { name: "Functional Testing" })).click();
+  await page.locator("summary").filter({ hasText: /Regression plans and run history|Results of functional tests/ }).click();
   await page.getByRole("heading", { name: "Functional testing", level: 1 }).waitFor();
 }
 
@@ -66,7 +69,7 @@ async function screenshotLoads() {
 }
 
 try {
-  await open("qe@example.test", "Functional testing");
+  await open("qe@example.test");
   // Only the engineer's own project, and only an isolated environment, are offered.
   const form = region("New test");
   await expect(form.getByLabel("Project").locator("option")).toHaveText(["Project A1"]);
@@ -175,7 +178,7 @@ try {
   await shot("8-narrow");
 
   // 10: a Reviewer reads and reviews, and cannot plan or run.
-  await open("rev@example.test", "Functional results");
+  await open("rev@example.test");
   await expect(history().getByRole("table").locator("tbody tr")).toHaveCount(4);
   await expect(page.getByLabel("What should be tested?")).toHaveCount(0);
   await history().getByRole("button", { name: "Failed", exact: true }).click();
@@ -189,7 +192,7 @@ try {
   await shot("9-review");
 
   // A QCoE Leader sees outcomes and reviews, and no evidence.
-  await open("qcoe@example.test", "Functional test reports");
+  await open("qcoe@example.test");
   await expect(region("Quality report")).toContainText("Project A1");
   await expect(region("Quality report")).toContainText("Needs attention");
   await expect(history()).toHaveCount(0);

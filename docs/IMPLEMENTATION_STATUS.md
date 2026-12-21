@@ -1,5 +1,43 @@
 # Implementation status
 
+## Phase 7, real-browser verification of the workspace (21 December 2026)
+
+`backend/tests/test_workspace_visual.py` (script `frontend/tests/workspace-visual.mjs`) drives the production build in
+Microsoft Edge against the real API and worker, a login-protected loopback fixture and no model: a Business Analyst requests
+access, the Super User approves it, the analyst's workspace unlocks without signing in again, and the Super User imports,
+approves and runs a smoke suite and reads the results. Every screen is checked at desktop (1360), tablet (820) and phone (390)
+widths in light and dark for sideways scrolling and for content outside the screen; set `STUDIO_UI_SCREENSHOTS` to a folder to
+keep a picture of each. **Earlier unit tests had mocked the network by URL suffix and the browser found six defects they had
+not**, all fixed and covered:
+
+- Every call of the access flow, the environment list and the applications list sent `/api/api/...` (the client adds `/api`
+  itself): a granted or waiting person saw "Access could not be checked: Not Found" and the Super User saw no applications.
+- The project defaulted to an empty value when the catalog was still loading (a reload, a deep link), so no application was
+  listed until the project was picked again.
+- Two siblings in the workspace shared a React key once an application was chosen, so the testing panel was **duplicated again
+  on every re-render** (forty copies after a minute).
+- A person granted access was shown the Run button disabled ("Autonomous testing is for the signed-in Organization Super
+  User") because the client ignored the server's `environment_unavailable`, which is the answer for an authorized application.
+- A smoke run was refused when the autonomous switch (model spending) was off, though it asks no model.
+- On a phone the top bar showed a clipped role name instead of the page name.
+
+A smoke session now has its own results panel ("Smoke suite results": cases run, failed cases, the self-healed controls and
+"no model was used"), not the autonomous wording about discovered features and model usage. `backend/tests/fixtures/serve.py`
+serves a fixture application on loopback for a live demonstration.
+
+**Wide regression run.** The 221 functional-testing, access, RBAC and workspace tests were run in two pieces (the first was cut
+by a time limit at its first browser test; the second picked up from there): 136 passed in the first, and in the second 81
+passed and 4 failed. One failure was real: `frontend/tests/functional-ui.mjs` (the Quality Engineer, Reviewer and QCoE Leader
+walk-through of the plans-and-results screen) still clicked menu entries named before the roles shared one "Functional Testing"
+entry, and the plans and results now sit in a collapsed section of the workspace; the script now uses the sidebar entry, opens
+that section and passes. The other three (`test_functional_visual.py`, visible mode and lost or cancelled browser) failed
+because an Edge renderer left behind by a test run I had interrupted was still alive; with it stopped, all seven tests in that
+file pass. That file's tests check that no browser process is left behind and would catch a real leak the same way.
+
+Not verified here: the layout of the PDF reports as rendered pages (text and structure only), a screen reader, a real
+phone, and any hosted model. The brand logos are not in the repository (`frontend/public/brand` is git-ignored), so every
+logo request returns 404 in a fresh checkout.
+
 ## Phase 7, P6 (part 1): smoke-suite execution and self-healing (21 December 2026)
 
 An approved smoke suite (spreadsheet in the fixed grammar, imported and approved by a person as before) now runs on an

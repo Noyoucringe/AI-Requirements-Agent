@@ -21,7 +21,7 @@ export type Environment = {
   authorization: { state: string; current: boolean; note?: string | null };
 };
 
-const URL = "/api/functional-tests/environments";
+const URL = "/functional-tests/environments";
 const BUILT_IN = "built-in";
 type Check = { name: string; ok: boolean; detail: string };
 type Connection = { state: string; ok: boolean; message: string; status?: number; tunnel?: boolean };
@@ -39,7 +39,10 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
   const operator = held.has("functional_tests.run_all");
   const manage = held.has("testing_environments.manage");
   const projects = catalog.projects.map((p) => ({ project_id: p.project_id, name: p.name }));
-  const [projectId, setProjectId] = useState(projects[0]?.project_id ?? "");
+  // The catalog can still be loading when this mounts (a reload, a deep link): the first project is the default whenever
+  // nothing valid was picked, never an empty value that lists no applications.
+  const [picked, setProjectId] = useState("");
+  const projectId = projects.some((p) => p.project_id === picked) ? picked : (projects[0]?.project_id ?? "");
   const [list, setList] = useState<Listing | null>(null);
   const [target, setTarget] = useState(BUILT_IN);
   const [device, setDevice] = useState("desktop");
@@ -183,9 +186,9 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
         <Note tone="warn">This application is not currently authorized, so testing cannot start. {manage ? "Validate it, then authorize it above." : "Ask the Super User to authorize it."}</Note>
       )}
       {runnable && (
-        <TestingSession key={target} device={device} environment={chosen ? { environment_id: chosen.environment_id, name: chosen.name } : null} />
+        <TestingSession key={"session-" + target} device={device} environment={chosen ? { environment_id: chosen.environment_id, name: chosen.name } : null} />
       )}
-      {runnable && manage && chosen && projectId && <SmokeSuites key={chosen.environment_id} projectId={projectId} environmentId={chosen.environment_id} device={device} />}
+      {runnable && manage && chosen && projectId && <SmokeSuites key={"smoke-" + chosen.environment_id} projectId={projectId} environmentId={chosen.environment_id} device={device} />}
       <details>
         <summary>Regression plans and run history of Requirements Studio</summary>
         <FunctionalTests me={me} />
@@ -242,7 +245,7 @@ function TesterWorkspace({ me }: { me: AccessMe }) {
       setApps([]);
       return;
     }
-    api<{ environments: Reachable[] }>("/api/functional-tests/access/environments")
+    api<{ environments: Reachable[] }>("/functional-tests/access/environments")
       .then((r) => {
         setProblem("");
         setApps(r.environments);

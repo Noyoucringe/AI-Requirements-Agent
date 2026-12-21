@@ -17,6 +17,8 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
   const data = session.exploration;
   if (!data) return null;
   const { counts, tests, defects, remaining, usage } = data;
+  // A smoke run carries out cases a person approved: nothing is discovered or generated, and no model is asked.
+  const smoke = session.strategy === "smoke";
   const latest = tests.at(-1);
   const confirmed = defects.filter((d) => d.status === "confirmed").length;
   const untested = data.inventory.filter((item) => item.status === "untested").length;
@@ -49,27 +51,41 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
     </ul>
   );
   return (
-    <Panel title={session.strategy === "replay" ? "Reviewed test replay" : "Autonomous AI Testing"} id="ft-exploration">
+    <Panel title={smoke ? "Smoke suite results" : session.strategy === "replay" ? "Reviewed test replay" : "Autonomous AI Testing"} id="ft-exploration">
       <div className="stack-v gap-sm">
         <div className="row gap-sm" style={{ flexWrap: "wrap" }} aria-live="polite">
-          <span>{data.inventory.length} features discovered · {tests.length} generated · {tests.filter((t) => t.status !== "running").length} completed</span>
+          {smoke
+            ? <span>{data.smoke?.name ?? "Smoke suite"} · {tests.filter((t) => t.status !== "running").length} of {data.smoke?.cases ?? tests.length} cases run</span>
+            : <span>{data.inventory.length} features discovered · {tests.length} generated · {tests.filter((t) => t.status !== "running").length} completed</span>}
           <span className="chip ok">{counts.passed} passed</span>
           <span className="chip bad">{counts.failed} failed</span>
           <span className="chip warn">{counts.blocked} blocked</span>
           <span className="chip">{counts.unverified} unverified</span>
         </div>
         <b>{confirmed} confirmed · {defects.length - confirmed} suspected defects</b>
-        {session.finished && session.strategy === "autonomous" && defects.length > 0 && (
+        {session.finished && (session.strategy === "autonomous" || smoke) && defects.length > 0 && (
           <DefectReview sessionId={session.session_id} canPublish />
         )}
-        <p className="meta">
-          {data.elapsed}s elapsed · {remaining.seconds}s left · {remaining.actions} actions, {remaining.requests} requests,
-          {" "}{remaining.tokens} tokens and {money(remaining.usd)} remaining
-        </p>
-        <p className="meta">
-          {usage.attempts} model requests · {usage.total_tokens ?? "Unreported"} tokens ({usage.token_coverage}) ·
-          {" "}{usage.estimated_cost_usd == null ? "Cost unavailable" : money(usage.estimated_cost_usd) + " estimated"}
-        </p>
+        {smoke ? (
+          <p className="meta">{data.elapsed}s elapsed · {remaining.seconds}s left · no model was used, so nothing was spent</p>
+        ) : (
+          <>
+            <p className="meta">
+              {data.elapsed}s elapsed · {remaining.seconds}s left · {remaining.actions} actions, {remaining.requests} requests,
+              {" "}{remaining.tokens} tokens and {money(remaining.usd)} remaining
+            </p>
+            <p className="meta">
+              {usage.attempts} model requests · {usage.total_tokens ?? "Unreported"} tokens ({usage.token_coverage}) ·
+              {" "}{usage.estimated_cost_usd == null ? "Cost unavailable" : money(usage.estimated_cost_usd) + " estimated"}
+            </p>
+          </>
+        )}
+        {smoke && (data.healed ?? []).length > 0 && (
+          <Note tone="info" role="status">
+            A control was found by a close match, for this run only. The approved steps were not changed:
+            {" "}{(data.healed ?? []).map((h) => `${h.step} used “${h.used}”`).join("; ")}.
+          </Note>
+        )}
         {!session.finished && (
           <dl className="ft-now">
             <dt>Page</dt><dd>{data.page}</dd>
@@ -83,8 +99,12 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
           </dl>
         )}
         {data.reason && <p>{data.reason}</p>}
-        {session.finished && !defects.length && <p>No defects identified within the checks completed. Coverage is partial.</p>}
-        {session.finished && (
+        {session.finished && !defects.length && (smoke
+          ? <p>{counts.unverified + counts.blocked > 0
+            ? `No case failed, but ${counts.unverified + counts.blocked} could not be verified. A person has to look at those.`
+            : "Every case that ran passed."}</p>
+          : <p>No defects identified within the checks completed. Coverage is partial.</p>)}
+        {session.finished && !smoke && (
           <p className="meta">
             {untested} of {data.inventory.length} discovered features were not tested
             {openPages > 0 && `, and ${openPages} ${openPages === 1 ? "page" : "pages"} still had untried actions`}.
@@ -92,7 +112,7 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
         )}
         {(["confirmed", "suspected"] as const).map((status) => defects.some((d) => d.status === status) && (
           <section key={status}>
-            <h3 className="ch">{status === "confirmed" ? "Confirmed defects" : "Investigation candidates"}</h3>
+            <h3 className="ch">{status === "confirmed" ? "Confirmed defects" : smoke ? "Failed cases" : "Investigation candidates"}</h3>
             <ul className="ft-bugs">
               {defects.filter((d) => d.status === status).map((d) => (
                 <li key={d.id}>
@@ -120,7 +140,7 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
           </section>
         ))}
         {error && <Note tone="bad" role="alert">{error}</Note>}
-        <h3 className="ch">Generated tests</h3>
+        <h3 className="ch">{smoke ? "Cases" : "Generated tests"}</h3>
         {tests.map((t) => (
           <details key={t.id}>
             <summary>{t.id} · {t.objective} <Status value={outcome(t)} tone={outcome(t) === t.status ? tone(t.status) : "neu"} /></summary>
@@ -162,7 +182,7 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
             <p className="meta">An error message is evidence to look at, not a defect by itself.</p>
           </details>
         )}
-        <details>
+        {!smoke && <details>
           <summary>Discovery inventory and coverage gaps</summary>
           <div className="tbl-wrap">
             <table className="tbl">
@@ -175,7 +195,7 @@ export function ExplorationResults({ session, refresh }: { session: Session; ref
               ))}</tbody>
             </table>
           </div>
-        </details>
+        </details>}
       </div>
     </Panel>
   );

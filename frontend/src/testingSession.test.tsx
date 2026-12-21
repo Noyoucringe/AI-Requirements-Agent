@@ -201,6 +201,27 @@ describe("one-click functional testing", () => {
     expect(screen.getAllByText("Approve for reuse")).toHaveLength(1);
   });
 
+  it("lets a person granted access run on an authorized application, though the built-in copy is not theirs", async () => {
+    setCsrf("token");
+    const calls = serve({ setup: setup({ autonomous: false, autonomous_unavailable: "Autonomous testing is for the signed-in Organization Super User.", environment_unavailable: "" }), session: session() });
+    render(<TestingSession environment={{ environment_id: "TE-1", name: "Clientele" }} />);
+    const button = await screen.findByRole("button", { name: "Run Functional Testing" });
+    await screen.findByText(/An AI agent explores Clientele/);
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/Autonomous AI Testing is not available/)).toBeNull();
+    fireEvent.click(button);
+    await screen.findByText("0 of 2 scenarios finished");
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ strategy: "environment", environment_id: "TE-1", device: "desktop" });
+  });
+
+  it("says why it cannot run on an authorized application, when the server says so", async () => {
+    setCsrf("token");
+    serve({ setup: setup({ autonomous: true, environment_unavailable: "The spending allowance (LLM_SPEND_ALLOWANCE_USD) is used up." }), session: session() });
+    render(<TestingSession environment={{ environment_id: "TE-1", name: "Clientele" }} />);
+    expect(await screen.findByText(/spending allowance \(LLM_SPEND_ALLOWANCE_USD\) is used up/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Run Functional Testing" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("says why it cannot run, and does not offer to", async () => {
     serve({ setup: setup({ unavailable: "Microsoft Edge is not installed." }), session: session() });
     render(<TestingSession />);

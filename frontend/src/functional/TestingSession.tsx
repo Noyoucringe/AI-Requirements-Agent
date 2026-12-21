@@ -164,7 +164,10 @@ export function TestingSession({ environment = null, device = "desktop" }: { env
 
   const selected = environment ? "autonomous" : strategy ?? (setup?.autonomous ? "autonomous" : "regression");
   // A server from before autonomous testing says nothing about it.
-  const blocked = selected === "regression" ? setup?.unavailable : setup?.autonomous ? ""
+  // On an authorized application the server's own answer for this person decides: someone granted access to a project is
+  // not the Super User, whom the built-in copy is reserved for.
+  const blocked = environment && setup?.environment_unavailable !== undefined ? setup.environment_unavailable
+    : selected === "regression" ? setup?.unavailable : setup?.autonomous ? ""
     : setup?.autonomous_unavailable ?? "This server does not offer autonomous testing yet. Restart it on this version.";
   const start = async () => {
     setBusy("start");

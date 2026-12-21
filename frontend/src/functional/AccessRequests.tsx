@@ -3,7 +3,7 @@ import { api, errorMessage, json } from "../api";
 import { usePoll } from "../access/poll";
 import { Note, Panel, Status } from "../ui";
 
-const BASE = "/api/functional-tests/access";
+const BASE = "/functional-tests/access";
 export const SENT = "Your request to access the AI Functional Testing Agent has been sent to the Super User. Please wait for approval.";
 
 export type ProjectAccess = {
@@ -183,7 +183,7 @@ export function AccessManagement({ onCount }: { onCount?: (pending: number) => v
                     <>
                       <input
                         aria-label={`Reason for ${r.requester.name}`}
-                        placeholder={r.status === "pending" ? "Reason (optional)" : "Reason for withdrawing (optional)"}
+                        placeholder="Reason (optional)"
                         maxLength={400}
                         value={reasons[r.request_id] ?? ""}
                         onChange={(e) => setReasons({ ...reasons, [r.request_id]: e.target.value })}

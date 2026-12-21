@@ -683,7 +683,7 @@ async def list_sessions(request: Request, who=Depends(SESSIONS)):
     }
 
 
-async def environment_for(request, who, environment_id):
+async def environment_for(request, who, environment_id, model=True):
     """What a session on an authorized environment is bound to, or the reason it cannot start. No model and
     no application is contacted."""
     agent = service(request)
@@ -699,18 +699,19 @@ async def environment_for(request, who, environment_id):
     await authorize_project(database(request), who, row["project_id"], "requirements.read")
     if reason := config.usable(row):
         raise Problem(reason, 409)
-    if not agent.cfg.functional_tests_autonomous:
-        raise Problem("Autonomous testing is off. Set FUNCTIONAL_TESTS_AUTONOMOUS=true and restart the server.", 409)
     if reason := unavailable(EXPLORER):
         raise Problem(reason, 409)
-    from .exploration.execution import provider_target
+    if model:  # a smoke run asks no model, so it needs neither the autonomous switch nor an allowance
+        if not agent.cfg.functional_tests_autonomous:
+            raise Problem("Autonomous testing is off. Set FUNCTIONAL_TESTS_AUTONOMOUS=true and restart the server.", 409)
+        from .exploration.execution import provider_target
 
-    try:
-        target = provider_target(agent, await agent.app_store.prefs())
-    except Problem as exc:
-        raise Problem(exc.message, 409) from None
-    if setting := used_up(await agent.spending(), target.local):
-        raise Problem(f"The spending allowance ({setting}) is used up.", 409)
+        try:
+            target = provider_target(agent, await agent.app_store.prefs())
+        except Problem as exc:
+            raise Problem(exc.message, 409) from None
+        if setting := used_up(await agent.spending(), target.local):
+            raise Problem(f"The spending allowance ({setting}) is used up.", 409)
     return {"environment_id": row["environment_id"], "name": row["name"], "type": row["type"],
             "project_id": row["project_id"], "fingerprint": row["authorization"]["fingerprint"]}
 
@@ -726,7 +727,7 @@ async def start_session(request: Request, body: SessionRequest | None = None, wh
         if reason := await autonomous_blocker(request, who):
             raise Problem(reason, 409)
     elif body.strategy in ("environment", "smoke"):
-        environment = await environment_for(request, who, body.environment_id)
+        environment = await environment_for(request, who, body.environment_id, model=body.strategy != "smoke")
         if body.strategy == "smoke":
             suite = await asyncio.to_thread(agent.suites.get, who.organization_id, body.suite_id or "")
             if suite is None or suite["project_id"] != environment["project_id"]:

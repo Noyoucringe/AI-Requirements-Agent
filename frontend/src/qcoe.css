@@ -580,6 +580,8 @@ a{color:var(--accent-text)}a:hover{color:var(--accent-strong)}
 .summary p{margin:4px 0}
 .pager{padding:10px 12px;justify-content:flex-end;align-items:center}
 .workspace-label{white-space:nowrap}
+/* On a phone the page name is what a person needs; the earlier crumbs and the role label would squeeze it out. */
+@media (max-width:560px){.crumbs>span:not(:last-child),.crumbs .sep,.workspace-label{display:none}}
 
 /* Portfolio board */
 .pf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:16px}

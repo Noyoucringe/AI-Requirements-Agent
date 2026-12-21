@@ -93,12 +93,17 @@ describe("AI Functional Testing workspace", () => {
     const file = new File(["Case ID,Title,Steps\nTC-1,Open the list,open /"], "suite.csv", { type: "text/csv" });
     fireEvent.change(await screen.findByLabelText(/Spreadsheet of cases/), { target: { files: [file] } });
     expect(await screen.findByText(/1 cases · waiting for approval/)).toBeTruthy();
+    // The testing panel appears once. (Siblings sharing a key made a real browser pile up panels over time; only the
+    // browser script workspace-visual.mjs sees that, because it happens on later re-renders.)
+    expect(screen.getAllByRole("button", { name: /Run Functional Testing|Starting/ })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Run smoke suite" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Approve exactly these cases" }));
     fireEvent.click(await screen.findByRole("button", { name: "Run smoke suite" }));
     await screen.findByText(/smoke suite is running/);
     const start = calls.find((c) => c.method === "POST" && c.url.endsWith("/functional-tests/sessions"));
     expect(start?.body).toEqual({ strategy: "smoke", environment_id: "TE-1", suite_id: suite.suite_id, device: "desktop" });
+    // The client adds the /api prefix itself; a path that already has it reaches nothing (a real browser found this).
+    expect(calls.filter((c) => c.url.startsWith("/api/api/"))).toEqual([]);
   });
 
   it("does not start testing on an application that is not authorized", async () => {

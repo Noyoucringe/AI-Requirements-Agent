@@ -28,7 +28,7 @@ SUITE = (
 def test_an_approved_suite_runs_and_reports_pass_fail_and_unverified(provider_server, monkeypatch):
     monkeypatch.setenv("FUNCTIONAL_TESTS_CRED_FIXTURE_USER", "tester")
     monkeypatch.setenv("FUNCTIONAL_TESTS_CRED_FIXTURE_SECRET", "fixture-register")
-    with enabled_world(provider_server[0], functional_tests_autonomous=True, functional_tests_slow_mo_ms=0,
+    with enabled_world(provider_server[0], functional_tests_autonomous=False, functional_tests_slow_mo_ms=0,
                        functional_tests_timeout_seconds=300) as world, Running("register", (), user="tester", secret="fixture-register") as site:
         app, su = world.client.app, world.user("su")
         project = world.ids["PA1"]
