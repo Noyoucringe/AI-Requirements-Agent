@@ -23,7 +23,8 @@ not**, all fixed and covered:
 
 A smoke session now has its own results panel ("Smoke suite results": cases run, failed cases, the self-healed controls and
 "no model was used"), not the autonomous wording about discovered features and model usage. `backend/tests/fixtures/serve.py`
-serves a fixture application on loopback for a live demonstration.
+serves a fixture application on loopback for a live demonstration. The walkthrough, demonstration script and measured results are
+in [PRESENTATION_WALKTHROUGH.md](PRESENTATION_WALKTHROUGH.md).
 
 **Wide regression run.** The 221 functional-testing, access, RBAC and workspace tests were run in two pieces (the first was cut
 by a time limit at its first browser test; the second picked up from there): 136 passed in the first, and in the second 81
