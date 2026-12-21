@@ -25,6 +25,7 @@ from .external.config import EnvironmentStore
 from .reports import purge_reports, write_both, write_session
 from .runner import execute, purge_evidence, salvage
 from .scenarios import SCENARIOS, unavailable
+from .smoke import SuiteStore
 from .storage import BLOCKED, CANCELLED, FAILED, PASSED, QUEUED, READY, RUNNING, Busy, RunStore, now
 
 log = logging.getLogger("requirements_studio.functional_testing")
@@ -79,6 +80,7 @@ class FunctionalTests:
         self.runs = RunStore(self.uri, self.cfg.functional_results_database)
         self.environments = EnvironmentStore(self.runs.db)
         self.defects = DefectStore(self.runs.db)
+        self.suites = SuiteStore(self.runs.db)
         self.queue = asyncio.Queue()  # (kind, id); the store admits one unfinished run or session at a time
         self.cancels = {}  # run_id or session_id -> threading.Event, for unfinished work
         self.admission = asyncio.Lock()  # a run and a session are never admitted at the same moment
@@ -100,6 +102,7 @@ class FunctionalTests:
         await asyncio.to_thread(self.runs.setup)
         await asyncio.to_thread(self.environments.setup)
         await asyncio.to_thread(self.defects.setup)
+        await asyncio.to_thread(self.suites.setup)
         await asyncio.to_thread(recover, self.runs, self.uri, self.app_store.org_id)
         await self.purge()
         self.task = asyncio.create_task(self.loop())
