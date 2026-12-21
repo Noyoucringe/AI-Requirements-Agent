@@ -97,7 +97,7 @@ class ExternalBrowser(Channel):
         env = {
             "STUDIO_TEST_EVIDENCE": str(self.folder), "STUDIO_TEST_MODE": self.run["mode"],
             "STUDIO_TEST_SLOW_MO": str(self.slow_mo), "STUDIO_MARKER": self.marker, "STUDIO_FILES": "1",
-            "STUDIO_EXTERNAL": json.dumps(external),
+            "STUDIO_EXTERNAL": json.dumps(external), "STUDIO_DEVICE": getattr(self, "device", "desktop"),
         }
         if self.credentials and auth["method"] != "none":
             env["STUDIO_EXTERNAL_USER"], env["STUDIO_EXTERNAL_SECRET"] = self.credentials

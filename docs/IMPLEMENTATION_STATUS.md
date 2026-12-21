@@ -1,5 +1,23 @@
 # Implementation status
 
+## Phase 7, P4: device profiles (21 December 2026)
+
+A session can run as Desktop, Android phone (Pixel 7), iPhone (iPhone 14) or Tablet (iPad), chosen in "B. Testing
+configuration". **This is browser emulation, not native mobile application testing**: the same browser engine with the device's
+screen, pixel ratio, touch input and user-agent (Playwright device descriptors, `backend/functional_testing/devices.py`,
+`frontend/tests/functional/explore.mjs`). It finds layout and responsiveness problems at that screen. It does not exercise
+a real device's operating system, keyboard or browser engine, and the UI, the audit record and the results say so.
+
+- `POST /api/functional-tests/sessions` takes `device` (default `desktop`; anything else is refused). It is stored on the
+  session, passed to the browser process, written into the exploration result, and shown on the results panel.
+- New generic check, `layout`: the page is wider than the screen the browser measured (`scrollWidth` against the layout
+  width, more than 8 px), reported as "Page width (<page>)" with the screen width in the text.
+- Verified (real browser, mock model, loopback shop fixture with a fixed 700 px layout available on request): the same
+  application is reported on an Android phone (412 px) and not on a tablet (810 px) or a desktop; a responsive shop on an
+  iPhone gives no layout finding and no false positive (`backend/tests/test_device_profiles.py`, 3 tests).
+- Not built: running several devices in one request (start one session per device), tap-target size findings (the count of
+  controls under 24 px is measured but not reported), device comparison in the report (P5).
+
 ## Phase 7, P3: multi-step, stateful autonomous testing (21 December 2026)
 
 The autonomous explorer now remembers what it saw and typed, and judges an action against the pages before it. The code is

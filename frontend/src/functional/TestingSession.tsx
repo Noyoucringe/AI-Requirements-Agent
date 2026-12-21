@@ -20,6 +20,7 @@ import {
 
 const POLL_MS = 1500;
 type Mode = "autonomous" | "regression";
+const DEVICE_NAMES: Record<string, string> = { android: "Android phone", iphone: "iPhone", tablet: "Tablet" };
 const MODES: [Mode, string][] = [["autonomous", "Autonomous AI Testing"], ["regression", "Regression Testing"]];
 const SEVERITY = { critical: "bad", high: "bad", medium: "warn", low: "" } as const;
 const WAITING: Record<string, string> = { pending: "waiting", not_run: "not run" };
@@ -106,7 +107,7 @@ const Finding = ({ bug }: { bug: Bug }) => (
 );
 
 /** One action that runs every functional test, and what it found. Offered to the Organization Super User. */
-export function TestingSession({ environment = null }: { environment?: { environment_id: string; name: string } | null }) {
+export function TestingSession({ environment = null, device = "desktop" }: { environment?: { environment_id: string; name: string } | null; device?: string }) {
   const [strategy, setStrategy] = useState<Mode | null>(null);
   const [setup, setSetup] = useState<SessionSetup | null>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -153,8 +154,8 @@ export function TestingSession({ environment = null }: { environment?: { environ
     setBusy("start");
     setError("");
     try {
-      await api(`${BASE}/sessions`, json(environment ? { strategy: "environment", environment_id: environment.environment_id }
-        : selected === "autonomous" ? { strategy: selected } : {}));
+      await api(`${BASE}/sessions`, json(environment ? { strategy: "environment", environment_id: environment.environment_id, device }
+        : selected === "autonomous" ? { strategy: selected, device } : {}));
       setWatched("");
       setInspected("");
       await load();
@@ -273,7 +274,10 @@ export function TestingSession({ environment = null }: { environment?: { environ
                 : "Runs the " + setup.scenarios.length + " registered scenarios, the same way each time."}</p>
             </div>
           )}
-          {exploring && session && <div role="status"><Status value={session.status} tone={tone(session.status)} /> {session.summary || (session.exploration?.tests.length ? "Exploring the test copy…" : "Preparing isolated exploration…")}</div>}
+          {exploring && session && <div role="status"><Status value={session.status} tone={tone(session.status)} /> {session.summary || (session.exploration?.tests.length ? "Exploring the test copy…" : "Preparing isolated exploration…")}
+            {session.exploration?.device && session.exploration.device !== "desktop" && (
+              <span className="meta"> · Device: {DEVICE_NAMES[session.exploration.device] ?? session.exploration.device} (browser emulation, not a native app)</span>
+            )}</div>}
           {setup && !running && blocked && <Note tone="warn">{selected === "regression"
             ? "Testing cannot run on this server: " : "Autonomous AI Testing is not available: "}{blocked}</Note>}
           {setup && !session && selected === "regression" && (

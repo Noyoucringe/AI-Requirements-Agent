@@ -101,7 +101,18 @@ def judge(memory, option, page, observed):
     """The first thing an action got wrong that earlier observations show, as
     ``{"rule", "feature", "actual", "expected"}``, or None."""
     return (not_removed(option, page, observed) or not_kept(memory, option, page, observed)
-            or stale_list(memory, observed) or arithmetic(observed))
+            or stale_list(memory, observed) or arithmetic(observed) or too_wide(observed))
+
+
+def too_wide(observed):
+    """A page wider than the screen it is shown on, so that a person has to scroll sideways. Measured by the browser
+    at the screen of the chosen device, so the same page can pass on a desktop and fail on a phone."""
+    layout = observed.get("layout") or {}
+    if layout.get("overflow", 0) <= 8:
+        return None
+    return {"rule": "layout", "feature": f"Page width ({observed['heading']})",
+            "actual": f"The page is wider than a {layout['width']}px screen, so it needs sideways scrolling.",
+            "expected": "A page fits the width of the screen it is shown on."}
 
 
 def stale_list(memory, observed):

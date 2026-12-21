@@ -44,8 +44,10 @@ describe("AI Functional Testing workspace", () => {
     expect(await screen.findByText("The Dev Tunnel asks for a sign-in.")).toBeTruthy();
     expect(calls.some((c) => c.startsWith("POST") && c.endsWith("/environments/TE-1/connect"))).toBe(true);
     expect(screen.getByText(/Browser emulation is not native mobile/)).toBeTruthy();
-    // Devices that are not built are shown as unavailable, never as working options.
-    expect(screen.getByRole("option", { name: /iPhone.*not available yet/ })).toHaveProperty("disabled", true);
+    // Every device is an emulation, and says so; choosing one explains what it can and cannot find.
+    expect(screen.getByRole("option", { name: /iPhone.*browser emulation/ })).toHaveProperty("disabled", false);
+    fireEvent.change(screen.getByLabelText("Device"), { target: { value: "iphone" } });
+    expect(await screen.findByText(/does not run a native Android or iOS app/)).toBeTruthy();
   });
 
   it("does not start testing on an application that is not authorized", async () => {

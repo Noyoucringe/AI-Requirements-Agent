@@ -60,7 +60,7 @@ REQUIREMENTS = {
 }
 
 
-def run(world, su, kind, defects, monkeypatch, seconds=600):
+def run(world, su, kind, defects, monkeypatch, seconds=600, device="desktop"):
     """One session on one fixture application; returns the finished session view and the running site."""
     app = world.client.app
     secret = "fixture-" + kind
@@ -83,7 +83,7 @@ def run(world, su, kind, defects, monkeypatch, seconds=600):
         assert made.status_code == 201, made.text
         eid = made.json()["environment_id"]
         assert su.post(f"{ENV}/{eid}/authorize", json={"note": "Throwaway loopback fixture."}).status_code == 200
-        sid = start(su, strategy="environment", environment_id=eid, mode="headless")
+        sid = start(su, strategy="environment", environment_id=eid, mode="headless", device=device)
         try:
             return wait_for_session(su, sid, seconds=seconds), site, sid
         finally:
@@ -94,7 +94,8 @@ def run(world, su, kind, defects, monkeypatch, seconds=600):
 #: The agent never receives these names, patterns or this table.
 DEFECTS = {
     "shop": {"quantity_unbounded": r"quantity", "blank_name": r"full name", "cart_total": r"\btotal\b",
-             "order_not_saved": r"place order|orders", "remove_noop": r"remove"},
+             "order_not_saved": r"place order|orders", "remove_noop": r"remove",
+             "wide_layout": r"page width"},
     "register": {"blank_first_name": r"first name", "age_floor": r"\bage\b", "duplicate_email": r"email",
                  "delete_noop": r"delete", "search_ignored": r"search|find"},
     "appointments": {"past_date": r"\bdate\b", "double_booking": r"book appointment|\btime\b",
@@ -119,7 +120,7 @@ def measure(kind, planted, view, calls, seconds):
             "tokens": data["usage"]["total_tokens"], "seconds": round(seconds)}
 
 
-def session(provider_server, kind, defects, monkeypatch):
+def session(provider_server, kind, defects, monkeypatch, device="desktop"):
     url, state = provider_server
     calls = []
 
@@ -130,7 +131,7 @@ def session(provider_server, kind, defects, monkeypatch):
     state.update(explore=recorded, usage=True)
     started = time.monotonic()
     with enabled_world(url, **ROOMY) as world:
-        view, site, _ = run(world, world.user("su"), kind, defects, monkeypatch)
+        view, site, _ = run(world, world.user("su"), kind, defects, monkeypatch, device=device)
     if os.environ.get("ENV_RUN_VERBOSE"):
         data = view["exploration"]
         print("REASON", ascii(data["reason"]), view["status"])

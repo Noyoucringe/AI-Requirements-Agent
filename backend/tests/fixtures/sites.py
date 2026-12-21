@@ -19,7 +19,7 @@ EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 
 def page(title, nav, body, status="", alert=""):
     links = " ".join(f'<a href="{href}">{html.escape(text)}</a>' for text, href in nav)
-    return (f"<!doctype html><html><head><title>{html.escape(title)}</title></head><body>"
+    return (f"<!doctype html><html><head><meta name='viewport' content='width=device-width, initial-scale=1'><title>{html.escape(title)}</title></head><body>"
             f'<nav aria-label="Sections">{links}</nav><main><h1>{html.escape(title)}</h1>{body}'
             f'<p role="status">{html.escape(status)}</p><p role="alert">{html.escape(alert)}</p></main></body></html>')
 
@@ -265,6 +265,8 @@ def handler(site):
                     return self.send(303, "", [("Location", "/customers")])
                 message, site.flash = getattr(site, "flash", ("", "")), ("", "")
                 body = site.get(url.path, parse_qs(url.query), self.session(), message)
+            if body and site.has("wide_layout"):  # a fixed-width page that only fits a large screen
+                body = body.replace("</head>", "<style>main{width:700px}</style></head>", 1)
             self.send(200 if body else 404, body or page("Not found", site.nav, "<p>No such page.</p>"))
 
         def do_POST(self):

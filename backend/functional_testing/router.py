@@ -103,6 +103,7 @@ class SessionRequest(BaseModel):
 
     strategy: Literal["regression", "autonomous", "environment"] = "regression"
     environment_id: str | None = Field(None, pattern=r"^TE-[0-9a-f]{32}$")
+    device: Literal["desktop", "android", "iphone", "tablet"] = "desktop"
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["live", "visible", "headless"] = "live"
@@ -732,14 +733,14 @@ async def start_session(request: Request, body: SessionRequest | None = None, wh
     if environment and (reason := await autonomous_blocker(request, who, external=True)):
         raise Problem(reason, 409)
     try:
-        session = await agent.start_session(who, body.mode, body.strategy, environment=environment)
+        session = await agent.start_session(who, body.mode, body.strategy, environment=environment, device=body.device)
     except Busy as exc:
         raise Problem(str(exc), 409) from None
     await record(
         request, who, "functional_test.session_requested", ResourceScope(who.organization_id),
         "functional_test_session", session["session_id"],
         {"strategy": body.strategy, "scenarios": [entry["scenario_id"] for entry in session["scenarios"]],
-         **({"environment_id": environment["environment_id"]} if environment else {})},
+         "device": body.device, **({"environment_id": environment["environment_id"]} if environment else {})},
     )
     return {"session_id": session["session_id"], "status": session["status"]}
 

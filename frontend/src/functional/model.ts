@@ -188,6 +188,7 @@ export type Bug = {
   screenshots: string[];
 };
 export type Exploration = {
+  device?: string;
   page: string;
   run_id: string;
   version: string;

@@ -327,7 +327,7 @@ class Browser(Channel):
             "STUDIO_TEST_PASSWORD": self.target.password, "STUDIO_TEST_EVIDENCE": str(self.folder),
             "STUDIO_TEST_MODE": self.run["mode"], "STUDIO_TEST_SLOW_MO": str(self.slow_mo),
             "STUDIO_PRIMARY_PROJECT": self.project, "STUDIO_PROJECT_NAME": PRIMARY_PROJECT,
-            "STUDIO_MARKER": self.marker,
+            "STUDIO_MARKER": self.marker, "STUDIO_DEVICE": getattr(self, "device", "desktop"),
         }
 
     def address(self):

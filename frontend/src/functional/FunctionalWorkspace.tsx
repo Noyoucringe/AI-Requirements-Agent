@@ -26,11 +26,11 @@ type Check = { name: string; ok: boolean; detail: string };
 type Connection = { state: string; ok: boolean; message: string; status?: number; tunnel?: boolean };
 type Listing = { types: string[]; environments: Environment[] };
 
-const DEVICES: [string, string, boolean][] = [
-  ["desktop", "Desktop", true],
-  ["android", "Android phone (browser emulation)", false],
-  ["iphone", "iPhone (browser emulation)", false],
-  ["tablet", "Tablet (browser emulation)", false],
+const DEVICES: [string, string][] = [
+  ["desktop", "Desktop"],
+  ["android", "Android phone (browser emulation)"],
+  ["iphone", "iPhone (browser emulation)"],
+  ["tablet", "Tablet (browser emulation)"],
 ];
 
 /** The AI Functional Testing workspace: choose an authorized application, check it, run, watch, and report. */
@@ -41,6 +41,7 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
   const [projectId, setProjectId] = useState(projects[0]?.project_id ?? "");
   const [list, setList] = useState<Listing | null>(null);
   const [target, setTarget] = useState(BUILT_IN);
+  const [device, setDevice] = useState("desktop");
   const [checks, setChecks] = useState<Check[]>([]);
   const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState("");
@@ -175,13 +176,13 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
         </div>
       </Panel>
 
-      <TestingConfiguration />
+      <TestingConfiguration device={device} setDevice={setDevice} />
 
       {!runnable && (
         <Note tone="warn">This application is not currently authorized, so testing cannot start. {manage ? "Validate it, then authorize it above." : "Ask the Super User to authorize it."}</Note>
       )}
       {runnable && (
-        <TestingSession key={target} environment={chosen ? { environment_id: chosen.environment_id, name: chosen.name } : null} />
+        <TestingSession key={target} device={device} environment={chosen ? { environment_id: chosen.environment_id, name: chosen.name } : null} />
       )}
       <details>
         <summary>Regression plans and run history of Requirements Studio</summary>
@@ -191,7 +192,7 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
   );
 }
 
-function TestingConfiguration() {
+function TestingConfiguration({ device, setDevice }: { device: string; setDevice: (value: string) => void }) {
   const [scopeMode, setScopeMode] = useState<"site" | "page">("site");
   const [page, setPage] = useState("/");
   return (
@@ -203,9 +204,13 @@ function TestingConfiguration() {
             itself is under the built-in application.
           </p>
           <div className="field"><label htmlFor="fw-device">Device</label>
-            <select id="fw-device" value="desktop" onChange={() => {}}>
-              {DEVICES.map(([key, label, ready]) => <option key={key} value={key} disabled={!ready}>{label}{ready ? "" : " · not available yet"}</option>)}
-            </select></div>
+            <select id="fw-device" value={device} onChange={(e) => setDevice(e.target.value)}>
+              {DEVICES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            {device !== "desktop" && (
+              <span className="meta">The same browser at this screen size, with touch and the device's user-agent. It finds layout and
+                responsiveness problems; it does not run a native Android or iOS app. Results are labelled with the device.</span>
+            )}</div>
           <div className="seg" role="group" aria-label="Scope" style={{ alignSelf: "flex-start" }}>
             <button type="button" className={scopeMode === "site" ? "on" : ""} aria-pressed={scopeMode === "site"} onClick={() => setScopeMode("site")}>Entire authorized site</button>
             <button type="button" className={scopeMode === "page" ? "on" : ""} aria-pressed={scopeMode === "page"} disabled onClick={() => setScopeMode("page")}>A specific page · not available yet</button>
@@ -228,6 +233,7 @@ function TesterWorkspace({ me }: { me: AccessMe }) {
   const [projectId, setProjectId] = useState("");
   const [apps, setApps] = useState<Reachable[]>([]);
   const [target, setTarget] = useState("");
+  const [device, setDevice] = useState("desktop");
   const [problem, setProblem] = useState("");
   useEffect(() => {
     if (!runnable.length) {
@@ -279,12 +285,12 @@ function TesterWorkspace({ me }: { me: AccessMe }) {
               )}
             </div>
           </Panel>
-          <TestingConfiguration />
+          <TestingConfiguration device={device} setDevice={setDevice} />
           {chosen && !chosen.available && (
             <Note tone="warn">This application is not currently authorized, so testing cannot start. Ask the Super User to authorize it.</Note>
           )}
           {chosen?.available && (
-            <TestingSession key={chosen.environment_id} environment={{ environment_id: chosen.environment_id, name: chosen.name }} />
+            <TestingSession key={chosen.environment_id} device={device} environment={{ environment_id: chosen.environment_id, name: chosen.name }} />
           )}
         </>
       )}

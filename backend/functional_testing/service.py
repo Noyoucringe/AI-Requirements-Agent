@@ -294,7 +294,8 @@ class FunctionalTests:
         await asyncio.to_thread(self.runs.link_plan, plan["plan_id"], run["run_id"])
         return run
 
-    async def start_session(self, who, mode="live", strategy="regression", replay=None, environment=None):
+    async def start_session(self, who, mode="live", strategy="regression", replay=None, environment=None,
+                            device="desktop"):
         """Admit one exploration, approved replay or registered suite through the same lock."""
         async with self.admission:
             session = await asyncio.to_thread(
@@ -305,7 +306,8 @@ class FunctionalTests:
                 mode,
                 self.cfg.functional_tests_auto_investigate if strategy == "regression" else False,
                 strategy, replay,
-                {"project_id": environment["project_id"], "environment": environment} if environment else None,
+                {**({"project_id": environment["project_id"], "environment": environment} if environment else {}),
+                 "device": device},
             )
             self.cancels[session["session_id"]] = threading.Event()
             self.queue.put_nowait(("session", session["session_id"]))

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { chromium } from "@playwright/test";
+import { chromium, devices } from "@playwright/test";
 import { observer } from "./observe.mjs";
 import { diagnostics } from "./diagnostics.mjs";
 
@@ -35,6 +35,12 @@ const inScope = (pathname) => !prefixes.length || prefixes.some((prefix) => path
 const tracing = [];
 // Where the application's own host names resolve to, and the addresses a response may come from.
 const addresses = new Set(external?.addresses || []);
+// Browser emulation of a phone or tablet: the screen, pixel ratio, touch and user agent of a Playwright device descriptor.
+// It is the same browser engine, so it is not testing of a native application.
+const DEVICES = { desktop: null, android: "Pixel 7", iphone: "iPhone 14", tablet: "iPad (gen 7)" };
+const device = process.env.STUDIO_DEVICE || "desktop";
+assert(Object.hasOwn(DEVICES, device) && (!DEVICES[device] || devices[DEVICES[device]]));
+const profile = DEVICES[device] ? devices[DEVICES[device]] : {};
 const emit = (row) => process.stdout.write(JSON.stringify(row) + "\n");
 const watch = observer({ emit, mode, folder });
 let step = null;
@@ -51,7 +57,7 @@ const browser = await chromium.launch({
   args: ["--disable-background-networking", "--disable-sync", "--disable-extensions",
     ...(external ? ["--host-resolver-rules=" + rules.join(", ")] : [])],
 });
-emit({ event: "browser", headless: mode !== "visible" });
+emit({ event: "browser", headless: mode !== "visible", device });
 
 /** Named records in a response, with their identifiers. Nothing else of a body leaves this process. */
 function collect(value, from, nested = false, depth = 0) {
@@ -167,14 +173,15 @@ async function install(context, role) {
   return tab;
 }
 
-const viewport = { width: 1440, height: 900 };
+const viewport = profile.viewport || { width: 1440, height: 900 };
+const emulation = DEVICES[device] ? { userAgent: profile.userAgent, deviceScaleFactor: profile.deviceScaleFactor, isMobile: profile.isMobile, hasTouch: profile.hasTouch } : {};
 
 async function switchTo(role, entry) {
   assert(/^\/[A-Za-z0-9_./~%-]*$/.test(entry) && !entry.startsWith("//") && (external || !entry.startsWith("/api")));
   if (external) return enter(entry);
   assert(Object.hasOwn(identities, role));
   if (!pages.has(role)) {
-    const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: "block", viewport });
+    const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: "block", viewport, ...emulation });
     // Only this internal bootstrap can sign in. No cookie, password or header crosses the pipe.
     const login = await context.request.post(origin + "/api/auth/login", {
       data: { email: identities[role], password: process.env.STUDIO_TEST_PASSWORD },
@@ -193,7 +200,7 @@ async function switchTo(role, entry) {
 async function enter(entry) {
   if (!pages.has("tester")) {
     const auth = external.auth || { method: "none" };
-    const options = { acceptDownloads: false, serviceWorkers: "block", viewport };
+    const options = { acceptDownloads: false, serviceWorkers: "block", viewport, ...emulation };
     if (auth.method === "basic") options.httpCredentials = { username: process.env.STUDIO_EXTERNAL_USER, password: secret, origin };
     if (auth.method === "form") {
       // A separate context, so that neither the sign-in page nor the account's credentials are ever recorded.
@@ -313,7 +320,11 @@ function observe({ selector, prefix, files }) {
   });
   return { path: location.pathname + location.hash, heading: clip(modal?.getAttribute("aria-label") ||
       (modal || document).querySelector("h1,h2,h3")?.innerText || document.title),
-    modal: !!modal, controls, structures, rows: visible("tbody tr").length, text: clip(document.body.innerText, 4000),
+    modal: !!modal, controls, structures,
+    // What a person on a small screen meets: the page wider than the screen, and controls too small to touch.
+    layout: { overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth), width: document.documentElement.clientWidth,
+      small: all.filter((el) => shown(el) && !folded(el) && !(modal && !modal.contains(el))
+        && (el.getBoundingClientRect().width < 24 || el.getBoundingClientRect().height < 24)).length }, rows: visible("tbody tr").length, text: clip(document.body.innerText, 4000),
     messages: visible('[role="alert"],[role="status"],[aria-live="polite"]').map((n) => clip(n.innerText, 160)).filter(Boolean).slice(-5) };
 }
 

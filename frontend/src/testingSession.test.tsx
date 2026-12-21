@@ -147,7 +147,7 @@ describe("one-click functional testing", () => {
     fireEvent.click(autonomous);
     fireEvent.click(screen.getByRole("button", { name: "Run Functional Testing" }));
     expect(await screen.findByRole("button", { name: "Stop Testing" })).toBeTruthy();
-    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ strategy: "autonomous" });
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ strategy: "autonomous", device: "desktop" });
     expect(screen.queryByRole("progressbar")).toBeNull();
   });
 

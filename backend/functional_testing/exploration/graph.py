@@ -968,7 +968,8 @@ class Explorer:
                 "elapsed": round(self.cfg.functional_tests_timeout_seconds - self.budget(s)["seconds"], 1),
                 "usage": self.usage.totals(),
                 "cancelled": self.browser.cancel.is_set(), "reason": reason or s.get("reason", ""),
-                "run_id": self.run_id, "local": bool(self.target and self.target.local)}
+                "run_id": self.run_id, "local": bool(self.target and self.target.local),
+                "device": getattr(self.browser, "device", "desktop")}
         await asyncio.to_thread(self.service.runs.sessions.update_one,
                                 {"session_id": self.session["session_id"], "active": True},
                                 {"$set": {"exploration": data}})
