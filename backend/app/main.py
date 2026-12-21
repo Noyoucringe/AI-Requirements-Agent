@@ -159,6 +159,7 @@ def make_app(cfg=None, provider=None, verifier=None):
         app.include_router(functional_routes.router)
         app.include_router(environment_routes.router)
         app.include_router(defect_routes.router)
+        app.include_router(defect_routes.consolidated)
         app.include_router(smoke_routes.router)
         app.include_router(functional_access_routes.router)
     # Authorization runs inside the origin and size checks.

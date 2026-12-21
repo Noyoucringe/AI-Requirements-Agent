@@ -47,7 +47,7 @@ def brief(session):
     """A session in a list: its outcome, not its contents."""
     return {
         "session_id": session["session_id"], "status": session["status"], "summary": session["summary"],
-        "strategy": session.get("strategy", "regression"),
+        "strategy": session.get("strategy", "regression"), "device": session.get("device", "desktop"),
         "environment": session.get("environment"),
         "requested_by": session["requested_by"]["name"], "requested_at": session["requested_at"],
         "finished_at": session["finished_at"],

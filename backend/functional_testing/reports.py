@@ -610,6 +610,20 @@ def _outcome(test):
     return status
 
 
+def _application_of(session):
+    from .consolidated import application_of
+
+    return application_of(session)
+
+
+def _device_line(session):
+    from . import devices
+    from .consolidated import device_of
+
+    key = device_of(session)
+    return devices.label(key) + ("" if key == "desktop" else " · " + devices.NOTE)
+
+
 def _exploration_report(session, pictures):
     from .runner import EVIDENCE_ROOT
 
@@ -631,6 +645,8 @@ def _exploration_report(session, pictures):
     w.table([
         ["Session", session["session_id"]],
         ["Requested by", session["requested_by"].get("name") or "Not recorded"],
+        ["Application", " · ".join(_application_of(session))],
+        ["Device profile", _device_line(session)],
         ["Result", w.status(session["status"])],
         ["Why it stopped", data.get("reason") or "Exploration was interrupted before completion."],
         ["Duration", _duration(session.get("started_at"), session.get("finished_at"))],

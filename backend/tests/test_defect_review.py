@@ -100,7 +100,7 @@ def test_a_wrong_account_or_an_unreachable_tracker_is_reported_without_the_crede
 def test_the_workbook_never_contains_a_formula():
     data = workbook.build(session(), {"BUG-1": {"state": "approved", "issue": {"key": "QA-1"}}})
     book = load_workbook(BytesIO(data))
-    assert book.sheetnames == ["Summary", "Test execution", "Defects", "Coverage"]
+    assert book.sheetnames == ["Summary", "Test cases", "Defects", "Device comparison", "Requirement traceability", "Coverage"]
     for page in book:
         for line in page.iter_rows():
             for cell in line:
@@ -108,8 +108,8 @@ def test_the_workbook_never_contains_a_formula():
                 if isinstance(cell.value, str):
                     assert not cell.value.startswith(("=", "+", "-", "@")), (page.title, cell.coordinate)
     defect_row = [c.value for c in book["Defects"][2]]
-    assert defect_row[2] == "approved" and defect_row[-1] == "QA-1"
-    assert defect_row[6].startswith("'=HYPERLINK")
+    assert defect_row[3] == "approved" and defect_row[-1] == "QA-1"
+    assert defect_row[7].startswith("'=HYPERLINK")
 
 
 @pytest.mark.explicit_scope

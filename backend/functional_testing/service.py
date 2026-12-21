@@ -297,6 +297,9 @@ class FunctionalTests:
     async def start_session(self, who, mode="live", strategy="regression", replay=None, environment=None,
                             device="desktop"):
         """Admit one exploration, approved replay or registered suite through the same lock."""
+        # A session on an authorized application is an autonomous session with an environment: the screen, the owner
+        # check and the approval of generated tests all know it by that name.
+        strategy = "autonomous" if strategy == "environment" else strategy
         async with self.admission:
             session = await asyncio.to_thread(
                 self.runs.create_session,

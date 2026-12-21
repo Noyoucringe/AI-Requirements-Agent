@@ -1,5 +1,29 @@
 # Implementation status
 
+## Phase 7, P5: consolidated PDF and Excel reports (21 December 2026)
+
+`backend/functional_testing/consolidated.py` builds one report over one application and one to four device profiles (one
+finished session per profile), served by `GET /api/functional-tests/reports/consolidated.pdf|.xlsx?sessions=FTS-...&sessions=...`
+(same permission and ownership rule as the per-session report; sessions of two applications or two sessions of one device are
+refused; audited). The workspace shows both links once finished sessions exist on the chosen application.
+
+- **PDF**: cover page (application, sanitized address, device profiles with the emulation note, requester, date, sessions);
+  A executive summary per device; B defects grouped by severity, each with the devices it was found on / not found on, steps,
+  expected/actual, network and console evidence, screenshots; C device comparison; D requirement traceability; E untested
+  functionality; F AI usage and cost per device; G limitations.
+- **Excel**: Summary; Test cases; Defects; Device comparison (a device that was not tested says "Not tested", never "passed");
+  Requirement traceability; Coverage. Every cell that came from the application or a model is text, never a formula.
+- The address is reduced to scheme, host, port and path: credentials, query and fragment (tokens) never reach a report.
+- The per-session Excel download and the per-session PDF now also name the application, the address and the device profile.
+
+Verified: 5 tests in `backend/tests/test_consolidated_report.py` (builders on synthetic two-device sessions, PDF text extracted
+and checked for every section, no secret in the PDF, workbook sheets and comparison cells, HTTP: same-application rule,
+permission, audit). The PDF was verified by extracting its text, not by looking at rendered pages.
+
+Found and fixed on the way: a session started on an authorized application was stored with strategy `environment`, which the
+results panel, the owner check and the approval of generated tests do not recognise (they know `autonomous` with an
+environment). It is now stored as `autonomous`; sessions already stored as `environment` are not migrated.
+
 ## Phase 7, P4: device profiles (21 December 2026)
 
 A session can run as Desktop, Android phone (Pixel 7), iPhone (iPhone 14) or Tablet (iPad), chosen in "B. Testing

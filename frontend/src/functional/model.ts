@@ -153,6 +153,8 @@ export type Report = {
 
 export type SessionBrief = {
   strategy?: "autonomous" | "regression" | "replay";
+  device?: string;
+  environment?: { environment_id?: string; name?: string } | null;
   session_id: string;
   status: string;
   summary: string;

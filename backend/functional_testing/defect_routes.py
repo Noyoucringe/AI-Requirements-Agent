@@ -6,17 +6,18 @@ tracker before approval, and publishing twice never creates a second issue.
 """
 
 import asyncio
+import re
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..app.models import Problem
 from ..app.rbac import audit
 from ..app.rbac.principal import ResourceScope
+from . import consolidated as joined
 from . import defects as store_module
-from . import workbook
 from .external import safety
 from .jira import Jira, JiraError
 from .router import FINISHED, REVIEW, SESSIONS, SessionId, own_session, service
@@ -151,8 +152,54 @@ async def publish_defect(request: Request, session_id: SessionId, defect_id: Def
 async def excel_report(request: Request, session_id: SessionId, who=Depends(SESSIONS)):
     session = await finished(request, who, session_id)
     rows = await asyncio.to_thread(reviews_of(request).for_session, who.organization_id, session_id)
-    data = await asyncio.to_thread(workbook.build, session, rows)
+    data = await asyncio.to_thread(joined.workbook_bytes, [(session, rows)])
     await record(request, who, "functional_test.excel_downloaded", session_id, {})
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="functional-testing-{session_id}.xlsx"',
+                             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
+consolidated = APIRouter(prefix="/api/functional-tests/reports", tags=["functional testing reports"])
+MOST_DEVICES = 4
+
+
+async def chosen(request, who, session_ids):
+    """The finished sessions asked for, all of one application and each on a different device profile."""
+    ids = list(dict.fromkeys(session_ids))
+    if not 1 <= len(ids) <= MOST_DEVICES:
+        raise Problem(f"Choose between 1 and {MOST_DEVICES} sessions.", 422)
+    entries = []
+    for session_id in ids:
+        if not re.fullmatch(r"FTS-[0-9a-f]{32}", session_id):
+            raise Problem("Testing session not found.", 404)
+        session = await finished(request, who, session_id)
+        rows = await asyncio.to_thread(reviews_of(request).for_session, who.organization_id, session_id)
+        entries.append((session, rows))
+    if len({(e[0].get("environment") or {}).get("environment_id") for e in entries}) != 1:
+        raise Problem("A report covers one application.", 422)
+    devices_used = [joined.device_of(e[0]) for e in entries]
+    if len(set(devices_used)) != len(devices_used):
+        raise Problem("A report holds one session for each device profile.", 422)
+    return entries
+
+
+@consolidated.get("/consolidated.xlsx")
+async def consolidated_excel(request: Request, sessions: Annotated[list[str], Query()], who=Depends(SESSIONS)):
+    entries = await chosen(request, who, sessions)
+    data = await asyncio.to_thread(joined.workbook_bytes, entries)
+    await record(request, who, "functional_test.consolidated_excel_downloaded", entries[0][0]["session_id"],
+                 {"sessions": [e[0]["session_id"] for e in entries]})
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="functional-testing-consolidated.xlsx"',
+                             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
+@consolidated.get("/consolidated.pdf")
+async def consolidated_pdf(request: Request, sessions: Annotated[list[str], Query()], who=Depends(SESSIONS)):
+    entries = await chosen(request, who, sessions)
+    data = await asyncio.to_thread(joined.pdf_bytes, entries)
+    await record(request, who, "functional_test.consolidated_report_downloaded", entries[0][0]["session_id"],
+                 {"sessions": [e[0]["session_id"] for e in entries]})
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="functional-testing-report.pdf"',
                              "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})

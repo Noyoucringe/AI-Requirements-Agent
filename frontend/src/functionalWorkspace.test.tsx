@@ -50,6 +50,30 @@ describe("AI Functional Testing workspace", () => {
     expect(await screen.findByText(/does not run a native Android or iOS app/)).toBeTruthy();
   });
 
+  it("offers one consolidated report from the latest finished session of each device", async () => {
+    const row = (id: string, device: string, status = "failed") => ({ session_id: id, status, summary: "Done", strategy: "autonomous", device,
+      environment: { environment_id: "TE-1", name: "Golf staging" }, requested_by: "Su", requested_at: "2026-12-21T09:00:00Z", finished_at: "2026-12-21T09:05:00Z" });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/environments")) return reply({ types: ["staging"], environments: [environment(true)] });
+      if (/\/functional-tests\/sessions\/FTS-/.test(url)) {
+        return reply({ ...row("FTS-b", "android"), scenarios: [], totals: { passed: 0, failed: 0, blocked: 0, cancelled: 0, running: 0, pending: 0, not_run: 0 },
+          bugs: [], coverage: [], never_tested: [], finished: true, stop_requested_by: null, current_run_id: null });
+      }
+      if (url.includes("/functional-tests/sessions")) {
+        return reply({ unavailable: "", scenarios: [], investigate: false, autonomous: true, cost_limit: 1,
+          sessions: [row("FTS-b", "android"), row("FTS-a", "desktop"), row("FTS-old", "android"), { ...row("FTS-run", "iphone", "running"), finished_at: null }] });
+      }
+      return reply({});
+    }));
+    render(<FunctionalWorkspace me={me} catalog={catalog}
+      held={new Set(["functional_tests.run_all", "testing_environments.read"])} />);
+    fireEvent.change(await screen.findByLabelText("Application"), { target: { value: "TE-1" } });
+    const group = await screen.findByRole("group", { name: "Consolidated report" });
+    const pdf = group.querySelector("a[href*='consolidated.pdf']") as HTMLAnchorElement;
+    expect(pdf.getAttribute("href")).toBe("/api/functional-tests/reports/consolidated.pdf?sessions=FTS-a&sessions=FTS-b");
+    expect(group.textContent).toMatch(/not native apps/);
+  });
+
   it("does not start testing on an application that is not authorized", async () => {
     serve([], false, {});
     render(<FunctionalWorkspace me={me} catalog={catalog}

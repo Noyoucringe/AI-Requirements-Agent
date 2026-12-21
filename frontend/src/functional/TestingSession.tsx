@@ -15,12 +15,28 @@ import {
   type Bug,
   type Run,
   type Session,
+  type SessionBrief,
   type SessionSetup,
 } from "./model";
 
 const POLL_MS = 1500;
 type Mode = "autonomous" | "regression";
 const DEVICE_NAMES: Record<string, string> = { android: "Android phone", iphone: "iPhone", tablet: "Tablet" };
+const ORDER = ["desktop", "android", "iphone", "tablet"];
+const REPORTS = "/api/functional-tests/reports/consolidated";
+
+/** The newest finished session of each device profile on this application, as one report. */
+function consolidatedLinks(sessions: SessionBrief[], environmentId: string | undefined) {
+  const latest = new Map<string, SessionBrief>();
+  for (const s of sessions) {
+    const device = s.device ?? "desktop";
+    if (s.finished_at && !active(s.status) && s.environment?.environment_id === environmentId && !latest.has(device)) latest.set(device, s);
+  }
+  const chosen = ORDER.filter((d) => latest.has(d)).map((d) => ({ device: d, session: latest.get(d)! }));
+  const query = chosen.map((c) => `sessions=${c.session.session_id}`).join("&");
+  return { chosen, pdf: `${REPORTS}.pdf?${query}`, xlsx: `${REPORTS}.xlsx?${query}` };
+}
+
 const MODES: [Mode, string][] = [["autonomous", "Autonomous AI Testing"], ["regression", "Regression Testing"]];
 const SEVERITY = { critical: "bad", high: "bad", medium: "warn", low: "" } as const;
 const WAITING: Record<string, string> = { pending: "waiting", not_run: "not run" };
@@ -185,6 +201,21 @@ export function TestingSession({ environment = null, device = "desktop" }: { env
   const current = session?.scenarios.find((s) => s.status === "running");
   const earlier = setup?.sessions.filter((s) => s.session_id !== session?.session_id) ?? [];
 
+  const links = consolidatedLinks(setup?.sessions ?? [], environment?.environment_id);
+  const reports = !running && environment && links.chosen.length > 0 && (
+    <div className="stack-v gap-sm" role="group" aria-label="Consolidated report">
+      <b>Consolidated report</b>
+      <span className="meta">
+        One report for the latest finished session of each device profile on {environment.name}:{" "}
+        {links.chosen.map((c) => DEVICE_NAMES[c.device] ?? "Desktop").join(", ")}. Device profiles are browser emulation, not native apps.
+      </span>
+      <span className="row gap-sm">
+        <a className="btn sm" href={links.pdf} download>Consolidated PDF</a>
+        <a className="btn sm" href={links.xlsx} download>Consolidated Excel</a>
+      </span>
+    </div>
+  );
+
   const previous = !running && earlier.length > 0 && (
         <details>
           <summary>Earlier sessions</summary>
@@ -322,6 +353,7 @@ export function TestingSession({ environment = null, device = "desktop" }: { env
           else await show(id);
         }} />
         {session.finished && session.current_run_id && <RunDiagnostics key={session.current_run_id} runId={session.current_run_id} />}
+        {reports}
         {previous}
       </>}
       {session && !exploring && (
