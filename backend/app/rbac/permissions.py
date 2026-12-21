@@ -112,6 +112,7 @@ _GROUPS = {
         "functional_tests.review": "Record a review of a finished functional test result.",
         "functional_tests.report": "View functional test quality reports: outcomes, without evidence.",
         "functional_tests.run_all": "Run every functional test scenario in one action and read its session report.",
+        "functional_tests.publish": "Publish an approved defect to the issue tracker.",
         "testing_environments.read": "View the authorized testing environments of a project, without credentials.",
         "testing_environments.manage": "Create, change and archive testing environments.",
         "testing_environments.validate": "Check an environment's address, resolution and credential reference without browsing.",
@@ -156,6 +157,7 @@ ADMIN_PERMISSIONS = frozenset(
         "testing_environments.manage",
         "testing_environments.validate",
         "testing_environments.authorize",
+        "functional_tests.publish",
     }
 )
 # Everything else is working content. These are the only permissions that may be granted

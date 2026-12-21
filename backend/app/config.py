@@ -167,6 +167,12 @@ class Settings(BaseSettings):
     # The stored PDF report of a run, which outlives its evidence.
     # A recording of a session cannot be searched for secrets; one larger than this is not kept.
     functional_tests_video_max_mb: int = Field(40, ge=1, le=500)
+    # Publishing approved defects to Jira. Nothing is contacted until an address is set; the account is a credential
+    # reference (FUNCTIONAL_TESTS_CRED_<REF>_USER / _SECRET, the user and an API token), never a value here.
+    functional_tests_jira_url: str = ""
+    functional_tests_jira_project: str = ""
+    functional_tests_jira_credential: str = ""
+    functional_tests_jira_allow_loopback: bool = False
     functional_tests_report_days: int = Field(180, ge=1, le=3650)
     # Pause after each browser operation while somebody is watching (visible window or live preview).
     functional_tests_slow_mo_ms: int = Field(250, ge=0, le=2000)
