@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ..functional_testing import access_routes as functional_access_routes
 from ..functional_testing import defect_routes, smoke_routes
 from ..functional_testing import router as functional_routes
 from ..functional_testing.external import router as environment_routes
@@ -159,6 +160,7 @@ def make_app(cfg=None, provider=None, verifier=None):
         app.include_router(environment_routes.router)
         app.include_router(defect_routes.router)
         app.include_router(smoke_routes.router)
+        app.include_router(functional_access_routes.router)
     # Authorization runs inside the origin and size checks.
     app.add_middleware(RequireSession, cfg=cfg)
     app.add_middleware(LocalRequests, cfg=cfg)

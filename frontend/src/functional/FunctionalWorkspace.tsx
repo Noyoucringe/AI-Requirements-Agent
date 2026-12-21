@@ -5,6 +5,7 @@ import type { Catalog } from "../Projects";
 import { Note, Panel, Status } from "../ui";
 import { FunctionalTests } from "./FunctionalTests";
 import { TestingSession } from "./TestingSession";
+import { AccessManagement, RequestAccess, useAccessStatus, useDecisionNotice } from "./AccessRequests";
 
 export type Environment = {
   environment_id: string;
@@ -44,8 +45,6 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
   const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [scopeMode, setScopeMode] = useState<"site" | "page">("site");
-  const [page, setPage] = useState("/");
   const [form, setForm] = useState({ name: "", type: "staging", base_url: "", scope: "/", reference: "", writes: "", confirm: false });
 
   const load = useCallback(async () => {
@@ -96,22 +95,12 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
       setTarget(made.environment_id);
     });
 
-  if (!operator)
-    return (
-      <div className="stack-v gap-md">
-        <Panel title="AI Functional Testing" description="Running tests needs execution access for a project.">
-          <Note tone="info">
-            You can read the results of functional tests you are allowed to see. Starting a test run needs the
-            Organization Super User to grant you access to a project.
-          </Note>
-        </Panel>
-        <FunctionalTests me={me} />
-      </div>
-    );
+  if (!operator) return <TesterWorkspace me={me} />;
 
   const runnable = target === BUILT_IN || (chosen?.authorization.current ?? false);
   return (
     <div className="stack-v gap-md ft-workspace">
+      <AccessManagement />
       <Panel title="A. Application configuration" description="Choose what to test. Only addresses authorized here can be reached.">
         <div className="stack-v gap-sm">
           {error && <Note tone="bad" role="alert">{error}</Note>}
@@ -186,7 +175,27 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
         </div>
       </Panel>
 
-      <Panel title="B. Testing configuration" description="How the agent tests. Browser emulation is not native mobile application testing.">
+      <TestingConfiguration />
+
+      {!runnable && (
+        <Note tone="warn">This application is not currently authorized, so testing cannot start. {manage ? "Validate it, then authorize it above." : "Ask the Super User to authorize it."}</Note>
+      )}
+      {runnable && (
+        <TestingSession key={target} environment={chosen ? { environment_id: chosen.environment_id, name: chosen.name } : null} />
+      )}
+      <details>
+        <summary>Regression plans and run history of Requirements Studio</summary>
+        <FunctionalTests me={me} />
+      </details>
+    </div>
+  );
+}
+
+function TestingConfiguration() {
+  const [scopeMode, setScopeMode] = useState<"site" | "page">("site");
+  const [page, setPage] = useState("/");
+  return (
+    <Panel title="B. Testing configuration" description="How the agent tests. Browser emulation is not native mobile application testing.">
         <div className="stack-v gap-sm">
           <p className="meta">
             Mode: <b>Autonomous AI Testing</b>. The agent discovers features, and where the project has approved requirements it
@@ -203,16 +212,85 @@ export function FunctionalWorkspace({ me, held, catalog }: { me: AccessMe; held:
           </div>
           {scopeMode === "page" && <input aria-label="Page" value={page} onChange={(e) => setPage(e.target.value)} />}
         </div>
-      </Panel>
+    </Panel>
+  );
+}
 
-      {!runnable && (
-        <Note tone="warn">This application is not currently authorized, so testing cannot start. {manage ? "Validate it, then authorize it above." : "Ask the Super User to authorize it."}</Note>
+type Reachable = Environment & { available: boolean };
+
+/** What a person who is not the Super User sees: the projects they may test, their authorized applications and, for
+ * any other project, a request for access. Everything shown here is decided by the server. */
+function TesterWorkspace({ me }: { me: AccessMe }) {
+  const { status, error, refresh } = useAccessStatus(true);
+  const announce = useDecisionNotice(status);
+  const runnable = (status?.projects ?? []).filter((p) => p.state === "default" || p.state === "granted");
+  const grantKey = runnable.map((p) => p.project_id).join(",");
+  const [projectId, setProjectId] = useState("");
+  const [apps, setApps] = useState<Reachable[]>([]);
+  const [target, setTarget] = useState("");
+  const [problem, setProblem] = useState("");
+  useEffect(() => {
+    if (!runnable.length) {
+      setApps([]);
+      return;
+    }
+    api<{ environments: Reachable[] }>("/api/functional-tests/access/environments")
+      .then((r) => {
+        setProblem("");
+        setApps(r.environments);
+      })
+      .catch((e) => setProblem(errorMessage(e)));
+  }, [grantKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const project = runnable.find((p) => p.project_id === projectId) ?? runnable[0];
+  const here = apps.filter((a) => a.project_id === project?.project_id);
+  const chosen = here.find((a) => a.environment_id === target) ?? here.find((a) => a.available) ?? here[0] ?? null;
+  return (
+    <div className="stack-v gap-md ft-workspace">
+      {announce && <Note tone={announce.startsWith("Access granted") ? "info" : "warn"} role="status">{announce}</Note>}
+      {error && <Note tone="warn" role="alert">Access could not be checked: {error}</Note>}
+      {problem && <Note tone="warn" role="alert">{problem}</Note>}
+      {status && !runnable.length && (
+        <Panel title="AI Functional Testing" description="Tests an authorized web application with an AI agent.">
+          <Note tone="info">You do not have access to run functional tests yet. Ask the Super User for access to a project below.</Note>
+        </Panel>
       )}
-      {runnable && (
-        <TestingSession key={target} environment={chosen ? { environment_id: chosen.environment_id, name: chosen.name } : null} />
+      {runnable.length > 0 && project && (
+        <>
+          <Panel title="A. Application configuration" description="Choose what to test. Only applications the Super User has authorized can be tested.">
+            <div className="stack-v gap-sm">
+              {runnable.length > 1 && (
+                <div className="field"><label htmlFor="tw-project">Project</label>
+                  <select id="tw-project" value={project.project_id} onChange={(e) => setProjectId(e.target.value)}>
+                    {runnable.map((p) => <option key={p.project_id} value={p.project_id}>{p.name}</option>)}
+                  </select></div>
+              )}
+              <p className="meta">
+                You may run tests on <b>{project.name}</b> {project.state === "granted" ? "by the Super User's approval" : "through your role"}.
+              </p>
+              {here.length === 0 ? (
+                <Note tone="info">No application has been added for this project. The Super User adds and authorizes the applications that may be tested.</Note>
+              ) : (
+                <div className="field"><label htmlFor="tw-target">Application</label>
+                  <select id="tw-target" value={chosen?.environment_id ?? ""} onChange={(e) => setTarget(e.target.value)}>
+                    {here.map((a) => (
+                      <option key={a.environment_id} value={a.environment_id}>{a.name} · {a.base_url}{a.available ? "" : " (not authorized)"}</option>
+                    ))}
+                  </select></div>
+              )}
+            </div>
+          </Panel>
+          <TestingConfiguration />
+          {chosen && !chosen.available && (
+            <Note tone="warn">This application is not currently authorized, so testing cannot start. Ask the Super User to authorize it.</Note>
+          )}
+          {chosen?.available && (
+            <TestingSession key={chosen.environment_id} environment={{ environment_id: chosen.environment_id, name: chosen.name }} />
+          )}
+        </>
       )}
+      {status && <RequestAccess status={status} refresh={refresh} />}
       <details>
-        <summary>Regression plans and run history of Requirements Studio</summary>
+        <summary>Results of functional tests you may read</summary>
         <FunctionalTests me={me} />
       </details>
     </div>

@@ -19,7 +19,7 @@ from . import defects as store_module
 from . import workbook
 from .external import safety
 from .jira import Jira, JiraError
-from .router import FINISHED, REVIEW, SessionId, own_session, service
+from .router import FINISHED, REVIEW, SESSIONS, SessionId, own_session, service
 
 DefectId = Annotated[str, Path(pattern=r"^BUG-[0-9]{1,4}$")]
 router = APIRouter(prefix="/api/functional-tests/sessions/{session_id}", tags=["functional testing defects"])
@@ -70,7 +70,7 @@ def _issue(issue):
 
 
 @router.get("/defects")
-async def list_defects(request: Request, session_id: SessionId, who=Depends(REVIEW)):
+async def list_defects(request: Request, session_id: SessionId, who=Depends(SESSIONS)):
     session = await finished(request, who, session_id)
     rows = await asyncio.to_thread(reviews_of(request).for_session, who.organization_id, session_id)
     return {"session_id": session_id, "defects": listing(session, rows)}
@@ -148,7 +148,7 @@ async def publish_defect(request: Request, session_id: SessionId, defect_id: Def
 
 
 @router.get("/report.xlsx")
-async def excel_report(request: Request, session_id: SessionId, who=Depends(REVIEW)):
+async def excel_report(request: Request, session_id: SessionId, who=Depends(SESSIONS)):
     session = await finished(request, who, session_id)
     rows = await asyncio.to_thread(reviews_of(request).for_session, who.organization_id, session_id)
     data = await asyncio.to_thread(workbook.build, session, rows)

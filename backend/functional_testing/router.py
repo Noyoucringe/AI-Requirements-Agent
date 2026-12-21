@@ -23,6 +23,7 @@ from ..app.models import Problem
 from ..app.rbac import audit
 from ..app.rbac.principal import ResourceScope
 from . import diagnostics, environments, reports, sessions
+from .access_routes import may_run
 from .runner import EVIDENCE_ROOT, EVIDENCE_TYPES, PREVIEW
 from .scenarios import SCENARIOS, unavailable
 from .storage import BLOCKED, CANCELLED, FAILED, FINISHED, PASSED, QUEUED, READY, RUNNING, Busy
@@ -55,12 +56,29 @@ class Holds:
         raise Problem(FORBIDDEN, 403)
 
 
-READ = Holds("functional_tests.read")
-RUN = Holds("functional_tests.run")
+class Granted(Holds):
+    """Holds the permission somewhere, or has been granted functional testing on a project. Each handler still
+    decides for the particular run or session."""
+
+    async def __call__(self, request: Request):
+        try:
+            return await super().__call__(request)
+        except Problem:
+            who = principal_of(request)
+            if who.account_id and await asyncio.to_thread(
+                    service(request).access.any_granted, who.organization_id, who.account_id):
+                return who
+            raise
+
+
+READ = Granted("functional_tests.read")
+RUN = Granted("functional_tests.run")
 REVIEW = Holds("functional_tests.review")
 REPORT_PERMISSIONS = ("functional_tests.report", "functional_tests.read")
-REPORT = Holds(*REPORT_PERMISSIONS)
+REPORT = Granted(*REPORT_PERMISSIONS)
 RUN_ALL = Authorize("functional_tests.run_all")
+# Sessions on an authorized application are open to whoever may run tests on that project; every handler checks.
+SESSIONS = Granted("functional_tests.run")
 
 
 class PlanRequest(BaseModel):
@@ -117,9 +135,16 @@ async def scope_for(request, who, project_id, permission):
 async def owned(request, who, run_id):
     """A run the caller may read; anything else is indistinguishable from a missing one."""
     run = await asyncio.to_thread(service(request).runs.get, run_id, who.organization_id)
+    scope = None
     if run and run["scenario"] == "autonomous" and not is_operator(who):
-        run = None
-    if run is not None:
+        # A session on an authorized application belongs to whoever started it, for as long as they may run there.
+        session = await asyncio.to_thread(service(request).runs.get_session, run.get("session_id"), who.organization_id) \
+            if run.get("session_id") else None
+        if session and await session_owner(request, who, session):
+            scope = ResourceScope(who.organization_id, None, session["project_id"])
+        else:
+            run = None
+    elif run is not None:
         try:
             _, scope = await scope_for(request, who, run.get("project_id"), "functional_tests.read")
         except Problem:
@@ -395,7 +420,11 @@ async def get_run(request: Request, run_id: RunId, who=Depends(READ)):
 
 
 def may_stop(who, run, scope):
-    """Stopping a run of a testing session stops the whole session, so it needs the session's permission."""
+    """Stopping a run of a testing session stops the whole session, so it needs the session's permission. A person
+    who started a session on an application they may still test on can stop their own."""
+    if run.get("scenario") == "autonomous" and run.get("session_id") and not who.allows(
+            "functional_tests.run_all", ResourceScope(who.organization_id)):
+        return scope is not None and scope.project_id is not None
     needed = "functional_tests.run_all" if run.get("session_id") else "functional_tests.run"
     return who.allows(needed, scope)
 
@@ -523,8 +552,6 @@ async def report_pdf(request: Request, run_id: RunId, who=Depends(REPORT)):
     permission alone gets the summary, which carries no evidence."""
     run = await asyncio.to_thread(service(request).runs.get, run_id, who.organization_id)
     if run and run["scenario"] == "autonomous":
-        if not is_operator(who):
-            raise Problem("Test run not found.", 404)
         return await session_report(request, run["session_id"], who)
     detailed, scope = None, None
     for permission, full in (("functional_tests.read", True), ("functional_tests.report", False)):
@@ -577,9 +604,16 @@ def is_operator(who):
 
 async def own_session(request, who, session_id):
     session = await asyncio.to_thread(service(request).runs.get_session, session_id, who.organization_id)
-    if session is None or (session.get("strategy", "regression") != "regression" and not is_operator(who)):
+    if session is None or not (is_operator(who) or await session_owner(request, who, session)):
         raise Problem("Testing session not found.", 404)
     return session
+
+
+async def session_owner(request, who, session):
+    """A session on an authorized application, started by this person, on a project they may still test."""
+    return (session.get("strategy") == "autonomous" and bool(session.get("environment"))
+            and session["requested_by"].get("account_id") == who.account_id and who.account_id is not None
+            and await may_run(request, who, session.get("project_id")))
 
 
 def session_blocker(request):
@@ -591,14 +625,15 @@ def session_blocker(request):
     return problems[0] if problems and all(problems) else ""
 
 
-async def autonomous_blocker(request, who):
-    """Why autonomous testing cannot start now, or an empty string. No model is contacted."""
+async def autonomous_blocker(request, who, external=False):
+    """Why autonomous testing cannot start now, or an empty string. No model is contacted. ``external`` asks about
+    an authorized application, which needs no throwaway copy of this one and is open to a person who may test there."""
     agent = service(request)
-    if not is_operator(who):
+    if not external and not is_operator(who):
         return "Autonomous testing is for the signed-in Organization Super User."
     if not agent.cfg.functional_tests_autonomous:
         return "Autonomous testing is off. Set FUNCTIONAL_TESTS_AUTONOMOUS=true and restart the server."
-    if reason := environments.unavailable(environments.ISOLATED, agent.uri) or unavailable(EXPLORER):
+    if reason := (None if external else environments.unavailable(environments.ISOLATED, agent.uri)) or unavailable(EXPLORER):
         return reason
     from .exploration.execution import provider_target
 
@@ -623,23 +658,26 @@ def used_up(spending, local):
 
 
 @router.get("/sessions")
-async def list_sessions(request: Request, who=Depends(RUN_ALL)):
+async def list_sessions(request: Request, who=Depends(SESSIONS)):
     """What one action would run now, and the latest sessions."""
     agent = service(request)
-    rows = await asyncio.to_thread(agent.runs.list_sessions, who.organization_id, 10)
+    operator = is_operator(who)
+    rows = await asyncio.to_thread(agent.runs.list_sessions, who.organization_id, 10 if operator else 50)
     blocked = await autonomous_blocker(request, who)
+    external = await autonomous_blocker(request, who, external=True)
+    rows = [row for row in rows if operator or await session_owner(request, who, row)][:10]
     return {
         "unavailable": session_blocker(request),
         "autonomous": not blocked,
         "autonomous_unavailable": blocked,
+        "environment_unavailable": external,
         "cost_limit": agent.cfg.functional_tests_agent_cost_usd,
         "modes": environments.modes(),
         "scenarios": [
             {"scenario_id": s.scenario_id, "title": s.title, "unavailable": unavailable(s)} for s in SCENARIOS.values()
         ],
         "investigate": agent.cfg.functional_tests_auto_investigate,
-        "sessions": [sessions.brief(row) for row in rows
-                     if is_operator(who) or row.get("strategy", "regression") == "regression"],
+        "sessions": [sessions.brief(row) for row in rows],
     }
 
 
@@ -647,14 +685,14 @@ async def environment_for(request, who, environment_id):
     """What a session on an authorized environment is bound to, or the reason it cannot start. No model and
     no application is contacted."""
     agent = service(request)
-    if not is_operator(who):
-        raise Problem(FORBIDDEN, 403)
     if not environment_id:
         raise Problem("Choose the testing environment.", 422)
     from .external import config
 
     row = await asyncio.to_thread(agent.environments.get, environment_id, who.organization_id)
-    if row is None:
+    # Another project's environment is indistinguishable from a missing one; having been given the right to test
+    # on a project never skips the environment's own authorization checked just below.
+    if row is None or not await may_run(request, who, row["project_id"]):
         raise Problem("Testing environment not found.", 404)
     await authorize_project(database(request), who, row["project_id"], "requirements.read")
     if reason := config.usable(row):
@@ -676,7 +714,7 @@ async def environment_for(request, who, environment_id):
 
 
 @router.post("/sessions", status_code=202)
-async def start_session(request: Request, body: SessionRequest | None = None, who=Depends(RUN_ALL)):
+async def start_session(request: Request, body: SessionRequest | None = None, who=Depends(SESSIONS)):
     body = body or SessionRequest()
     agent = service(request)
     environment = None
@@ -687,7 +725,11 @@ async def start_session(request: Request, body: SessionRequest | None = None, wh
             raise Problem(reason, 409)
     elif body.strategy == "environment":
         environment = await environment_for(request, who, body.environment_id)
+    elif not is_operator(who):
+        raise Problem(FORBIDDEN, 403)
     elif reason := session_blocker(request):
+        raise Problem(reason, 409)
+    if environment and (reason := await autonomous_blocker(request, who, external=True)):
         raise Problem(reason, 409)
     try:
         session = await agent.start_session(who, body.mode, body.strategy, environment=environment)
@@ -713,7 +755,9 @@ def recorded_actions(history, test_id):
 @router.post("/sessions/{session_id}/tests/{test_id}/{operation}")
 async def generated_test(request: Request, session_id: SessionId,
                          test_id: Annotated[str, Path(pattern=r"^T[0-9]{3}$")],
-                         operation: Literal["approve", "rerun"], who=Depends(RUN_ALL)):
+                         operation: Literal["approve", "rerun"], who=Depends(SESSIONS)):
+    if not is_operator(who):
+        raise Problem("Only the Organization Super User approves a test for reuse.", 403)
     session = await own_session(request, who, session_id)
     data = session.get("exploration") or {}
     test = next((t for t in data.get("tests", []) if t["id"] == test_id), None)
@@ -744,13 +788,13 @@ async def generated_test(request: Request, session_id: SessionId,
 
 
 @router.get("/sessions/{session_id}")
-async def get_session(request: Request, session_id: SessionId, who=Depends(RUN_ALL)):
+async def get_session(request: Request, session_id: SessionId, who=Depends(SESSIONS)):
     session = await own_session(request, who, session_id)
     return await asyncio.to_thread(sessions.view, service(request).runs, session)
 
 
 @router.post("/sessions/{session_id}/stop", status_code=202)
-async def stop_session(request: Request, session_id: SessionId, who=Depends(RUN_ALL)):
+async def stop_session(request: Request, session_id: SessionId, who=Depends(SESSIONS)):
     await own_session(request, who, session_id)
     if not await service(request).stop_session(who, session_id):
         raise Problem("This testing session has already finished.", 409)
@@ -762,7 +806,7 @@ async def stop_session(request: Request, session_id: SessionId, who=Depends(RUN_
 
 
 @router.get("/sessions/{session_id}/report.pdf")
-async def session_report(request: Request, session_id: SessionId, who=Depends(RUN_ALL)):
+async def session_report(request: Request, session_id: SessionId, who=Depends(SESSIONS)):
     """One report of everything the session did."""
     session = await own_session(request, who, session_id)
     if session["status"] not in FINISHED:

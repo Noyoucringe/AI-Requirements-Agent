@@ -35,7 +35,9 @@ def test_every_permission_a_workspace_names_exists():
         text = (ROOT / folder / "index.tsx").read_text(encoding="utf-8")
         names = set(NAME.findall(text))
         assert names, folder
-        assert names <= known, (folder, sorted(names - known))
+        # A name the client alone derives (see access/model.ts): it opens the Functional Testing page to every role
+        # that has a membership, while the server decides, request by request, what any of them may do there.
+        assert names - {"functional_tests.discover"} <= known, (folder, sorted(names - known))
 
 
 def test_a_workspace_defining_permission_is_part_of_its_role_preset():

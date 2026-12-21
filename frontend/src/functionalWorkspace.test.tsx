@@ -57,10 +57,52 @@ describe("AI Functional Testing workspace", () => {
     expect(screen.queryByRole("button", { name: "Run Functional Testing" })).toBeNull();
   });
 
-  it("offers a person without execution access the results and an honest explanation, not a run button", async () => {
-    serve([], true, {});
-    render(<FunctionalWorkspace me={me} catalog={catalog} held={new Set(["functional_tests.read"])} />);
-    expect(await screen.findByText(/needs the\s+Organization Super User/)).toBeTruthy();
+  it("lets a person without access ask for it, shows the waiting message, then unlocks without a new sign-in", async () => {
+    let state = "none";
+    const calls: string[] = [];
+    const project = () => ({ project_id: "P1", name: "Golf", state, request_id: state === "none" ? null : "FAR-1",
+      decision_reason: "", can_request: state === "none" || state === "rejected" });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push((init?.method ?? "GET") + " " + url);
+      if (url.endsWith("/access/status")) return reply({ default: false, projects: [project()] });
+      if (url.endsWith("/access/requests") && init?.method === "POST") { state = "pending"; return reply({ request_id: "FAR-1" }, 201); }
+      if (url.endsWith("/access/environments")) return reply({ environments: state === "granted" ? [{ ...environment(true), available: true }] : [] });
+      if (url.includes("/functional-tests/sessions")) return reply({ unavailable: "", scenarios: [], investigate: false, sessions: [], autonomous: true, cost_limit: 1 });
+      return reply({});
+    }));
+    render(<FunctionalWorkspace me={me} catalog={catalog} held={new Set(["functional_tests.read", "functional_tests.discover"])} />);
+    expect(await screen.findByText(/do not have access to run functional tests yet/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run Functional Testing" })).toBeNull();
     expect(screen.queryByLabelText("Application")).toBeNull();
+    fireEvent.change(await screen.findByLabelText(/Why you need it/), { target: { value: "Release check" } });
+    fireEvent.click(screen.getByRole("button", { name: "Request access" }));
+    expect(await screen.findByText(/Your request to access the AI Functional Testing Agent has been sent to the Super User\. Please wait for approval\./)).toBeTruthy();
+    const post = calls.find((c) => c.startsWith("POST") && c.endsWith("/access/requests"));
+    expect(post).toBeTruthy();
+    state = "granted";
+    // The next status read unlocks the page: the application list and the run controls appear, no new sign-in.
+    expect(await screen.findByLabelText("Application", {}, { timeout: 9000 })).toBeTruthy();
+    expect(await screen.findByText(/Access granted\./)).toBeTruthy();
+    expect(screen.queryByText(/do not have access to run functional tests yet/)).toBeNull();
+  }, 20000);
+
+  it("shows the Super User the requests and sends each decision to the server", async () => {
+    const calls: string[] = [];
+    const row = { request_id: "FAR-1", project_id: "P1", project_name: "Golf", requester: { account_id: "A1", name: "Pat Member", email: "pat@example.test" },
+      role: "Project Member", reason: "Release check", status: "pending", requested_at: "2026-12-21T10:00:00Z", decided_at: null, decided_by: null, decision_reason: "" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push((init?.method ?? "GET") + " " + url + (init?.body ? " " + init.body : ""));
+      if (url.endsWith("/access/requests")) return reply({ counts: { pending: 1, approved: 0, rejected: 0, revoked: 0 }, requests: [row] });
+      if (url.includes("/access/requests/FAR-1/")) return reply({ ...row, status: "rejected" });
+      if (url.includes("/environments")) return reply({ types: ["staging"], environments: [] });
+      if (url.includes("/functional-tests/sessions")) return reply({ unavailable: "", scenarios: [], investigate: false, sessions: [], autonomous: true, cost_limit: 1 });
+      return reply({});
+    }));
+    render(<FunctionalWorkspace me={me} catalog={catalog} held={new Set(["functional_tests.run_all", "testing_environments.read"])} />);
+    expect(await screen.findByText("Pat Member")).toBeTruthy();
+    expect(screen.getByText(/1 waiting/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Reason for Pat Member"), { target: { value: "Not this sprint" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await vi.waitFor(() => expect(calls.some((c) => c.startsWith("POST") && c.includes("/FAR-1/reject") && c.includes("Not this sprint"))).toBe(true));
   });
 });

@@ -18,6 +18,7 @@ from uuid import uuid4
 from ..app.budget import LEDGER, Ledger
 from ..app.rbac import resolve
 from ..app.rbac.principal import Principal, ResourceScope
+from .access_requests import AccessStore
 from .defects import DefectStore
 from .environment import drop_target
 from .environments import ENVIRONMENTS, ISOLATED
@@ -81,6 +82,7 @@ class FunctionalTests:
         self.environments = EnvironmentStore(self.runs.db)
         self.defects = DefectStore(self.runs.db)
         self.suites = SuiteStore(self.runs.db)
+        self.access = AccessStore(self.runs.db)
         self.queue = asyncio.Queue()  # (kind, id); the store admits one unfinished run or session at a time
         self.cancels = {}  # run_id or session_id -> threading.Event, for unfinished work
         self.admission = asyncio.Lock()  # a run and a session are never admitted at the same moment
@@ -103,6 +105,7 @@ class FunctionalTests:
         await asyncio.to_thread(self.environments.setup)
         await asyncio.to_thread(self.defects.setup)
         await asyncio.to_thread(self.suites.setup)
+        await asyncio.to_thread(self.access.setup)
         await asyncio.to_thread(recover, self.runs, self.uri, self.app_store.org_id)
         await self.purge()
         self.task = asyncio.create_task(self.loop())
@@ -371,7 +374,16 @@ class FunctionalTests:
                 return False
             portfolio = project.get("portfolio_id")
         scope = ResourceScope(self.app_store.org_id, portfolio, project_id)
-        return who.active and who.allows(permission, scope)
+        if not who.active:
+            return False
+        if who.allows(permission, scope):
+            return True
+        if record.get("environment") and permission == "functional_tests.run_all" and project_id:
+            # An authorized application is open to whoever may run tests on its project: by role, or by an approved
+            # request. Withdrawing either ends the session at its next step.
+            return who.allows("functional_tests.run", scope) or await asyncio.to_thread(
+                self.access.granted, self.app_store.org_id, account_id, project_id)
+        return False
 
     def execute_in_thread(self, run_id, cancel):
         return asyncio.to_thread(

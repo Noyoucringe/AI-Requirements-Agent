@@ -111,7 +111,7 @@ def test_unseen_functionality_is_discovered_and_only_real_defects_are_reported(p
             assert store.diagnostics_of(data["run_id"]) and store.recent_events(data["run_id"])
 
             # Exploration stays apart from the registry history, and another role cannot read it.
-            assert other.get(f"{BASE}/sessions/{sid}").status_code == 403
+            assert other.get(f"{BASE}/sessions/{sid}").status_code in (403, 404)
             assert other.get(f"{BASE}/runs/{data['run_id']}/diagnostics").status_code in (403, 404)
             assert not su.get(BASE + "/runs").json() and not su.get(BASE + "/report").json()["results"]
 

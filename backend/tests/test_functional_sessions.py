@@ -212,7 +212,14 @@ def test_only_the_organization_super_user_may_use_it(provider_server, monkeypatc
                 person = world.user(key)
                 for method, address in addresses:
                     answer = getattr(person, method)(BASE + address)
-                    assert answer.status_code == 403, (key, method, address, answer.status_code)
+                    if (method, address) == ("get", "/sessions") and answer.status_code == 200:
+                        # Someone who may test their own project sees their own sessions only, never this one.
+                        assert answer.json()["sessions"] == [] and key == "qe", (key, answer.json())
+                        continue
+                    # 404: the session exists but is not theirs, which looks the same as a missing one.
+                    assert answer.status_code in (403, 404), (key, method, address, answer.status_code)
+                    if (method, address) == ("post", "/sessions"):
+                        assert answer.status_code == 403
             world.client.cookies.clear()
             for method, address in addresses:
                 assert world.client.request(method.upper(), BASE + address).status_code == 401, address

@@ -32,7 +32,14 @@ import {
 } from "./api";
 import { canOffer, permissionsOf, projectHomes, projectIdsForRole, useAccessMe, type AccessMe } from "./access/model";
 import { PendingAccess } from "./access/PendingAccess";
-import { ArrivalToast, NotificationBell, useNotifications, type NotificationRow } from "./notifications/Notifications";
+import {
+  ArrivalToast,
+  FUNCTIONAL_NOTICES,
+  NotificationBell,
+  mergeNotifications,
+  useNotifications,
+  type NotificationRow,
+} from "./notifications/Notifications";
 import { ACCOUNT_KEY, forgetPreviousAccount } from "./access/session";
 import { parseHash, resolveRoute, toHash, type Route } from "./access/route";
 import { Logo, LogoMark } from "./Brand";
@@ -229,7 +236,23 @@ function AppShell({
   const [assignFor, setAssignFor] = useState("");
   const canAssign = held.has("organization_users.create");
   const notifications = useNotifications(canAssign && !!mine, mine ?? "");
-  const notifier = { enabled: canAssign, ...notifications };
+  // Requests for functional testing access, and what became of them, for anyone who has a role.
+  const hintsFunctional = held.has("functional_tests.discover");
+  const functionalNotices = useNotifications(hintsFunctional && !!mine, mine ?? "", FUNCTIONAL_NOTICES);
+  const notifier = {
+    enabled: canAssign || hintsFunctional,
+    list: mergeNotifications(notifications.list, functionalNotices.list),
+    error: notifications.error || functionalNotices.error,
+    refresh: () => {
+      notifications.refresh();
+      functionalNotices.refresh();
+    },
+  };
+  const arrival = notifications.fresh ?? functionalNotices.fresh;
+  const dismissArrival = () => {
+    notifications.dismiss();
+    functionalNotices.dismiss();
+  };
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [warn, setWarn] = useState("");
   const [busyGenerate, setBusyGenerate] = useState(false);
@@ -428,9 +451,10 @@ function AppShell({
               error={notifier.error}
               onChanged={notifier.refresh}
               onAssign={(n: NotificationRow) => {
-                setAssignFor(n.target_account_id);
+                setAssignFor(n.target_account_id ?? "");
                 openWorkspacePage("pending");
               }}
+              onReview={() => openWorkspacePage("functional")}
             />
           ) : null}
           <button
@@ -617,14 +641,15 @@ function AppShell({
         </main>
       </div>
       {notice && <Toast message={notice} onDone={clearNotice} />}
-      {notifier.enabled && notifications.fresh && (
+      {notifier.enabled && arrival && (
         <ArrivalToast
-          row={notifications.fresh}
-          onClose={notifications.dismiss}
+          row={arrival}
+          onClose={dismissArrival}
           onOpen={() => {
-            setAssignFor(notifications.fresh!.target_account_id);
-            notifications.dismiss();
-            openWorkspacePage("pending");
+            const functional = arrival.notification_type.startsWith("functional_access");
+            if (!functional) setAssignFor(arrival.target_account_id ?? "");
+            dismissArrival();
+            openWorkspacePage(functional ? "functional" : "pending");
           }}
         />
       )}

@@ -7,7 +7,8 @@ import { Note } from "../ui";
 export type NotificationRow = {
   notification_id: string;
   notification_type: string;
-  target_account_id: string;
+  target_account_id?: string;
+  request_id?: string;
   target_email?: string;
   target_name?: string;
   title: string;
@@ -24,7 +25,12 @@ export type NotificationList = { items: NotificationRow[]; unread: number; unres
  * first answer only seeds what is already known; a toast is offered once for each row that
  * appears afterwards.
  */
-export function useNotifications(enabled: boolean, accountId: string) {
+export const FUNCTIONAL_NOTICES = "/functional-tests/access/notifications";
+const isFunctional = (n: { notification_type: string }) => n.notification_type.startsWith("functional_access");
+/** Read and mark-read paths of one notification: access notices live beside the functional testing records. */
+const readPath = (n: NotificationRow) => (isFunctional(n) ? `${FUNCTIONAL_NOTICES}/${n.notification_id}/read` : `/notifications/${n.notification_id}/read`);
+
+export function useNotifications(enabled: boolean, accountId: string, path = "/notifications") {
   const [list, setList] = useState<NotificationList>({ items: [], unread: 0, unresolved: 0 });
   const [error, setError] = useState("");
   const [fresh, setFresh] = useState<NotificationRow | null>(null);
@@ -35,7 +41,7 @@ export function useNotifications(enabled: boolean, accountId: string) {
     setFresh(null);
   }, [accountId, enabled]);
   const refresh = usePoll(
-    () => api<NotificationList>("/notifications"),
+    () => api<NotificationList>(path),
     (next) => {
       setError("");
       setList(next);
@@ -43,17 +49,25 @@ export function useNotifications(enabled: boolean, accountId: string) {
         known.current = new Set(next.items.map((n) => n.notification_id));
         return;
       }
-      const arrivals = next.items.filter((n) => !known.current!.has(n.notification_id) && n.status === "unread" && n.action_required);
+      const arrivals = next.items.filter(
+        (n) => !known.current!.has(n.notification_id) && n.status === "unread" && (n.action_required || isFunctional(n)),
+      );
       for (const n of next.items) known.current.add(n.notification_id);
       if (arrivals.length) setFresh(arrivals[0]);
     },
-    { enabled, key: accountId, onError: (e) => setError(errorMessage(e)) },
+    { enabled, key: accountId + path, onError: (e) => setError(errorMessage(e)) },
   );
   // Seed what is already there at once, so the first poll cannot mistake an existing row for news.
   useEffect(() => {
     if (enabled) refresh();
   }, [enabled, accountId]); // eslint-disable-line react-hooks/exhaustive-deps
   return { list, error, fresh, dismiss: () => setFresh(null), refresh };
+}
+
+/** Two sources of notices shown in one list, newest first. */
+export function mergeNotifications(a: NotificationList, b: NotificationList): NotificationList {
+  const items = [...a.items, ...b.items].sort((x, y) => y.created_at.localeCompare(x.created_at));
+  return { items, unread: a.unread + b.unread, unresolved: a.unresolved + b.unresolved };
 }
 
 /** A transient notice for a newly arrived notification. It is shown once and never re-queued. */
@@ -69,7 +83,7 @@ export function ArrivalToast({ row, onOpen, onClose }: { row: NotificationRow; o
         <b>{row.title}</b>
         <div className="meta">{row.message}</div>
         <button className="btn sm" onClick={onOpen}>
-          Review
+          {row.action_required ? "Review" : "Open"}
         </button>
       </div>
     </div>
@@ -81,11 +95,13 @@ export function NotificationBell({
   error,
   onChanged,
   onAssign,
+  onReview,
 }: {
   list: NotificationList;
   error: string;
   onChanged: () => void;
   onAssign: (row: NotificationRow) => void;
+  onReview?: (row: NotificationRow) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState("");
@@ -93,6 +109,16 @@ export function NotificationBell({
     setFailed("");
     try {
       await api(path, { method: "POST" });
+      onChanged();
+    } catch (e) {
+      setFailed(errorMessage(e));
+    }
+  }
+  async function markAll() {
+    setFailed("");
+    try {
+      await api("/notifications/read-all", { method: "POST" }).catch(() => undefined);
+      await api(`${FUNCTIONAL_NOTICES}/read-all`, { method: "POST" }).catch(() => undefined);
       onChanged();
     } catch (e) {
       setFailed(errorMessage(e));
@@ -119,7 +145,7 @@ export function NotificationBell({
           <div className="row between notif-h">
             <b>Notifications</b>
             {list.unread > 0 && (
-              <button className="btn ghost sm" onClick={() => mark("/notifications/read-all")}>
+              <button className="btn ghost sm" onClick={() => void markAll()}>
                 <Check aria-hidden /> Mark all read
               </button>
             )}
@@ -145,18 +171,19 @@ export function NotificationBell({
                       <button
                         className="btn sm primary"
                         onClick={() => {
-                          if (n.status === "unread") void mark(`/notifications/${n.notification_id}/read`);
+                          if (n.status === "unread") void mark(readPath(n));
                           setOpen(false);
-                          onAssign(n);
+                          if (isFunctional(n)) onReview?.(n);
+                          else onAssign(n);
                         }}
                       >
-                        Assign Role
+                        {isFunctional(n) ? "Review request" : "Assign Role"}
                       </button>
-                    ) : (
+                    ) : isFunctional(n) ? null : (
                       <span className="meta">Completed</span>
                     )}
                     {n.status === "unread" && (
-                      <button className="btn ghost sm" onClick={() => mark(`/notifications/${n.notification_id}/read`)}>
+                      <button className="btn ghost sm" onClick={() => mark(readPath(n))}>
                         Mark read
                       </button>
                     )}
