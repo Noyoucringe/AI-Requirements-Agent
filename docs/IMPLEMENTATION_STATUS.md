@@ -1,5 +1,44 @@
 # Implementation status
 
+## Phase 7, P3: multi-step, stateful autonomous testing (21 December 2026)
+
+The autonomous explorer now remembers what it saw and typed, and judges an action against the pages before it. The code is
+`backend/functional_testing/exploration/workflow.py`, hooked into the explorer's `verify` and `select` nodes; the driver
+(`frontend/tests/functional/explore.mjs`) now reports the rows of every visible list and table. Nothing in it names an
+application, a page, a field or a planted defect. It reads rows and totals, the words a control and a message use, and
+which list a message names.
+
+What it checks:
+
+- **Totals** (`arithmetic`): a "total" that is not the sum of the amounts on the lines of the list above it.
+- **Removal** (`removal`): a row whose Remove/Delete/Cancel control reported success but is still listed. It is only tried on
+  rows this run created (existing rule for authorized applications).
+- **Claims** (`unsaved`): when a page says a record was kept ("Order placed."), the agent goes to the earlier-seen list whose
+  title shares a word with the message and fails if that list is exactly what it was. Lists with paging controls are skipped,
+  because a new record may be on another page. Refusal messages and "Added to cart" style messages are not claims on an
+  unrelated list.
+- A plain text field whose label asks for an e-mail address, phone number or website is now given a value of that kind
+  (before, "Email" typed as plain text produced a refused checkout, so no valid order was ever placed).
+
+Benchmark, three structurally different local fixture apps, mock label-blind model (these are **mock-model** results, not
+DeepSeek performance), planted defects kept out of the agent's inputs, `ENV_RUN_VERBOSE=1 pytest backend/tests/test_environment_runs.py`:
+
+| | before P3 | after P3 |
+|---|---|---|
+| shop (5 planted) | 2 | 4 (adds cart total, remove does nothing) |
+| register (5 planted) | 2 | 2 |
+| appointments (3 planted) | 1 | 2 (adds cancel does nothing) |
+| **total** | **5 of 13** | **8 of 13** |
+| false positives on the three healthy variants | 0 | 0 |
+
+Still missed, honestly: the placed order not stored (the blank-name probe places the order and empties the cart, so the later
+valid checkout and its list check never happen), a record deleted from a paged list, a duplicate e-mail accepted twice, a
+search that ignores its term, and a double booking. None of them is detected by a generic check yet. `FLOOR` in the
+benchmark is raised to the demonstrated 4 / 2 / 2.
+
+Also fixed: the browser test for the one-click panel (`functional-session.mjs`) still looked for it on the dashboard; it now
+opens the Functional Testing workspace (passes: 2). New unit tests: `backend/tests/test_workflow_checks.py` (5).
+
 ## Phase 7, P2: access to functional testing for all eight roles (21 December 2026)
 
 **Added.** The Super User runs everywhere; a Quality Engineer runs on the projects they are assigned to; Organization User, Portfolio Owner, QCoE Leader, Business Analyst, Reviewer and Project Member ask the Super User for one project at a time. Requests, approval, rejection with an optional reason, controlled re-request (one minute), revocation that stops running sessions, notices through the existing bell and toast, and a management section on the Functional Testing page. Details and rules: [FUNCTIONAL_TESTING_ACCESS.md](FUNCTIONAL_TESTING_ACCESS.md). Two additive collections in the results database, with a read-only dry run (`python -m backend.functional_access_plan`); nothing was applied to a live database.

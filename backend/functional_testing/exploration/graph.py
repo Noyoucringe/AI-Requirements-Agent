@@ -15,6 +15,7 @@ from ..diagnostics import EXPECTED, OK, classify, what
 from ..driven import oracle
 from ..driven.cases import feature_of
 from ..grounding import outcomes
+from . import workflow
 from .rules import (
     CRITICAL,
     DESTRUCTION,
@@ -60,7 +61,7 @@ ROUTINE = {"read": "Confirm the account is refused: {}", "inspect": "Compare the
            "return": "Finish the untried actions: {}", "switch": "Explore the other role's workspace: {}",
            "dismiss": "Close the dialog", "view": "Check that the view still works: {}",
            "workflow": "Fill in what the form needs: {}", "send": "Send the completed form: {}",
-           "restore": "Put a valid value back: {}"}
+           "restore": "Put a valid value back: {}", "check": "Look at where the record should now be listed: {}"}
 # Why a requirement-derived case could not be settled, in words that say what would settle it.
 INPUT_WHY = {
     "no_signal": "Nothing the page showed says whether the value was accepted or refused.",
@@ -99,6 +100,7 @@ class State(TypedDict, total=False):
     offered: list
     agenda: list
     planned: str
+    flow: dict
 
 
 def counts(tests):
@@ -371,7 +373,8 @@ class Explorer:
 
     async def initialize(self, s):
         return State(inventory={}, frontier={}, tests=[], history=[], attempts=0, defects=[], errors=[], depth=0, queue=[],
-                     repeating=False, remaining=self.budget(s), reason="", cancelled=False, agenda=[], planned="")
+                     repeating=False, remaining=self.budget(s), reason="", cancelled=False, agenda=[], planned="",
+                     flow=workflow.new_memory())
 
     async def observe(self, s):
         before = await asyncio.to_thread(self.browser.stored)
@@ -512,6 +515,17 @@ class Explorer:
             return self.routine(first, "restore" if first.get("restores") else "workflow")
         return {"option": best, "tool": best["tool"], "expect": None, "by": "code", "objective": best["case"]["title"][:160]}
 
+    def claim_check(self, s):
+        """After a page says a record was kept, look at the list that should hold it: a claim is checked, not believed."""
+        path = workflow.next_check(s.get("flow") or workflow.new_memory(), s["page"])
+        if not path:
+            return None
+        offered = self.offer(s["page"], s["depth"], len(s["history"]) + 1, again=True)
+        by_index = {c["index"]: c for c in s["page"]["controls"]}
+        link = next((o for o in offered if o["tool"] == "navigate"
+                     and by_index.get(o["args"].get("index"), {}).get("to") == path), None)
+        return self.routine(link, "check") if link else None
+
     def routine(self, option, kind=""):
         """A step that needs no decision: a fixed check, or moving to where untried actions are."""
         return {"option": option, "tool": option["tool"], "expect": None, "by": "code",
@@ -526,6 +540,8 @@ class Explorer:
             return self.routine(probe), agenda
         if case := self.case_step(s):
             return case, agenda
+        if check := self.claim_check(s):
+            return check, agenda
         if s.get("planned") == identity(page):  # a new page ends the plan
             for i, step in enumerate(agenda):
                 if option := matching(choices, step):
@@ -754,6 +770,13 @@ class Explorer:
         reason, trial = None, {}
         if s["option"]["rule"] == "input" and status not in ("failed", "blocked"):
             status, rule, actual, reason, trial = self.judge_case(s, observed, facts)
+        # What the action changed, against what was seen before it: totals, removals, records said to be saved.
+        found = None if s["repeating"] or status == "blocked" or observed["error"] else workflow.judge(
+            (s.get("flow") or workflow.new_memory()), s["option"], s["page"], observed)
+        if found and status != "failed":
+            status, rule, actual = "failed", found["rule"], found["actual"]
+            test.update(feature=found["feature"], expected=found["expected"], source=RULES[rule][0], assertion=rule,
+                        authority="invariant")
         result = {"status": status, "rule": rule, "actual": actual}
         defects = s["defects"]
         errors = noted(s["errors"], s["events"], result, test["id"], self.browser.policy)
@@ -797,7 +820,8 @@ class Explorer:
             test.update(reason_code=code, reason=text)
         history[-1]["result"] = result
         await self.step(history, result["status"], actor)
-        return {"result": result, "tests": s["tests"], "history": history, "defects": defects, "errors": errors}
+        return {"result": result, "tests": s["tests"], "history": history, "defects": defects, "errors": errors,
+                "flow": workflow.remember((s.get("flow") or workflow.new_memory()), s["option"], s["page"], observed) if not observed["error"] else s.get("flow") or workflow.new_memory()}
 
     def judge_case(self, s, observed, facts):
         """The verdict of a requirement-derived case: what the page did with the value against what the rule says.

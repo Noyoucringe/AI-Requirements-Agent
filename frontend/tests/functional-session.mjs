@@ -59,6 +59,12 @@ try {
   await page.getByRole("textbox", { name: "Password" }).fill(password);
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
   await page.getByRole("heading", { name: "Organization Control Center", level: 1 }).waitFor();
+  // The testing session lives in the Functional Testing workspace, reached from the dashboard.
+  const openWorkspace = async (tab) => {
+    await tab.getByRole("button", { name: "Functional Testing" }).first().click();
+    await tab.getByRole("region", { name: "Functional testing", exact: true }).waitFor();
+  };
+  await openWorkspace(page);
 
   if (process.env.STUDIO_EXPLORE) {
     // Two modes, plainly apart; autonomous is offered first and nothing has to be typed or chosen.
@@ -122,6 +128,7 @@ try {
   // Another tab of the same signed-in person sees the same session and cannot start a second one.
   const second = await context.newPage();
   await second.goto(url);
+  await openWorkspace(second);
   const elsewhere = second.getByRole("region", { name: "Functional testing", exact: true });
   await expect(elsewhere.getByRole("button", { name: "Stop Test" })).toBeVisible({ timeout: 60000 });
   await expect(elsewhere.getByRole("button", { name: "Run Functional Testing" })).toHaveCount(0);
@@ -173,6 +180,7 @@ try {
 
   // The person is still signed in, and the result is still there after a reload.
   await page.reload();
+  await openWorkspace(page);
   await expect(panel()).toContainText("4 passed, 2 failed, 0 blocked of 6 scenarios.", { timeout: 60000 });
 
   // Stop Test ends the whole session.

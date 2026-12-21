@@ -96,6 +96,9 @@ RULES = {
     "return": ("Previously observed page", "The page seen earlier opens again."),
     "input": ("Approved requirement", "A value is accepted or refused as the approved requirement states."),
     "unknown": ("Specification gap", "Observe effects. Business outcome requires human review."),
+    "arithmetic": ("Totals", "A total is the sum of the lines it totals."),
+    "removal": ("Removal", "A record the application says it removed is no longer listed."),
+    "unsaved": ("Saved record", "A record the application says it saved is listed where such records are listed."),
     "runtime": ("Browser invariant", "No uncaught application exception during this action."),
     "server": ("API invariant", "The application handles this action without a server error."),
 }
@@ -114,6 +117,9 @@ FIXES = {
     "deny": "Enforce the declared organization permission in the request handler.",
     "invalid": "Apply the declared constraints before accepting or saving the form.",
     "link": "Check the link target and the route serving it.",
+    "arithmetic": "Compute the total from the lines shown, in one place, and compare the two.",
+    "removal": "Apply the removal to the stored record, not only to the message, and list what is stored.",
+    "unsaved": "Store the record before reporting success, and list what is stored.",
     "runtime": "Inspect the first application frame of the exception and guard the failing operation.",
     "server": "Correlate the failing request with the server log and handle the error.",
 }
@@ -133,7 +139,8 @@ CHANGING = re.compile(r"\b(create|add|new|edit|save|delete|cancel|manage|update|
 CLAIMING = re.compile(r"\b(create|add|save|delete|remove|update|submit|send|apply|approve|reject|register|"
                       r"record|book|renew|close|complete|archive|confirm)\b", re.I)
 SUCCESS = re.compile(r"\b(saved|created|added|updated|submitted|registered|recorded|sent|approved|booked|"
-                     r"renewed|cancelled|deleted|removed|closed|completed|archived|success\w*)\b", re.I)
+                     r"renewed|cancelled|deleted|removed|closed|completed|archived|placed|confirmed|scheduled|"
+                     r"posted|published|success\w*)\b", re.I)
 FAILURE = re.compile(r"\b(not|no|fail\w*|error|unable|could ?n.t|cannot|invalid|required|denied|refused|"
                      r"must|already|valid|enter|choose|between|unavailable|past|too|least|exceed\w*|missing|empty|"
                      r"blank|wrong|incorrect|expired|taken|duplicate|forbidden)\b", re.I)
@@ -228,6 +235,19 @@ def rank(item, tool, forms, page_acts, visited, opened, path=""):
     return VIEW
 
 
+# What a plain text field is for, when its type says nothing: the way a person reads its label.
+LABELLED = (("email", re.compile(r"\be-?mail\b", re.I)), ("tel", re.compile(r"\b(phone|mobile|telephone)\b", re.I)),
+            ("url", re.compile(r"\b(website|url|web address)\b", re.I)))
+
+
+def kind_of(item):
+    """The kind of value a field takes: its declared type, or for a plain text field what its label asks for."""
+    if item["type"] not in ("", "text", "search"):
+        return item["type"]
+    label = f"{item['name']} {item.get('context', '')}"
+    return next((kind for kind, pattern in LABELLED if pattern.search(label)), item["type"])
+
+
 def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), entry="/",
             visited=frozenset(), opened=frozenset(), roles=ROLES, driven=None, in_scope=None):
     """Offer one action at a time, each ranked by what it can prove.
@@ -303,14 +323,14 @@ def options(page, restricted, marker, depth, max_depth, *, step=0, frontier=(), 
                 continue
             if not item["filled"]:
                 value = samples.get(item["index"]) or {"number": item["min"] or "1", "email": typed + "@example.test",
-                                                       "tel": "5550100", "url": "http://127.0.0.1/"}.get(item["type"], typed)
+                                                       "tel": "5550100", "url": "http://127.0.0.1/"}.get(kind_of(item), typed)
                 low, high = free.get(item["index"], (None, None))
                 if item["index"] in free and (low or 0) <= len(typed) and (high is None or len(typed) <= high):
                     value = typed  # only its length is limited, and the marker fits: what is stored can be found
                 offer(name, "fill", "fill", 9 if item["required"] else 5, item=item, variant="valid", value=value)
             if item["index"] in covered:  # an approved requirement says how this field is tried
                 continue
-            if item["type"] == "email":
+            if kind_of(item) == "email":
                 offer(name, "fill", "fill", 4, item=item, variant="malformed", value="invalid")
             if item["type"] == "number" and re.fullmatch(r"-?\d{1,6}", item["min"]):
                 offer(name, "fill", "fill", 6, item=item, variant="below minimum", value=str(int(item["min"]) - 1))

@@ -135,6 +135,8 @@ def session(provider_server, kind, defects, monkeypatch):
         data = view["exploration"]
         print("REASON", ascii(data["reason"]), view["status"])
         print("  REQUESTS", site.site.requests[-40:])
+        for h in data.get("history", [])[-40:]:
+            print("  STEP", h["step"], ascii(h["action"][:70]), "|", ascii(str(h.get("messages"))[:90]), "|", h.get("result", {}).get("status"))
         print("  INVENTORY", [ascii(i)[:200] for i in data["inventory"] if "Date" in i["feature"]][:3])
         for d in data["defects"]:
             print("  DEFECT", d["status"], d["rule"], ascii(d["feature"]), "|", ascii(d["actual"][:160]))
@@ -158,4 +160,4 @@ def test_defective_and_healthy_applications_are_told_apart(provider_server, monk
 
 
 #: What the label-blind mock model and the engine are demonstrated to find today, not a target.
-FLOOR = {"shop": 2, "register": 2, "appointments": 1}
+FLOOR = {"shop": 4, "register": 2, "appointments": 2}

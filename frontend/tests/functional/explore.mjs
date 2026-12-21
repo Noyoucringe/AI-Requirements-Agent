@@ -300,9 +300,20 @@ function observe({ selector, prefix, files }) {
     }
     controls.push(item);
   }
+  // The lists and tables the page shows, row by row: what lets one observation be compared with another. A row
+  // is the text a person reads in it, nothing about how it is built.
+  const structures = visible("ul,ol,table").filter((el) => !folded(el) && (!modal || modal.contains(el))
+    && !el.closest('nav,[role="navigation"],header,footer,[role="banner"]')
+    && !el.parentElement?.closest("ul,ol,table")).slice(0, 8).map((el) => {
+    const table = el.tagName === "TABLE";
+    const rows = table ? [...el.querySelectorAll("tr")].filter((r) => r.querySelector("td") && shown(r))
+      : [...el.children].filter((c) => c.tagName === "LI" && shown(c));
+    return { kind: table ? "table" : "list", rows: rows.slice(0, 40).map((r) => clip(r.innerText, 160)),
+      count: rows.length, headers: table ? [...el.querySelectorAll("th")].slice(0, 12).map((h) => clip(h.innerText, 40)) : [] };
+  });
   return { path: location.pathname + location.hash, heading: clip(modal?.getAttribute("aria-label") ||
       (modal || document).querySelector("h1,h2,h3")?.innerText || document.title),
-    modal: !!modal, controls, rows: visible("tbody tr").length, text: clip(document.body.innerText, 4000),
+    modal: !!modal, controls, structures, rows: visible("tbody tr").length, text: clip(document.body.innerText, 4000),
     messages: visible('[role="alert"],[role="status"],[aria-live="polite"]').map((n) => clip(n.innerText, 160)).filter(Boolean).slice(-5) };
 }
 
